@@ -11,7 +11,7 @@ import { addLog, snapshot, capHistory } from './history.js';
 import { splitDescription, seedFromSplit, splitOwnSections, seedOwnSections, sameText } from './classify.js';
 import { STRINGS } from './strings.js';
 import { clearSearchCaches } from './search-pure.js';
-import { resolveFolderKey, listAssets } from './assets.js';
+import { resolveFolderKey, listAssets, pinAssetSelections } from './assets.js';
 import { recordUse } from './roster.js';
 
 let preciseApi = null;
@@ -69,6 +69,13 @@ function resolveActive(ctx) {
         name1: ctx.name1,
         personas: pu.personas,
     });
+}
+
+// Whether the active persona is unknowable right now, asked of the live context as every save
+// asks it (the cache can lag an event behind).
+export function ambiguousNow() {
+    const ctx = provider();
+    return ctx ? resolveActive(ctx).ambiguous : false;
 }
 
 function refreshWith(ctx) {
@@ -366,6 +373,10 @@ export async function refreshAssets() {
         after.assetNames = list.map(a => a.label);
         after.assetPaths = new Map(list.map(a => [a.label, a.path]));
         after.assetError = null;
+        // Older version selections are pinned to their files while the folder is listed.
+        if (!after.root.readOnly && after.persona && pinAssetSelections(after.persona, after.assetNames)) {
+            provider()?.saveSettingsDebounced?.();
+        }
         return list;
     } catch (e) {
         const after = getState();

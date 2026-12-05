@@ -100,40 +100,83 @@ export function compose(persona) {
     return composePicked(persona, persona?.activePicks);
 }
 
-/* An outside edit divided back into its items: joinBlocks reversed over the live picks.
-   Returns [{ sectionId, text }] when every printed item's title (and closing) line is still
-   there in order, else null. A title added in SillyTavern stays in the body above it. */
-export function splitByComposition(persona, text) {
+const trimEnd = line => String(line ?? '').replace(/[ \t]+$/, '');
+
+// The first line after index with any text on it, or ''.
+function nextFilledLine(lines, index) {
+    for (let at = index + 1; at < lines.length; at++) if (lines[at].trim()) return lines[at];
+    return '';
+}
+
+// The printed blocks of the live picks: title, body lines and closing line, as joinBlocks prints them.
+function printedBlocks(persona) {
     const format = persona?.headingFormat;
     const template = persona?.headingTemplate;
     const blocks = [];
     for (const section of persona?.sections ?? []) {
         const variant = liveVariant(persona, section);
-        if (!variant || !String(variant.text ?? '').trim()) continue;
+        const body = String(variant?.text ?? '').trim();
+        if (!body) continue;
         const untitled = section.untitled === true;
         blocks.push({
             sectionId: section.id,
             head: untitled ? '' : headingLine(format, section.name ?? '', template),
             close: untitled ? '' : closingLine(format, section.name ?? '', template),
+            body: linesOf(body),
         });
     }
-    if (!blocks.length) return null;
-    const lines = linesOf(text);
-    // Each block's title line; an untitled block can only be the first.
+    return blocks;
+}
+
+/* Where each block's title line is in an edited text. A body can hold a line that reads exactly
+   like a later title, so a title is the occurrence of the same rank as in the composition, never
+   simply the first one after the previous title. Answers the line indexes (-1 for an untitled
+   first block), 'doubled' when lines reading like a title were added or removed (which one is
+   the title is then unknowable), or null when a title is missing or out of order. */
+function titleStarts(blocks, lines) {
+    const printed = [];
+    const ownAt = [];
+    for (const block of blocks) {
+        ownAt.push(printed.length);
+        printed.push(block.head, ...block.body, block.close);
+    }
     const starts = [];
-    let cursor = 0;
+    let previous = -1;
     for (const [index, block] of blocks.entries()) {
         if (!block.head) {
             if (index !== 0) return null;
             starts.push(-1);
             continue;
         }
-        let at = cursor;
-        while (at < lines.length && !sameLine(lines[at], block.head)) at++;
-        if (at >= lines.length) return null;
+        const rank = printed.slice(0, ownAt[index]).filter(line => sameLine(line, block.head)).length;
+        const total = printed.filter(line => sameLine(line, block.head)).length;
+        const found = [];
+        for (const [at, line] of lines.entries()) if (sameLine(line, block.head)) found.push(at);
+        if (!found.length) return null;
+        if (found.length !== total) return 'doubled';
+        let at = found[rank];
+        // With look-alikes, the one line followed by the block's own first body line is the title
+        // (a look-alike moved past it keeps its rank but not its neighbour); else the rank decides.
+        if (total > 1) {
+            const followed = found.filter(candidate => sameLine(nextFilledLine(lines, candidate), trimEnd(block.body[0])));
+            if (followed.length === 1) at = followed[0];
+        }
+        if (at <= previous) return null;
         starts.push(at);
-        cursor = at + 1;
+        previous = at;
     }
+    return starts;
+}
+
+/* An outside edit divided back into its items: joinBlocks reversed over the live picks.
+   Returns [{ sectionId, text }] when every printed item's title (and closing) line is still
+   there in order, else null. A title added in SillyTavern stays in the body above it. */
+export function splitByComposition(persona, text) {
+    const blocks = printedBlocks(persona);
+    if (!blocks.length) return null;
+    const lines = linesOf(text);
+    const starts = titleStarts(blocks, lines);
+    if (!Array.isArray(starts)) return null;
     const out = [];
     for (const [index, block] of blocks.entries()) {
         const from = starts[index] + 1;
@@ -177,15 +220,19 @@ function stripLeadingHeading(text, heading) {
 /* An outside edit (SillyTavern's own persona box) mapped back onto the items without changing
    anything: { ok: true, writes: [{ sectionId, text }] } or { ok: false, reason }. Several filled
    items split along the composed title lines, refused when one is missing or out of order
-   ('noMatch') or none are printed ('noTitles'); otherwise it all goes to the filled item, or the
-   first, its own title stripped. */
+   ('noMatch'), when a line reading like a title was added or removed ('doubled') or when none are
+   printed ('noTitles'); otherwise it all goes to the filled item, or the first, its own title
+   stripped. */
 export function planAbsorb(persona, text) {
     const sections = persona?.sections ?? [];
     const filled = sections.filter(section => !!(liveVariant(persona, section)?.text ?? '').trim());
     if (filled.length > 1) {
         if (!headingLine(persona.headingFormat, 'x', persona.headingTemplate)) return { ok: false, reason: 'noTitles' };
         const parts = splitByComposition(persona, text);
-        if (!parts) return { ok: false, reason: 'noMatch' };
+        if (!parts) {
+            const doubled = titleStarts(printedBlocks(persona), linesOf(text)) === 'doubled';
+            return { ok: false, reason: doubled ? 'doubled' : 'noMatch' };
+        }
         return { ok: true, writes: parts.map(part => ({ sectionId: part.sectionId, text: part.text })) };
     }
     const target = filled[0] ?? sections[0] ?? null;

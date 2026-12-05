@@ -7,7 +7,7 @@ import {
 import { SORT_KEYS } from './roster.js';
 import { STRINGS } from './strings.js';
 import { validCrop, writtenKey } from './framing.js';
-import { findAsset, groupLabelOf, selectedNames } from './assets.js';
+import { findAsset, groupLabelOf, selectedNames, exactSelection } from './assets.js';
 
 // What a version's slot reads when its pick names nothing that exists. Never substituted
 // with a surviving variant: that would show a combination the version does not contain.
@@ -167,6 +167,9 @@ export function duplicateVersionIn(persona, versionId, makeIdFn, now) {
         avatarCrop: validCrop(source.avatarCrop),
         updatedAt: now,
     };
+    // The exactness marks travel with what they describe (assets.js selectedNames, findAsset).
+    if (copy.assetSelection && source.assetSelectionExact === true) copy.assetSelectionExact = true;
+    if (copy.avatarAsset && source.avatarAssetExact === true) copy.avatarAssetExact = true;
     persona.versions.splice(persona.versions.indexOf(source) + 1, 0, copy);
     return copy;
 }
@@ -384,6 +387,25 @@ const SETTING_CHOICES = Object.freeze({
 
 // The only gate before an imported file replaces everything stored. Writes nothing: returns
 // { ok: true, root } to install, or { ok: false, message } with the sentence to show.
+const plainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+
+/* Items and choices a hand-edited file broke would throw in every composition (a null item has
+   no id, a number has no trim), so an import drops entries that hold nothing readable and turns
+   a non-text body into text. */
+function repairItems(persona) {
+    persona.sections = Array.isArray(persona.sections)
+        ? persona.sections.filter(section => plainObject(section) && typeof section.id === 'string' && section.id !== '')
+        : [];
+    if (!plainObject(persona.variants)) persona.variants = {};
+    for (const [sectionId, list] of Object.entries(persona.variants)) {
+        const choices = Array.isArray(list) ? list.filter(plainObject) : [];
+        for (const choice of choices) {
+            if (typeof choice.text !== 'string') choice.text = choice.text == null ? '' : String(choice.text);
+        }
+        persona.variants[sectionId] = choices;
+    }
+}
+
 export function parseImportedRoot(text) {
     let parsed;
     try {
@@ -439,6 +461,7 @@ export function parseImportedRoot(text) {
     root.labels = root.labels.filter(label => label && typeof label === 'object' && !Array.isArray(label));
     for (const persona of Object.values(root.personas)) {
         persona.versions = persona.versions.filter(version => version && typeof version === 'object' && !Array.isArray(version));
+        repairItems(persona);
     }
     return { ok: true, root };
 }
@@ -654,12 +677,16 @@ export function bindAsset(version, label, now) {
     return true;
 }
 
-// Whether the avatar file already shows the version's picture (or none is bound). Re-applying
-// the active version is skipped only then, so a failed picture write can be retried.
-export function pictureSettled(persona, versionId) {
+/* Whether the avatar file already shows the version's picture (or none is bound). Re-applying
+   the active version is skipped only then, so a failed picture write can be retried. pendingKey
+   (assets.js pendingImageKey) is the picture waiting in the write queue, which the avatar will
+   show next: a tap while this very picture uploads is settled, one while another waits is not. */
+export function pictureSettled(persona, versionId, pendingKey = null) {
     const version = findVersion(persona, versionId);
     const label = boundAsset(version);
-    return !label || persona?.avatarWritten === writtenKey(label, validCrop(version?.avatarCrop));
+    if (!label) return true;
+    const key = writtenKey(label, validCrop(version?.avatarCrop));
+    return pendingKey !== null ? pendingKey === key : persona?.avatarWritten === key;
 }
 
 // The binding's state for the screen. 'unknown' while the asset listing is not loaded:
@@ -864,7 +891,7 @@ export function assetSelected(version, filename, allFilenames = []) {
     const selection = version?.assetSelection;
     if (!Array.isArray(selection)) return true;
     const all = Array.isArray(allFilenames) && allFilenames.includes(filename) ? allFilenames : [...(allFilenames ?? []), filename];
-    return selectedNames(selection, all).has(filename);
+    return selectedNames(selection, all, version.assetSelectionExact === true).has(filename);
 }
 
 export function toggleAssetSelection(version, filename, allFilenames = []) {
@@ -876,12 +903,7 @@ export function toggleAssetSelection(version, filename, allFilenames = []) {
     // Normalise stored names to the folder's spelling (an old group label becomes its files);
     // names matching no file are kept so a re-upload is selected again.
     const raw = Array.isArray(version.assetSelection) ? version.assetSelection : null;
-    let current = null;
-    if (raw !== null) {
-        const covered = selectedNames(raw, all);
-        const orphans = raw.filter(entry => typeof entry === 'string' && !selectedNames([entry], all).size);
-        current = [...all.filter(name => covered.has(name)), ...orphans];
-    }
+    const current = raw === null ? null : exactSelection(raw, all, version.assetSelectionExact === true);
 
     let next;
     if (current === null) {
@@ -890,17 +912,22 @@ export function toggleAssetSelection(version, filename, allFilenames = []) {
     } else if (current.includes(filename)) {
         next = current.filter(name => name !== filename);
     } else {
-        // In folder order, however the boxes were ticked.
+        // In folder order, however the boxes were ticked; names whose file is gone stay last.
         next = all.filter(name => current.includes(name) || name === filename);
         if (!all.includes(filename)) next.push(filename);
+        for (const name of current) if (!all.includes(name) && !next.includes(name)) next.push(name);
     }
 
-    // Nothing excluded: back to null rather than freezing today's folder contents.
-    if (all.length && next.length === all.length && all.every(name => next.includes(name))) {
+    // Every file picked: back to null (all, future uploads included) rather than freezing today's
+    // folder contents; null covers a kept name's re-upload too.
+    if (all.length && all.every(name => next.includes(name))) {
         version.assetSelection = null;
+        delete version.assetSelectionExact;
         return null;
     }
     version.assetSelection = next;
+    // Every name written here is a file's, so no group fallback applies to it any more.
+    version.assetSelectionExact = true;
     return next;
 }
 

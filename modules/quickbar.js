@@ -20,7 +20,7 @@ import {
     renameVersionIn, duplicateVersionIn, overwriteVersionPicks, dropVersionFrom, moveVersion, addVersion,
     applyVersionPicks,
 } from './manager-pure.js';
-import { applyBoundImage, withToken } from './assets.js';
+import { applyBoundImage, withToken, pendingImageKey } from './assets.js';
 import { validCrop, writtenKey } from './framing.js';
 import { itemsWithText } from './classify.js';
 import { rankOf, matchRanges, srcOf, detectLanguage, pageOf } from './search-pure.js';
@@ -733,9 +733,10 @@ async function applyVersion(versionId) {
         notify('error', STRINGS.common.versionNotApplicable);
         return;
     }
-    // A repeat tap on the applied row does nothing (its picture may be uploading),
+    // A repeat tap on the applied row does nothing, also while its picture uploads,
     // unless an outside edit is pending: applying puts the version's text back.
-    if (!s.diverged && versionAlreadyApplied(s.persona, versionId) && pictureSettled(s.persona, versionId)) return;
+    if (!s.diverged && versionAlreadyApplied(s.persona, versionId)
+        && pictureSettled(s.persona, versionId, pendingImageKey(startAvatar))) return;
     const after = guardAvatar(startAvatar);
     if (!after?.persona) return;
     // Asked of the persona actually written to; a matching avatar is not enough.
@@ -768,6 +769,12 @@ export async function runBoundImageWrite(avatarId, versionId, force, known) {
     const now = Date.now();
     const result = await applyBoundImage({
         ctx, root: before, persona: first, avatarId, label, exact: bindingIsExact(version), crop, force, known, now,
+        // Inside the queue turn, so a write queued behind this one reads what the avatar shows.
+        onWritten: () => {
+            const live = getRoot();
+            const record = live && !live.readOnly ? getPersona(live, avatarId) : null;
+            if (record) record.avatarWritten = writtenKey(label, crop);
+        },
     });
     if (!result.ok) {
         /* A failure after the backup step left that backup on the server, so it is
@@ -850,6 +857,7 @@ function absorbOutsideEdit() {
 function absorbRefusal(reason) {
     if (reason === 'noTitles') return STRINGS.quick.absorbNoTitles;
     if (reason === 'noMatch') return STRINGS.quick.absorbNoMatch;
+    if (reason === 'doubled') return STRINGS.quick.absorbDoubled;
     return STRINGS.quick.absorbNoItem;
 }
 

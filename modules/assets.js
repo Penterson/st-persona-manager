@@ -91,19 +91,47 @@ export function groupLabelOf(name) {
 
 /* The files of allNames a stored selection covers. Case-insensitive, because 0.2.0 and
    earlier stored the server's label, which can name a group (pose for pose-1.png and
-   pose-2.png); a group match applies only when no file has that name. */
-export function selectedNames(selection, allNames) {
+   pose-2.png); a group match applies only when no file has that name, and never to a
+   selection marked exact (exactOnly), whose names are files: a deleted pose must not
+   start covering pose-blush. */
+export function selectedNames(selection, allNames, exactOnly = false) {
     const names = (Array.isArray(allNames) ? allNames : []).filter(name => typeof name === 'string');
     const exact = new Set(names.map(name => name.toLowerCase()));
     const out = new Set();
     for (const entry of Array.isArray(selection) ? selection : []) {
         const wanted = String(entry ?? '').toLowerCase();
-        const covers = exact.has(wanted)
+        const covers = exactOnly || exact.has(wanted)
             ? name => name.toLowerCase() === wanted
             : name => groupLabelOf(name) === wanted;
         for (const name of names) if (covers(name)) out.add(name);
     }
     return out;
+}
+
+/* A stored selection as file names: the listed files it covers, in folder order, then the
+   names that match none (kept, so a re-upload is selected again). */
+export function exactSelection(selection, allNames, exactOnly = false) {
+    const all = (Array.isArray(allNames) ? allNames : []).filter(name => typeof name === 'string');
+    const raw = Array.isArray(selection) ? selection : [];
+    const covered = selectedNames(raw, all, exactOnly);
+    const orphans = raw.filter(entry => typeof entry === 'string' && !selectedNames([entry], all, exactOnly).size);
+    return [...all.filter(name => covered.has(name)), ...orphans];
+}
+
+/* Selections saved before 0.3.14 carry no exactness mark, so a name whose file is gone fell back
+   to its group. While the folder is listed, each is pinned to the files it covers now and
+   marked; answers how many changed. An empty listing proves nothing, so it pins nothing. */
+export function pinAssetSelections(persona, allNames) {
+    if (!Array.isArray(allNames) || !allNames.length) return 0;
+    let changed = 0;
+    for (const version of Array.isArray(persona?.versions) ? persona.versions : []) {
+        if (!version || typeof version !== 'object') continue;
+        if (!Array.isArray(version.assetSelection) || version.assetSelectionExact === true) continue;
+        version.assetSelection = exactSelection(version.assetSelection, allNames);
+        version.assetSelectionExact = true;
+        changed += 1;
+    }
+    return changed;
 }
 
 /* Exact name first; then, for bindings from 0.2.0 and earlier, case-insensitive, then by
@@ -421,17 +449,52 @@ function queueImageWrite(job) {
     return run;
 }
 
+/* The latest picture asked for per avatar while writes wait in the queue: a version picture's
+   writtenKey, or OTHER_PICTURE for a replaced file or a restored backup. A tap matching the
+   latest request is the same write however long the upload takes. A version write is skipped
+   when a later version write is waiting (that one decides the picture); a replace or a restore
+   never skips one, so if it fails the version picture is still there. */
+export const OTHER_PICTURE = '\u0000other';
+const latestAny = new Map();
+const latestVersion = new Map();
+
+function claimWrite(avatarId, key) {
+    const ticket = { key };
+    latestAny.set(avatarId, ticket);
+    if (key !== OTHER_PICTURE) latestVersion.set(avatarId, ticket);
+    return ticket;
+}
+
+function releaseWrite(avatarId, ticket) {
+    if (latestAny.get(avatarId) === ticket) latestAny.delete(avatarId);
+    if (latestVersion.get(avatarId) === ticket) latestVersion.delete(avatarId);
+}
+
+// What the avatar will show next while writes wait: a version picture's writtenKey,
+// OTHER_PICTURE for a replace or restore, or null with nothing queued.
+export function pendingImageKey(avatarId) {
+    return latestAny.get(avatarId)?.key ?? null;
+}
+
 // The picked picture onto the avatar, crop optional; onWritten runs inside the queue turn.
 export function replacePersonaAvatar(ctx, avatarId, file, crop, onWritten) {
+    const ticket = claimWrite(avatarId, OTHER_PICTURE);
     return queueImageWrite(async () => {
-        const result = await uploadPersonaAvatar(ctx, avatarId, file, crop);
-        if (result?.ok) onWritten?.();
-        return result;
+        try {
+            const result = await uploadPersonaAvatar(ctx, avatarId, file, crop);
+            if (result?.ok) onWritten?.();
+            return result;
+        } finally {
+            releaseWrite(avatarId, ticket);
+        }
     });
 }
 
-export async function restoreAvatarBackup({ ctx, root, avatarId, label }) {
+// The backed-up original onto the avatar; onWritten runs inside the queue turn, so a version
+// picture queued behind it sees the avatar as it is.
+export async function restoreAvatarBackup({ ctx, root, avatarId, label, onWritten }) {
     if (!label) return { error: 'missing', detail: '' };
+    const ticket = claimWrite(avatarId, OTHER_PICTURE);
     return queueImageWrite(async () => {
         try {
             const key = resolveFolderKey(root, avatarId);
@@ -445,9 +508,12 @@ export async function restoreAvatarBackup({ ctx, root, avatarId, label }) {
             if (!file) return { error: 'fetch', detail: label };
             const wrote = await uploadPersonaAvatar(ctx, avatarId, file);
             if (!wrote.ok) return { error: 'upload', detail: wrote.detail ?? wrote.reason };
+            onWritten?.();
             return { ok: true };
         } catch (e) {
             return { error: 'upload', detail: String(e?.message ?? e) };
+        } finally {
+            releaseWrite(avatarId, ticket);
         }
     });
 }
@@ -476,13 +542,23 @@ export async function imageSize(file) {
 
 /* Puts a version's bound asset onto the avatar file. Never throws (callers run it with void), so
    a picture that fails to move cannot undo a version apply. Answers skipped, an error code or
-   ok; every answer past the backup step carries backup. */
-export async function applyBoundImage({ ctx, root, persona, avatarId, label, exact = false, crop, force, known, now }) {
+   ok; every answer past the backup step carries backup. onWritten runs inside the queue turn,
+   right after the upload, so the next queued write already reads the new avatarWritten. */
+export async function applyBoundImage({ ctx, root, persona, avatarId, label, exact = false, crop, force, known, now, onWritten }) {
     if (!label) return { skipped: 'none' };
-    // Keyed on label and crop: the same picture framed anew is written again.
-    if (!force && persona?.avatarWritten === writtenKey(label, crop)) return { skipped: 'same' };
+    // Keyed on label and crop: the same picture framed anew is written again. The latest request
+    // is asked first: a second tap while this picture uploads is the same write.
+    const wanted = writtenKey(label, crop);
+    const pending = latestAny.get(avatarId);
+    if (!force && (pending ? pending.key === wanted : persona?.avatarWritten === wanted)) return { skipped: 'same' };
+    const ticket = claimWrite(avatarId, wanted);
     return queueImageWrite(async () => {
+        let backup = null;
         try {
+            // A later version write came in while this one waited, so it decides the picture.
+            if (latestVersion.get(avatarId) !== ticket) return { skipped: 'superseded' };
+            // Read at its turn, not at the tap: a quick back-and-forth ends where it started.
+            if (!force && persona?.avatarWritten === wanted) return { skipped: 'same' };
             const key = resolveFolderKey(root, avatarId);
             // known: the manager's listing when current, saving a round trip.
             let list = Array.isArray(known) ? known : null;
@@ -496,7 +572,6 @@ export async function applyBoundImage({ ctx, root, persona, avatarId, label, exa
 
             /* Back up the current picture once, before the first overwrite, refusing the write
                if that fails. The record is returned for the caller, which owns the root. */
-            let backup = null;
             if (!persona?.avatarBackup && !backedUpThisSession.has(avatarId)) {
                 backedUpThisSession.add(avatarId);
                 const captured = await captureAvatarFile(ctx, avatarId, now);
@@ -526,9 +601,13 @@ export async function applyBoundImage({ ctx, root, persona, avatarId, label, exa
             }
             const wrote = await uploadPersonaAvatar(ctx, avatarId, file, cropPx);
             if (!wrote.ok) return { error: 'upload', detail: wrote.detail ?? wrote.reason, backup };
+            onWritten?.();
             return { ok: true, backup };
         } catch (e) {
-            return { error: 'upload', detail: String(e?.message ?? e) };
+            // A backup already on the server is reported even here, or it would go unrecorded.
+            return { error: 'upload', detail: String(e?.message ?? e), backup };
+        } finally {
+            releaseWrite(avatarId, ticket);
         }
     });
 }
@@ -539,9 +618,10 @@ const MACROS = ['persona_assets', 'persona_asset_prompt'];
 // throw here would happen inside SillyTavern's prompt building.
 function activeAssetNames(s) {
     const names = withoutBackups(s.assetNames);
-    const selection = findVersion(s.persona, s.persona?.activeVersionId)?.assetSelection;
+    const version = findVersion(s.persona, s.persona?.activeVersionId);
+    const selection = version?.assetSelection;
     if (!Array.isArray(selection)) return names;
-    const chosen = selectedNames(selection, s.assetNames);
+    const chosen = selectedNames(selection, s.assetNames, version.assetSelectionExact === true);
     return names.filter(name => chosen.has(name));
 }
 

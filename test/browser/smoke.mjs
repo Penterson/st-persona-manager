@@ -482,6 +482,22 @@ async function tour(width, label, light) {
     await checks.first().check();
     await page.waitForTimeout(150);
     expect(`${label} delete button counts the checked items`, await page.locator('.pm-manager-btn', { hasText: '선택 항목 삭제 (1)' }).count() === 1);
+    // A search narrows select all to the items it shows (0.3.13 took every item from a stale draw).
+    const lastName = await page.evaluate(a => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[a];
+        return p.sections[p.sections.length - 1].name;
+    }, ALICE);
+    await page.locator('.pm-manager-tabbody .pm-manager-btn', { hasText: /^검색$/ }).click();
+    await page.waitForTimeout(150);
+    await page.fill('.pm-manager-tabbody .pm-search-input', lastName);
+    await page.waitForTimeout(150);
+    const shown = await checks.count();
+    expect(`${label} the search narrows the item list`, shown >= 1 && shown < itemCount, { shown, itemCount, lastName });
+    await page.locator('.pm-manager-btn', { hasText: '전체 선택' }).click();
+    await page.waitForTimeout(150);
+    expect(`${label} select all under a search takes only the items shown`, await page.locator('.pm-manager-btn', { hasText: `선택 항목 삭제 (${shown})` }).count() === 1);
+    await page.locator('.pm-manager-tabbody .pm-manager-btn', { hasText: '검색 닫기' }).click();
+    await page.waitForTimeout(150);
     await page.locator('.pm-manager-btn', { hasText: '전체 선택' }).click();
     await page.waitForTimeout(150);
     await shot('15b-item-select');
@@ -494,6 +510,26 @@ async function tour(width, label, light) {
     }, ALICE);
     expect(`${label} deleting every item leaves one empty item`, afterDrop.names.length === 1 && afterDrop.names[0] === '본문' && afterDrop.text === '', afterDrop);
     expect(`${label} select mode ends after deleting`, await page.locator('.pm-manager-itemcheck').count() === 0);
+    // A write whose save would be refused changes nothing (0.3.13 changed the record, then refused).
+    const beforeGone = await page.evaluate(a => {
+        const c = window.SillyTavern.getContext();
+        window.__aliceName = c.powerUserSettings.personas[a];
+        delete c.powerUserSettings.personas[a];
+        window.__toasts.length = 0;
+        return JSON.stringify(c.extensionSettings['persona-manager'].personas[a]);
+    }, ALICE);
+    await page.locator('.pm-manager-btn', { hasText: '+ 항목 추가' }).click();
+    await page.waitForTimeout(150);
+    const afterGone = await page.evaluate(a => {
+        const c = window.SillyTavern.getContext();
+        const record = JSON.stringify(c.extensionSettings['persona-manager'].personas[a]);
+        c.powerUserSettings.personas[a] = window.__aliceName;
+        return { record, toasts: window.__toasts.map(t => t[1]) };
+    }, ALICE);
+    expect(`${label} a write refused for a persona gone from SillyTavern changes nothing`, afterGone.record === beforeGone, afterGone);
+    expect(`${label} the refusal says why`, afterGone.toasts.some(t => t.includes('SillyTavern에 존재하지 않는 페르소나')), afterGone.toasts);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:changed')));
+    await page.waitForTimeout(150);
     await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
     await page.waitForTimeout(200);
     await page.keyboard.press('Escape');

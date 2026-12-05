@@ -196,6 +196,7 @@ export const STRINGS = deepFreeze({
         absorbNoItem: '가져올 항목 없음',
         absorbNoMatch: '항목 제목이 바뀌어 항목별 가져오기 불가. 되돌리기 또는 직접 편집',
         absorbNoTitles: '항목 제목 "없음" 설정으로 항목별 가져오기 불가. 되돌리기 또는 직접 편집',
+        absorbDoubled: '항목 제목과 같은 줄이 더 생기거나 사라져 항목별 가져오기 불가. 되돌리기 또는 직접 편집',
         switchAmbiguous: name => `${name}${iRaneun(name)} 이름이 여럿이라 전환 대상 확정 불가`,
         noSwitchCommand: '현재 빌드에 페르소나 전환 슬래시 커맨드 없음',
         switchFailed: name => `${name}${euRo(name)} 페르소나 전환 실패`,

@@ -9,6 +9,7 @@ import {
 } from './store.js';
 import {
     getState, getRoot, adoptFor, saveAndComposeFor, refreshAssets, KEEP_DESCRIPTION_KINDS, logFor,
+    ambiguousNow,
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import {
@@ -40,6 +41,7 @@ import { rankOf, textContains, detectLanguage, pageOf } from './search-pure.js';
 import {
     resolveFolderKey, claimFolderKey, listAssets, uploadAsset, deleteAsset, withoutBackups,
     replacePersonaAvatar, feedPersonaImage, restoreAvatarBackup, findAsset, imageSize, assetClass,
+    pinAssetSelections, pendingImageKey,
 } from './assets.js';
 import {
     canDeleteSection, removeSection, removeSections, moveSection, reorderSection, deleteVariant,
@@ -322,6 +324,13 @@ function targetState() {
     };
 }
 
+/* Whether the screen offers writes on the target: the full draw and a list repaint ask the same
+   question, or a search keystroke would bring write buttons back on a persona deleted in
+   SillyTavern. */
+function targetWritable(s) {
+    return !!s && !s.ambiguous && !s.readOnly && s.listed !== false;
+}
+
 // Every write starts and resumes here. Across an await the target may move or the entry be pruned,
 // so writes pass the avatar they started on. Unlike the quick panel's guard, this never closes the
 // screen.
@@ -336,15 +345,28 @@ function guardTarget(expected) {
     return s;
 }
 
+/* guardTarget for a write that ends in a save (commit, or a question then a write): refused
+   before anything changes when saveAndComposeFor would refuse the save. A change made first and
+   refused after stayed in memory, and the next unrelated save wrote it anyway. */
+function guardWrite(expected) {
+    const s = guardTarget(expected);
+    if (!s) return null;
+    // Ambiguity is asked of the live context, as saveAndComposeFor asks it.
+    if (!s.readOnly && s.listed !== false && !ambiguousNow()) return s;
+    notify('error', refusalMessage(targetAvatar));
+    scheduleDraw();
+    return null;
+}
+
 // Asks, then acts on the target as it stands after the answer, if the screen still edits the
 // persona the question was about. A null or false answer cancels.
 async function afterAsking(ask, act) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const startAvatar = targetAvatar;
     const answer = await ask(s);
     if (answer === null || answer === false) return;
-    const after = guardTarget(startAvatar);
+    const after = guardWrite(startAvatar);
     if (after) return act(after, answer, startAvatar);
 }
 
@@ -366,7 +388,7 @@ function refusalMessage(avatar) {
     const root = getRoot();
     if (!root) return STRINGS.manager.refusalNoRoot;
     if (root.readOnly) return STRINGS.manager.refusalReadOnly;
-    if (getState()?.ambiguous) return STRINGS.manager.refusalAmbiguous;
+    if (ambiguousNow()) return STRINGS.manager.refusalAmbiguous;
     const personas = freshContext()?.powerUserSettings?.personas ?? {};
     if (!avatar || !Object.hasOwn(personas, avatar)) return STRINGS.manager.refusalUnknownPersona;
     if (!getPersona(root, avatar)) return STRINGS.manager.notAdopted;
@@ -429,7 +451,7 @@ function renameSection(sectionId, current) {
 }
 
 function shiftSection(sectionId, delta) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const name = findSection(s.persona, sectionId)?.name ?? '';
     if (!moveSection(s.persona, sectionId, delta)) return;
@@ -487,28 +509,40 @@ function itemSelectButton() {
     return btn;
 }
 
-// Above the list in select mode: select all or none, and delete the checked items.
-function itemSelectActions(persona, writable, reason) {
-    // While searching, select all means the items on screen.
+// The items the compose list shows under its current search.
+function visibleSectionIds(persona) {
     const query = listQuery('compose').trim();
-    const ids = (persona.sections ?? []).filter(section => !query || sectionMatchesQuery(persona, section, query)).map(section => section.id);
+    return (persona?.sections ?? [])
+        .filter(section => !query || sectionMatchesQuery(persona, section, query))
+        .map(section => section.id);
+}
+
+/* Above the list in select mode: select all or none, and delete the checked items. While
+   searching, select all means the items on screen. A search keystroke repaints only the list
+   (and this row with it), so the handler reads the search again rather than trusting the draw. */
+function itemSelectActions(persona, writable, reason) {
+    const ids = visibleSectionIds(persona);
     const allPicked = ids.length > 0 && ids.every(id => selectedItems.has(id));
     // Deletion takes every checked item, hidden by the search or not.
     const count = (persona.sections ?? []).filter(section => selectedItems.has(section.id)).length;
-    return actionsRow([
+    const row = actionsRow([
         actionButton(allPicked ? STRINGS.manager.itemSelectNone : STRINGS.manager.itemSelectAll, () => {
-            selectedItems = allPicked ? new Set() : new Set(ids);
+            const visible = visibleSectionIds(targetState()?.persona);
+            const everyPicked = visible.length > 0 && visible.every(id => selectedItems.has(id));
+            selectedItems = everyPicked ? new Set() : new Set(visible);
             scheduleDraw();
         }, true),
         actionButton(STRINGS.manager.itemDropSelected(count), () => dropSelectedSections(), writable && count > 0, '',
             count > 0 ? reason : STRINGS.manager.itemDropNothing),
     ]);
+    row.dataset.pmItemSelect = '1';
+    return row;
 }
 
 /* Writes: variants */
 
 function pickVariant(sectionId, variantId) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     // The native Android picker stays open across a redraw, so a change can come from a
     // detached select; it is dropped silently.
@@ -538,7 +572,7 @@ function renameVariant(sectionId, variantId, current) {
 }
 
 function duplicateVariant(sectionId, variantId) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const list = s.persona.variants?.[sectionId];
     const source = (list ?? []).find(entry => entry.id === variantId);
@@ -586,7 +620,7 @@ function trimHistory(root, settings, now) {
 
 // The one path that writes a variant body; the old text goes into history first.
 function saveVariantText(sectionId, variantId, text) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const startAvatar = targetAvatar;
     const variant = findVariant(s.persona, sectionId, variantId);
@@ -614,7 +648,7 @@ function saveVariantText(sectionId, variantId, text) {
 /* Writes: versions */
 
 async function applyVersion(versionId) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const startAvatar = targetAvatar;
     if (!versionApplicable(s.persona, versionId)) {
@@ -624,9 +658,11 @@ async function applyVersion(versionId) {
     // A repeat tap over an outside edit is not skipped as already applied.
     const ctx = freshContext();
     const diverged = ctx ? hasDiverged(ctx, s.avatar, s.persona) : false;
-    // A repeat tap on the applied version writes nothing and queues no second upload.
-    if (!diverged && versionAlreadyApplied(s.persona, versionId) && pictureSettled(s.persona, versionId)) return;
-    const after = guardTarget(startAvatar);
+    // A repeat tap on the applied version writes nothing and queues no second upload, also while
+    // its picture uploads.
+    if (!diverged && versionAlreadyApplied(s.persona, versionId)
+        && pictureSettled(s.persona, versionId, pendingImageKey(startAvatar))) return;
+    const after = guardWrite(startAvatar);
     if (!after) return;
     // A matching avatar is not enough: the persona's data may have changed meanwhile.
     if (!versionApplicable(after.persona, versionId)) {
@@ -657,7 +693,7 @@ function renameVersion(versionId, current) {
 
 function duplicateVersion(versionId) {
     versionToolAt = Date.now();
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const persona = ensureShape(s.persona);
     const uuid = freshContext()?.uuidv4;
@@ -674,7 +710,7 @@ let versionToolAt = 0;
 // List order only; no prompt reads it.
 function shiftVersion(versionId, delta) {
     versionToolAt = Date.now();
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const version = findVersion(s.persona, versionId);
     if (!moveVersion(s.persona, versionId, delta)) return;
@@ -691,7 +727,7 @@ function overwriteVersion(versionId, name) {
 
 // Fills one slot of a version in place, e.g. a dead slot shown as empty.
 function setVersionPick(versionId, sectionId, variantId) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     // The same stray-event check pickVariant makes, for the same reason.
     if (!pickApplicable(s.persona, sectionId, variantId)) return;
@@ -750,6 +786,10 @@ async function loadAssets(avatar) {
         // The screen may have moved to another persona meanwhile.
         if (assetState.avatar !== avatar) return;
         assetState = { avatar, list, error: null, loading: false };
+        // Older version selections are pinned to their files while the folder is listed.
+        const now = getRoot();
+        const record = now && !now.readOnly ? getPersona(now, avatar) : null;
+        if (record && pinAssetSelections(record, list.map(item => item.label))) saveSettings();
     } catch (e) {
         if (assetState.avatar !== avatar) return;
         // Shown, not swallowed, or the tab would merely look empty.
@@ -830,7 +870,7 @@ async function refreshAssetViews(avatar) {
 }
 
 function toggleVersionAsset(versionId, filename) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const version = findVersion(s.persona, versionId);
     if (!version) { fail(STRINGS.manager.versionGone); return; }
@@ -1383,12 +1423,16 @@ function redrawManagerListNow(key) {
     if (key === 'picker') { fillPickerList(container, ctx); return; }
     const s = targetState();
     if (!s) return;
-    const writable = rosterWritable(s);
+    const writable = targetWritable(s);
     const reason = writeReason(s);
     if (key === 'versions') fillVersionList(container, s, writable, reason);
     else if (key === 'assets') fillAssetList(container, s, writable, reason);
-    else if (key === 'compose') fillComposeList(container, s, writable, reason);
-    else if (key === 'groups') fillGroupList(container, s);
+    else if (key === 'compose') {
+        fillComposeList(container, s, writable, reason);
+        // The select row above the list counts what the search shows.
+        const row = panel.querySelector('[data-pm-item-select]');
+        if (row && s.persona) row.replaceWith(itemSelectActions(s.persona, writable, reason));
+    } else if (key === 'groups') fillGroupList(container, s);
 }
 
 // A version's language, from the text its own picks compose. Memoised per version, picks
@@ -1737,7 +1781,7 @@ function leaveFullText() {
 }
 
 function saveFullText() {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const startAvatar = targetAvatar;
     const inRaw = !!fullRaw;
@@ -2413,7 +2457,15 @@ function restoreTargetImage() {
         const root = getRoot();
         const ctx = freshContext();
         if (!root || !ctx) { notify('error', STRINGS.manager.noContext); return; }
-        const result = await restoreAvatarBackup({ ctx, root, avatarId: startAvatar, label });
+        // The avatar no longer shows any bound label, so the skip-rewrite cache is cleared inside
+        // the write queue, for a version apply queued behind this restore.
+        const result = await restoreAvatarBackup({
+            ctx, root, avatarId: startAvatar, label,
+            onWritten: () => {
+                const record = getPersona(getRoot(), startAvatar);
+                if (record) record.avatarWritten = null;
+            },
+        });
         if (result.ok) personaImageChanged(startAvatar);
         scheduleDraw();
         if (!result.ok) {
@@ -2421,10 +2473,8 @@ function restoreTargetImage() {
             notify('error', STRINGS.manager.imageApplyFailed(result.detail ?? result.error));
             return;
         }
-        // The avatar no longer shows any bound label, so the skip-rewrite cache is cleared.
         const live = getPersona(getRoot(), startAvatar);
         if (live) {
-            live.avatarWritten = null;
             addLog(live, 'image-restore', label, Date.now());
             saveSettings();
         }
@@ -2514,7 +2564,7 @@ async function runBoundImage(avatarId, versionId, force) {
 }
 
 async function pickBoundAsset(versionId) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const startAvatar = targetAvatar;
     if (!listingReady(startAvatar)) {
@@ -2527,7 +2577,7 @@ async function pickBoundAsset(versionId) {
     if (!labels.length) { notify('info', STRINGS.manager.assetNoneForPersona); return; }
     const choice = await askChoice(STRINGS.manager.versionImagePick, labels);
     if (!choice) return;
-    const after = guardTarget(startAvatar);
+    const after = guardWrite(startAvatar);
     if (!after) return;
     const version = findVersion(after.persona, versionId);
     if (!version) { fail(STRINGS.manager.versionGone); return; }
@@ -2535,7 +2585,7 @@ async function pickBoundAsset(versionId) {
 }
 
 function clearBoundAsset(versionId) {
-    const s = guardTarget();
+    const s = guardWrite();
     if (!s) return;
     const version = findVersion(s.persona, versionId);
     if (!version) { fail(STRINGS.manager.versionGone); return; }
@@ -2770,7 +2820,7 @@ function framingEditor(writable, reason) {
 function saveFraming() {
     const state = framing;
     if (state?.mode !== 'version') return;
-    const s = guardTarget(state.avatar);
+    const s = guardWrite(state.avatar);
     if (!s) return;
     const version = findVersion(s.persona, state.versionId);
     if (!version || boundAsset(version) !== state.label) { notify('error', STRINGS.manager.versionGone); closeFraming(); return; }
@@ -3026,7 +3076,7 @@ function headingFormatRow(persona, writable, reason) {
     const select = selectOf('pm-manager-select', formats.map(key => [key, formatName(key)]),
         formats.includes(persona.headingFormat) ? persona.headingFormat : 'none', wanted => {
             if (!formats.includes(wanted)) return;
-            const after = guardTarget();
+            const after = guardWrite();
             if (!after) return;
             ensureShape(after.persona).headingFormat = wanted;
             commit('heading-format', formatName(wanted));
@@ -4098,7 +4148,7 @@ function dragHandle(sectionId, writable, reason) {
 }
 
 function dropSectionAt(sectionId, target) {
-    const after = guardTarget();
+    const after = guardWrite();
     if (!after) return;
     const persona = ensureShape(after.persona);
     // Indices resolved against the data now; a section deleted mid-drag has none and
@@ -4214,7 +4264,7 @@ function drawManager() {
     }
     // readOnly means a newer build owns this data (ambiguous: see targetState); every
     // writing control is disabled, with the reason on screen.
-    const writable = !s.ambiguous && !s.readOnly && s.listed !== false;
+    const writable = targetWritable(s);
     const reason = writeReason(s);
     if (s.ambiguous) body.append(bannerOf('pm-manager-warn', STRINGS.manager.ambiguous));
     if (s.readOnly) body.append(bannerOf('pm-manager-warn', STRINGS.common.readOnly));
