@@ -108,6 +108,27 @@ async function tour(width, label, light) {
     expect(`${label} prompt macro expands`, macros.prompt?.includes('Walk, 포즈 1.5'));
     await shot('00-boot');
 
+    // SillyTavern awaits each listener: a stalled asset listing holds a persona switch about a
+    // second at most, and a normal one is in before the switch returns, macros included.
+    const switchCheck = await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        window.__spriteDelay = 2500;
+        window.__selectAvatar('1700000000001-bob.png');
+        const started = performance.now();
+        await c.eventSource.emit(c.event_types.PERSONA_CHANGED, '1700000000001-bob.png');
+        const slow = performance.now() - started;
+        window.__spriteDelay = 0;
+        await new Promise(resolve => setTimeout(resolve, 2700));
+        // Back to Alice for the rest of the tour, read the moment the switch returns.
+        window.__selectAvatar('1700000000000-alice.png');
+        await c.eventSource.emit(c.event_types.PERSONA_CHANGED, '1700000000000-alice.png');
+        const macro = window.__macros.persona_assets?.();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        return { slow, macro };
+    });
+    expect(`${label} a stalled asset listing holds a persona event about a second at most`, switchCheck.slow < 1500, switchCheck.slow);
+    expect(`${label} the asset macro follows a persona switch the moment it returns`, switchCheck.macro === 'Walk, 포즈 1.5', switchCheck.macro);
+
     /* Quick panel */
     await openPanel(page);
     expect(`${label} panel opens`, await page.evaluate(() => !!document.getElementById('pm-quickbar-panel')));
@@ -193,6 +214,20 @@ async function tour(width, label, light) {
     await page.locator('.pm-manager-variantrow .pm-manager-btn', { hasText: '편집' }).first().click();
     await page.waitForTimeout(100);
     await page.fill('.pm-manager-editor-text', '새 본문입니다.');
+    // The size line counts tokens asynchronously; the blocking counter is never called.
+    await page.waitForTimeout(650);
+    const sizeLine = await page.locator('.pm-size-editor').textContent();
+    expect(`${label} the size line shows the asynchronous token count`, /토큰 3$/.test(sizeLine ?? ''), sizeLine);
+    expect(`${label} the blocking token counter is never called`, await page.evaluate(() => window.__syncTokenCalls ?? 0) === 0);
+    // A counter that keeps failing is asked once per text, never in a loop, and the line stays.
+    const failedCalls = await page.evaluate(() => { window.__tokenFail = true; return window.__asyncTokenCalls ?? 0; });
+    await page.fill('.pm-manager-editor-text', '실패하는 계산기로 세는 본문.');
+    await page.waitForTimeout(1200);
+    const afterFail = await page.evaluate(() => { window.__tokenFail = false; return window.__asyncTokenCalls ?? 0; });
+    expect(`${label} a failing token counter is not called in a loop`, afterFail - failedCalls <= 2, afterFail - failedCalls);
+    expect(`${label} the size line keeps characters and bytes when tokens fail`, /^글자 /.test((await page.locator('.pm-size-editor').textContent()) ?? ''));
+    await page.fill('.pm-manager-editor-text', '새 본문입니다.');
+    await page.waitForTimeout(650);
     await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:changed')));
     await page.waitForTimeout(50);
     await slowClick(page, page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '저장' }));

@@ -556,8 +556,13 @@ export function mountSettings() {
     document.getElementById(PANEL_ID)?.remove();
     host.append(buildPanel());
     mounted = true;
-    // Settings also change elsewhere. Fields only: the usage figure is too costly per event.
-    track(cleanups, document, 'pm:changed', () => syncFields());
+    /* Settings also change elsewhere. Fields only: the usage figure is too costly per event. A
+       folded drawer is skipped (every keystroke in SillyTavern's persona box reaches here), since
+       unfolding it runs refreshSettings anyway. */
+    track(cleanups, document, 'pm:changed', () => {
+        const content = panel()?.querySelector('.pm-settings-content');
+        if (content && content.style.display !== 'none') syncFields();
+    });
 }
 
 export function unmountSettings() {

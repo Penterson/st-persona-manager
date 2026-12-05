@@ -15,16 +15,38 @@ import { syncGreetingInContext } from './modules/greeting.js';
 
 const listeners = [];
 let chatObserver = null;
+// The observer's queued render frame, cancelled on teardown.
+let chatFrame = 0;
 // folderKey -> Map(label -> path), for folder-qualified tags naming another persona's folder.
 const folders = new Map();
 
-// Nothing here keeps a context (see freshContext): every handler asks for its own.
-function on(typeName, fn) {
+/* How long a persona or chat event may hold SillyTavern while the new persona's asset listing
+   finishes: a generation started right after a switch (an STscript /persona-set, then /trigger)
+   then reads the new {{persona_assets}}, and a stalled server costs at most this. */
+const EVENT_HOLD_MS = 1000;
+
+/* Nothing here keeps a context (see freshContext): every handler asks for its own.
+   SillyTavern awaits each listener in turn (EventEmitter.emit), so a handler still waiting on the
+   network held up SillyTavern and every extension after this one (a persona switch waited up to
+   10 s for the asset listing). A listener now holds SillyTavern for at most holdMs; the rest of
+   the handler runs on its own, failures logged. */
+function on(typeName, fn, holdMs = 0) {
     const ctx = freshContext();
     const type = ctx?.event_types?.[typeName];
     if (!type) { console.warn(`[${MODULE_NAME}] event ${typeName} is unavailable on this build`); return; }
-    ctx.eventSource.on(type, fn);
-    listeners.push([type, fn]);
+    const failed = e => console.error(`[${MODULE_NAME}] ${typeName} handler failed`, e);
+    const listener = (...args) => {
+        let result;
+        try { result = fn(...args); } catch (e) { failed(e); return undefined; }
+        if (typeof result?.then !== 'function') return undefined;
+        const settled = result.then(undefined, failed);
+        if (!holdMs) return undefined;
+        let timer = 0;
+        const limit = new Promise(resolve => { timer = setTimeout(resolve, holdMs); });
+        return Promise.race([settled, limit]).finally(() => clearTimeout(timer));
+    };
+    ctx.eventSource.on(type, listener);
+    listeners.push([type, listener]);
 }
 
 // One part failing to mount must not take the rest down.
@@ -79,10 +101,9 @@ function startChatObserver() {
     if (!chat || chatObserver) return;
 
     const pending = new Set();
-    let frame = 0;
 
     const flush = () => {
-        frame = 0;
+        chatFrame = 0;
         const batch = [...pending];
         pending.clear();
         for (const el of batch) {
@@ -110,7 +131,7 @@ function startChatObserver() {
             if (host) pending.add(host);
         }
         // One pass per frame.
-        if (pending.size && !frame) frame = requestAnimationFrame(flush);
+        if (pending.size && !chatFrame) chatFrame = requestAnimationFrame(flush);
     });
 
     // Scoped to #chat. Loop-safe because renderInElement writes nothing when no tag resolved.
@@ -179,6 +200,8 @@ function absorbIfDiverged() {
 function stopChatObserver() {
     chatObserver?.disconnect();
     chatObserver = null;
+    if (chatFrame) cancelAnimationFrame(chatFrame);
+    chatFrame = 0;
 }
 
 async function init() {
@@ -192,30 +215,17 @@ async function init() {
     safely('quickbar', mountQuickbar);
     safely('manager', mountManager);
     safely('settings', mountSettings);
-
-    await initPrecise();
-    // Torn down while waiting: stop, or listeners would outlive the instance.
-    if (!alive) return;
-    // Again, now that the precise api can tell same-named personas apart.
-    refresh();
-    // Edited in SillyTavern while the extension was off.
-    absorbIfDiverged();
-    // Read before the fetch, whose listing is for this persona.
-    const assetsAvatar = getState()?.avatar ?? null;
-    await refreshAssets();
-    if (!alive) return;
-    // Used only to register; the macro callbacks read getState, not this context.
-    const ctx = freshContext();
-    if (ctx) {
+    // Before the awaits too: the macro callbacks read getState when called, and a prompt built
+    // meanwhile must not get the raw macro text.
+    const early = freshContext();
+    if (early) {
         // registerAssetMacros returns quietly without registerMacro, so the warning is here.
-        if (typeof ctx.registerMacro !== 'function') {
-            notify('warning', STRINGS.common.noRegisterMacro);
-        }
-        safely('macros', () => registerAssetMacros(ctx, getState));
+        if (typeof early.registerMacro !== 'function') notify('warning', STRINGS.common.noRegisterMacro);
+        safely('macros', () => registerAssetMacros(early, getState));
     }
 
-    // Assets are refetched only on an avatar change, seeded so the first event does not refetch.
-    let lastAvatar = assetsAvatar;
+    // Assets are refetched only on an avatar change; reseeded below, before the first listing.
+    let lastAvatar = getState()?.avatar ?? null;
     /* SETTINGS_UPDATED echoes every save a second later, and a redraw replaces the scroll box
        mid-gesture, so an echo that changes nothing shown (view) is dropped. */
     let lastView = null;
@@ -254,12 +264,14 @@ async function init() {
     // Per-language auto-naming (debounced, a no-op unless enabled). Not on USER_MESSAGE_RENDERED,
     // which fires as generation begins; the reply carries the same signal.
     const onChatText = () => scheduleAutoName();
-    on('PERSONA_CHANGED', onPersona);
+    /* Subscribed before the awaits: SillyTavern no longer waits for this handler (see on), so a
+       chat it opens while the listing below is in flight must already reach these. */
+    on('PERSONA_CHANGED', onPersona, EVENT_HOLD_MS);
     on('SETTINGS_UPDATED', () => onPersona('settings'));
-    on('PERSONA_UPDATED', onPersona);
-    on('PERSONA_RENAMED', onPersona);
-    on('PERSONA_CREATED', onPersona);
-    on('PERSONA_DELETED', onPersona);
+    on('PERSONA_UPDATED', onPersona, EVENT_HOLD_MS);
+    on('PERSONA_RENAMED', onPersona, EVENT_HOLD_MS);
+    on('PERSONA_CREATED', onPersona, EVENT_HOLD_MS);
+    on('PERSONA_DELETED', onPersona, EVENT_HOLD_MS);
     on('CHAT_CHANGED', async () => {
         // Outside any render loop, so failed listings (cached as empty) are retried here.
         folders.clear();
@@ -268,7 +280,7 @@ async function init() {
         if (getState()?.assetError) await refreshAssets();
         renderAll();
         onChatText();
-    });
+    }, EVENT_HOLD_MS);
     on('USER_MESSAGE_RENDERED', i => renderOne(i));
     on('CHARACTER_MESSAGE_RENDERED', i => { renderOne(i); onChatText(); });
     on('MESSAGE_UPDATED', i => renderOne(i));
@@ -281,10 +293,24 @@ async function init() {
     });
     document.addEventListener('pm:assets-changed', repointChatAssets);
 
+    await initPrecise();
+    // Torn down while waiting: stop (destroy() has removed the listeners above).
+    if (!alive) return;
+    // Again, now that the precise api can tell same-named personas apart.
+    refresh();
+    // Edited in SillyTavern while the extension was off.
+    absorbIfDiverged();
+    // Read before the fetch, whose listing is for this persona.
+    lastAvatar = getState()?.avatar ?? null;
+    await refreshAssets();
+    if (!alive) return;
+
     renderAll();
     startChatObserver();
     // Repaints the icon and catches a persona switch made during the awaits.
     void onPersona();
+    // The chat open at load gets its language check too, not only the next reply.
+    onChatText();
 }
 
 // False once destroy() has run, so an init still waiting on its awaits stops.

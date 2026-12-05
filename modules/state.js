@@ -61,10 +61,14 @@ export function readUsageBytes() {
 // would hide a disagreement with it.
 function resolveActive(ctx) {
     const pu = ctx.powerUserSettings ?? {};
+    const preciseAvatar = preciseApi?.user_avatar ?? null;
+    // The tile walk (five markers over every tile) only matters when the precise api names no
+    // listed persona, since resolveAvatar takes the precise answer first.
+    const preciseListed = !!preciseAvatar && Object.hasOwn(pu.personas ?? {}, preciseAvatar);
     return resolveAvatar({
-        preciseAvatar: preciseApi?.user_avatar ?? null,
+        preciseAvatar,
         // Read per call, like the context: SillyTavern's list moves when the user switches.
-        domAvatar: typeof document === 'undefined' ? null : selectedAvatarFromDom(document),
+        domAvatar: preciseListed || typeof document === 'undefined' ? null : selectedAvatarFromDom(document),
         lockedAvatar: ctx.chatMetadata?.persona ?? null,
         name1: ctx.name1,
         personas: pu.personas,
@@ -358,6 +362,10 @@ export function autoAbsorbOutside() {
     return { ok: true, changed };
 }
 
+// Bumped per listing, so only the latest one publishes: two overlapping listings of the same
+// folder (an upload during a chat-change refetch) can answer out of order.
+let listingSeq = 0;
+
 export async function refreshAssets() {
     const ctx = provider();
     if (!ctx) return [];
@@ -365,8 +373,10 @@ export async function refreshAssets() {
     if (!before?.avatar) return [];
     const avatar = before.avatar;
     const key = resolveFolderKey(before.root, avatar);
+    const seq = ++listingSeq;
     try {
         const list = await listAssets(ctx, key);
+        if (seq !== listingSeq) return list;
         // Published only if the (replaced) cache is still on this listing's persona.
         const after = getState();
         if (!after || after.avatar !== avatar) return list;
@@ -380,7 +390,7 @@ export async function refreshAssets() {
         return list;
     } catch (e) {
         const after = getState();
-        if (after && after.avatar === avatar) {
+        if (seq === listingSeq && after && after.avatar === avatar) {
             after.assetNames = [];
             after.assetPaths = new Map();
             // Shown in the asset tab, since a phone has no console.

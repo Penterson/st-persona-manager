@@ -244,6 +244,14 @@ export function rosterVersionLine(persona, { count, names } = {}) {
 // The name this persona should carry in the chat's language, or null to leave it. Never one
 // another persona has: duplicate names make the active persona unknowable and block every
 // write. The current name is read from personas by avatar, never from a possibly stale caller.
+/* Whether auto-naming could change anything: some per-language name is registered and differs
+   from the name in use. Asked first, so a persona without such a name never has its chat read. */
+export function autoNameMayApply(persona, currentName) {
+    const names = persona?.names;
+    if (!names || typeof names !== 'object') return false;
+    return Object.values(names).some(name => typeof name === 'string' && name.trim() !== '' && name.trim() !== currentName);
+}
+
 export function pickAutoName({ persona, lang, avatar, personas } = {}) {
     if (!lang || !avatar) return null;
     const wanted = persona?.names?.[lang];

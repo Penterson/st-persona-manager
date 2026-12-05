@@ -12,7 +12,7 @@ import {
     pickPersonaCommand, quoteArg, describeSelection, waitFor, schedulerTurn, divergedActions,
     buildRosterView, sortLabel, versionApplicable, versionAlreadyApplied, NAME_LANGUAGES,
     popupVerdict, shouldSelfCorrect, POPUP_STUCK_MS, POPUP_STUCK_CHECKS, rosterVersionLine,
-    pickAutoName, nameCollides, conversationLanguage, rosterWritable,
+    pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable,
 } from './quickbar-pure.js';
 import { STRINGS } from './strings.js';
 import {
@@ -449,6 +449,8 @@ export function closePanel() {
     Object.assign(roster, listUi());
     rosterVisible = [];
     versionToolsAt = null;
+    // The groups' detached nodes and closures, kept for in-place redraws, go with the panel.
+    groupNodes.clear();
     // Removing a focused input does not reliably fire blur, so the hold may never release.
     drawHold.held = false;
     // A stale queued frame would block the next scheduleDraw.
@@ -1054,27 +1056,36 @@ const autoNameTimer = debounced(() => runAutoName(), 1500);
 // Bumped by cancelAutoName. A run holding an older number has been called off.
 let autoNameGen = 0;
 
+// Per chat message, so it reads the cache: a persona with no name to switch to costs nothing.
 export function scheduleAutoName() {
-    if (getRoot()?.settings?.autoLocalName) autoNameTimer.schedule();
+    const s = getState();
+    if (!s?.settings?.autoLocalName) return;
+    if (!autoNameMayApply(s.persona, freshContext()?.powerUserSettings?.personas?.[s.avatar])) return;
+    autoNameTimer.schedule();
 }
 
 export function cancelAutoName() {
     autoNameTimer.cancel();
+    autoNameAgain = false;
     // A run already inside its command keeps going, but skips its log line, save and toast.
     autoNameGen += 1;
 }
 
-// One run at a time: a racing loser's rollback would undo the winner's write.
+// One run at a time: a racing loser's rollback would undo the winner's write. A trigger that
+// lands during a run (a quick chat switch) runs once more after it, rather than being dropped.
 let autoNameRunning = false;
+let autoNameAgain = false;
 
 async function runAutoName() {
-    if (autoNameRunning) return;
+    if (autoNameRunning) { autoNameAgain = true; return; }
     const root = getRoot();
     if (!root || root.readOnly || !root.settings?.autoLocalName) return;
     const s = getState();
     // ambiguous: the active persona is unknowable, so any rename would be a guess.
     if (!s || s.ambiguous || !s.avatar || !s.persona) return;
     const ctx = freshContext();
+    // Before the chat is read: the language vote walks every message and card.
+    if (!autoNameMayApply(s.persona, ctx?.powerUserSettings?.personas?.[s.avatar])) return;
     const lang = conversationLanguage(ctx);
     const name = pickAutoName({
         persona: s.persona,
@@ -1093,6 +1104,7 @@ async function runAutoName() {
         result = await applyPersonaName(avatar, name, { closeOnDone: false, quiet: true });
     } finally {
         autoNameRunning = false;
+        if (autoNameAgain) { autoNameAgain = false; autoNameTimer.schedule(); }
     }
     if (!result?.ok) return;
     if (gen !== autoNameGen) return;

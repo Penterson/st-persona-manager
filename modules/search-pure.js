@@ -73,19 +73,27 @@ function approxDistance(text, q) {
     return best;
 }
 
-// Per-text cache (cleared past 5000 entries) and a last-query-only cache, which is
-// what a per-keystroke filter re-asks.
+/* Per-text cache and a last-query-only cache, which is what a per-keystroke filter re-asks. The
+   text cache is cleared past 5000 entries or two million characters: an entry holds its text two
+   or three times over, and a whole description can run to tens of thousands of characters. */
+const TEXT_CACHE_ENTRIES = 5000;
+const CACHE_CHARS = 2000000;
 const textCache = new Map();
+let textCacheChars = 0;
 /* Only the normalised form is built up front; the chosung form and position table wait for first
    use, as body searches rarely need them. */
 function prepText(text) {
     let c = textCache.get(text);
     if (!c) {
-        if (textCache.size > 5000) textCache.clear();
+        if (textCache.size > TEXT_CACHE_ENTRIES || textCacheChars > CACHE_CHARS) {
+            textCache.clear();
+            textCacheChars = 0;
+        }
         const src = nfc(String(text ?? ''));
         // Exactly what normalize() does to the query, in the same order.
         c = { src, t: src.toLowerCase().replace(/\s+/g, ''), map: null, tc: null };
         textCache.set(text, c);
+        textCacheChars += src.length;
     }
     return c;
 }
@@ -235,13 +243,19 @@ export function textContains(text, term) {
 
 // ko/ja/zh/en by character counts, or null. Kana at a twentieth of the letters means
 // Japanese, which is mostly kanji. Memoised: filters re-ask unchanged bodies per keystroke.
+// Keyed by whole texts, so capped by their length as well as by count.
 const langCache = new Map();
+let langCacheChars = 0;
 export function detectLanguage(text) {
     const s = String(text ?? '');
     if (langCache.has(s)) return langCache.get(s);
     const answer = detectLanguageUncached(s);
-    if (langCache.size > 500) langCache.clear();
+    if (langCache.size > 500 || langCacheChars > CACHE_CHARS) {
+        langCache.clear();
+        langCacheChars = 0;
+    }
     langCache.set(s, answer);
+    langCacheChars += s.length;
     return answer;
 }
 
@@ -377,6 +391,8 @@ export function contextLanguage(sources = {}) {
 export function clearSearchCaches() {
     textCache.clear();
     langCache.clear();
+    textCacheChars = 0;
+    langCacheChars = 0;
 }
 
 function detectLanguageUncached(s) {

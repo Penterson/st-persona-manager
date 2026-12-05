@@ -281,7 +281,19 @@ const PREVIEW_CHARS = 40;
 // A one-row preview of a snapshot; whitespace is folded so a leading blank line never shows
 // as an empty row.
 export function previewText(text, max = PREVIEW_CHARS) {
-    const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+    const source = String(text ?? '');
+    /* A whole-description snapshot runs to tens of thousands of characters, and the history tab
+       previews every snapshot of a choice per draw, so a long text is folded from its start
+       only. That is the same preview whenever the start alone holds more than max characters;
+       a start that is mostly blank falls through to the whole text. */
+    const room = max * 8 + 256;
+    if (source.length > room) {
+        // A cut through a surrogate pair would leave half a character.
+        const start = source.slice(0, room).replace(/[\uD800-\uDBFF]$/, '');
+        const head = [...start.replace(/\s+/g, ' ').trim()];
+        if (head.length > max) return head.slice(0, max).join('') + '...';
+    }
+    const flat = source.replace(/\s+/g, ' ').trim();
     if (!flat) return STRINGS.manager.previewEmpty;
     // By code point: slicing code units can split a surrogate pair.
     const chars = [...flat];

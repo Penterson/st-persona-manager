@@ -78,7 +78,15 @@
                 if (name1 === u[1]) name1 = u[2];
             }
         },
-        getTokenCount(text) { return Math.ceil(String(text).length / 3); },
+        // SillyTavern's synchronous counter blocks on a server request; counted so a test can
+        // prove it is never called.
+        getTokenCount(text) { window.__syncTokenCalls = (window.__syncTokenCalls ?? 0) + 1; return Math.ceil(String(text).length / 3); },
+        // Counted, and failing at once on request, to check a broken counter is not looped on.
+        getTokenCountAsync(text) {
+            window.__asyncTokenCalls = (window.__asyncTokenCalls ?? 0) + 1;
+            if (window.__tokenFail) return Promise.reject(new Error('tokenizer down'));
+            return new Promise(r => setTimeout(() => r(Math.ceil(String(text).length / 3)), 20));
+        },
     });
     window.SillyTavern = { getContext: ctxOf };
     window.__macros = macros;
@@ -99,6 +107,8 @@
         const u = String(url);
         window.__fetches.push(u);
         if (u.startsWith('/api/sprites/get')) {
+            // A slow server, on request, to check that no SillyTavern event waits for this.
+            if (window.__spriteDelay) await new Promise(r => setTimeout(r, window.__spriteDelay));
             const name = decodeURIComponent(u.split('name=')[1] ?? '');
             // What current SillyTavern answers (src/endpoints/sprites.js): the label is
             // the file name lowercased and cut at the first dash or dot, the path is

@@ -198,7 +198,7 @@ function formHeaders(ctx) {
     return headers;
 }
 
-// fetch has no timeout, and CHAT_CHANGED awaits this listing before rendering image tags.
+// Image tags wait on the listing after a chat or persona change, so it gets the shortest limit.
 const LISTING_TIMEOUT_MS = 10000;
 
 /* Per folder, when this session last wrote into it: a cache-busting token for pictures
@@ -228,12 +228,21 @@ export function normalizeListing(data, folderKey) {
     return out;
 }
 
-export async function listAssets(ctx, folderKey) {
+/* Every request has a time limit: fetch has none, and picture writes go one at a time, so one
+   stalled request (Termux paused by Android, say) held every later write and kept the framing
+   editor's buttons locked for good. An upload gets longer, for big files on a slow link. */
+const UPLOAD_TIMEOUT_MS = 60000;
+const REQUEST_TIMEOUT_MS = 20000;
+
+function timeLimit(ms) {
     const timeout = globalThis.AbortSignal?.timeout;
-    const signal = typeof timeout === 'function' ? timeout.call(globalThis.AbortSignal, LISTING_TIMEOUT_MS) : undefined;
+    return typeof timeout === 'function' ? timeout.call(globalThis.AbortSignal, ms) : undefined;
+}
+
+export async function listAssets(ctx, folderKey) {
     const res = await fetch(`/api/sprites/get?name=${encodeURIComponent(folderKey)}`, {
         headers: ctx.getRequestHeaders(),
-        signal,
+        signal: timeLimit(LISTING_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`sprites/get ${res.status}`);
     const data = await res.json();
@@ -266,6 +275,7 @@ export async function uploadAsset(ctx, folderKey, file, batch = {}) {
             method: 'POST',
             headers: formHeaders(ctx),
             body: spriteBody(field, folderKey, file),
+            signal: timeLimit(UPLOAD_TIMEOUT_MS),
         });
         if (res.ok) {
             spriteFileField = field;
@@ -296,6 +306,7 @@ export async function deleteAsset(ctx, folderKey, label) {
         method: 'POST',
         headers: ctx.getRequestHeaders(),
         body: JSON.stringify({ name: folderKey, spriteName: label }),
+        signal: timeLimit(REQUEST_TIMEOUT_MS),
     });
     if (!res.ok) throw new Error(`sprites/delete ${res.status}`);
     markFolderChanged(folderKey);
@@ -396,7 +407,8 @@ export function renderInElement(el, resolvePath, style) {
    Nothing here talks to the user; callers decide what to say. */
 
 async function fetchBlob(url) {
-    const res = await fetch(url, { cache: 'no-store' });
+    // A picture download gets an upload's limit: the signal covers reading the body too.
+    const res = await fetch(url, { cache: 'no-store', signal: timeLimit(UPLOAD_TIMEOUT_MS) });
     return res.ok ? res.blob() : null;
 }
 
@@ -688,6 +700,7 @@ async function uploadPersonaAvatar(ctx, avatarId, file, crop) {
             headers: formHeaders(ctx),
             cache: 'no-cache',
             body,
+            signal: timeLimit(UPLOAD_TIMEOUT_MS),
         });
     } catch (e) {
         return { ok: false, reason: 'network', detail: String(e?.message ?? e) };

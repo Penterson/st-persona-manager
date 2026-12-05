@@ -775,23 +775,27 @@ function restoreSnapshot(variantId, index) {
 
 /* Writes: assets */
 
+// Bumped per listing: only the latest publishes, as two listings of one folder can cross.
+let assetLoadSeq = 0;
+
 async function loadAssets(avatar) {
     const root = getRoot();
     if (!root || !avatar) return;
     assetState = { avatar, list: [], error: null, loading: true };
     // resolveFolderKey stores nothing, so listing works for a persona not yet adopted.
     const key = resolveFolderKey(root, avatar);
+    const seq = ++assetLoadSeq;
     try {
         const list = await listAssets(needContext(), key);
-        // The screen may have moved to another persona meanwhile.
-        if (assetState.avatar !== avatar) return;
+        // The screen may have moved to another persona, or listed again, meanwhile.
+        if (seq !== assetLoadSeq || assetState.avatar !== avatar) return;
         assetState = { avatar, list, error: null, loading: false };
         // Older version selections are pinned to their files while the folder is listed.
         const now = getRoot();
         const record = now && !now.readOnly ? getPersona(now, avatar) : null;
         if (record && pinAssetSelections(record, list.map(item => item.label))) saveSettings();
     } catch (e) {
-        if (assetState.avatar !== avatar) return;
+        if (seq !== assetLoadSeq || assetState.avatar !== avatar) return;
         // Shown, not swallowed, or the tab would merely look empty.
         assetState = { avatar, list: [], error: String(e?.message ?? e), loading: false };
     }
@@ -1634,41 +1638,59 @@ function doOwnSplit() {
     });
 }
 
-/* Size. Tokens come from SillyTavern's own counter, whose name is unverified, so the line shows
-   them only if a probe answers a number; the probe's result is kept for the session. */
-let tokenProbe = null;
+/* Size. Tokens come from SillyTavern's getTokenCountAsync. Its synchronous getTokenCount posts a
+   blocking request for server tokenizers and Chat Completion (jQuery async: false), which froze
+   the whole page at every typing pause, so it is never called. A count arrives later, one at a
+   time, and is shown only while the line still measures that text. */
+const TOKEN_MEMO = 8;
+// A count that has not answered by then is given up, or it would hold back every later one.
+const TOKEN_TIMEOUT_MS = 15000;
+/* text -> tokens, or TOKEN_FAILED. A failed text is not asked again: a failing counter was
+   called in a loop, and one that rejected at once looped in microtasks and froze the tab. */
+const TOKEN_FAILED = -1;
+const tokenCounts = new Map();
+let tokenPending = null;
 
-function tokenCounter() {
-    const probeCtx = freshContext();
-    if (typeof probeCtx?.getTokenCount !== 'function') return null;
-    if (tokenProbe === null) {
-        try {
-            const probe = probeCtx.getTokenCount('a');
-            tokenProbe = Number.isFinite(probe) && probe >= 0;
-        } catch { tokenProbe = false; }
-    }
-    if (!tokenProbe) return null;
-    // Optional: a call that stops answering drops the number, not the line.
-    return text => freshContext()?.getTokenCount?.(text);
+function rememberTokens(text, count) {
+    tokenCounts.delete(text);
+    tokenCounts.set(text, count);
+    while (tokenCounts.size > TOKEN_MEMO) tokenCounts.delete(tokenCounts.keys().next().value);
 }
 
-// One-slot memo keyed by the body: most draws are for unrelated reasons.
-let sizeMemoText = null;
-let sizeMemoLine = '';
+function requestTokens(text) {
+    if (tokenPending !== null || tokenCounts.has(text)) return;
+    const count = freshContext()?.getTokenCountAsync;
+    if (typeof count !== 'function') return;
+    const request = { text };
+    tokenPending = request;
+    let timer = 0;
+    const giveUp = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), TOKEN_TIMEOUT_MS); });
+    Promise.race([Promise.resolve().then(() => count(text)), giveUp])
+        // A counter that fails drops the number, not the line.
+        .then(n => (Number.isFinite(n) && n >= 0 ? Math.round(n) : TOKEN_FAILED), () => TOKEN_FAILED)
+        .then(result => {
+            clearTimeout(timer);
+            // Torn down meanwhile (unmountManager resets tokenPending): nothing to show.
+            if (tokenPending !== request) return;
+            tokenPending = null;
+            rememberTokens(text, result);
+            // Remembered first, so this asks only for a text typed meanwhile, never this one again.
+            refreshSizeLines();
+        });
+}
 
 function sizeTextOf(text) {
     const key = String(text ?? '');
-    if (sizeMemoText === key) return sizeMemoLine;
-    const size = countSize(key, tokenCounter());
-    sizeMemoLine = size.tokens === null
+    const stored = tokenCounts.has(key) ? tokenCounts.get(key) : null;
+    if (stored === null) requestTokens(key);
+    const known = stored !== null && stored >= 0 ? stored : null;
+    const size = countSize(key, known === null ? null : () => known);
+    return size.tokens === null
         ? STRINGS.manager.sizeLine(size.chars, size.bytes)
         : STRINGS.manager.sizeLineTokens(size.chars, size.bytes, size.tokens);
-    sizeMemoText = key;
-    return sizeMemoLine;
 }
 
-// Trailing, so a sentence typed at speed costs one count of the whole body (SillyTavern's token
-// count does not run per keystroke).
+// Trailing, so a sentence typed at speed costs one count of the whole body.
 const sizeLines = debounced(() => refreshSizeLines(), 500);
 
 function refreshSizeLines() {
@@ -1681,7 +1703,8 @@ function refreshSizeLines() {
     if (!fullLine || !fullActive) return;
     harvestFullTexts();
     const s = targetState();
-    if (s?.persona) fullLine.textContent = sizeTextOf(composeFrom(s.persona, fullBlocks, fullTexts));
+    // The joined view holds its typing in fullRaw, as the draw measures it.
+    if (s?.persona) fullLine.textContent = sizeTextOf(fullRaw ? fullRaw.text : composeFrom(s.persona, fullBlocks, fullTexts));
 }
 
 /* Full text: the whole description in prompt order, each body editable in place. Unlike the
@@ -2571,6 +2594,8 @@ async function pickBoundAsset(versionId) {
         if (!(assetState.avatar === startAvatar && assetState.loading)) await loadAssets(startAvatar);
         else { notify('info', STRINGS.manager.assetListLoading); return; }
         if (targetAvatar !== startAvatar) return;
+        // A newer listing of the folder took over meanwhile and is still loading.
+        if (assetState.loading) { notify('info', STRINGS.manager.assetListLoading); return; }
     }
     if (assetState.error) { notify('warning', STRINGS.manager.imageListingFailed(assetState.error)); return; }
     const labels = assetLabels();
@@ -4373,6 +4398,8 @@ export function unmountManager() {
     closeManager(false);
     runCleanups(cleanups);
     clearDrafts();
+    tokenCounts.clear();
+    tokenPending = null;
     mounted = false;
     managerTab = 'compose';
     historyMode = 'diff';
