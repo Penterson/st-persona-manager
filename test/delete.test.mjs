@@ -52,6 +52,10 @@ test('a deleted persona\'s asset folder is not handed to a later persona with th
     assert.notEqual(resolveFolderKey(root, 'Bob (Persona).png'), sanitizeKey('Bob (Persona).png'));
     // Without the retired key the same name maps to the same folder.
     assert.equal(resolveFolderKey({ personas: {} }, 'Bob (Persona).png'), sanitizeKey('Bob (Persona).png'));
+    // Deleted and made again twice: the hashed folder is retired too, so a third one is used.
+    const once = resolveFolderKey(root, 'Bob (Persona).png');
+    const twice = resolveFolderKey({ personas: {}, retiredFolderKeys: [...root.retiredFolderKeys, once] }, 'Bob (Persona).png');
+    assert.equal(twice, `${once}-2`);
     // A stray value is not read as a list.
     assert.equal(resolveFolderKey({ personas: {}, retiredFolderKeys: 'persona_x' }, 'x.png'), sanitizeKey('x.png'));
 });

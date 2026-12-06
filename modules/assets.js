@@ -41,8 +41,14 @@ export function resolveFolderKey(root, avatarId) {
     for (const key of Array.isArray(root?.retiredFolderKeys) ? root.retiredFolderKeys : []) {
         if (typeof key === 'string') taken.add(key);
     }
-    // Two different avatars can sanitize to the same string.
-    return taken.has(base) ? `${base}-${fnv1a(avatarId).toString(36).slice(0, 6)}` : base;
+    // Two different avatars can sanitize to the same string, and a file name deleted and made again
+    // can meet its own retired folders, so the first free one of base, base-hash, base-hash-2, ...
+    if (!taken.has(base)) return base;
+    const hashed = `${base}-${fnv1a(avatarId).toString(36).slice(0, 6)}`;
+    if (!taken.has(hashed)) return hashed;
+    let n = 2;
+    while (taken.has(`${hashed}-${n}`)) n++;
+    return `${hashed}-${n}`;
 }
 
 // The only place a key is assigned; persisted at once and never recomputed, because

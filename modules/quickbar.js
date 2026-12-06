@@ -1805,13 +1805,20 @@ async function deletePersonasNow(picked, onStart) {
         }
         const gone = await waitFor(() => !Object.hasOwn(listedPersonas(), avatar), undefined, CREATE_WAIT_TURNS);
         if (gone) { deleted.push(avatar); forgetPersona(avatar); } else failed.push(avatar);
-        // Only the target may leave the list: anything else means the command read another
+        // Only picked personas may leave the list: any other means the command read another
         // persona, and no further delete is sent.
         const now = listedPersonas();
-        if (before.some(key => key !== avatar && !Object.hasOwn(now, key))) {
+        if (before.some(key => !targets.includes(key) && !Object.hasOwn(now, key))) {
             notify('error', STRINGS.common.personaDeleteStopped);
             break;
         }
+    }
+    // A picked persona that left the list without its own turn (a stop, or SillyTavern taking it
+    // early) is gone all the same, and its record goes with it.
+    for (const avatar of targets) {
+        if (deleted.includes(avatar) || failed.includes(avatar) || Object.hasOwn(listedPersonas(), avatar)) continue;
+        deleted.push(avatar);
+        forgetPersona(avatar);
     }
     if (deleted.length) bulkSave();
     if (deleted.length) notify('success', STRINGS.common.personaDeleted(deleted.length));
