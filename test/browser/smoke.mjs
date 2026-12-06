@@ -44,6 +44,13 @@ const server = http.createServer((req, res) => {
             : path.resolve(here, `.${url}`);
     const allowed = url.startsWith('/ext/') ? inside(EXT, file) : inside(here, file);
     if (!allowed || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end(); return; }
+    // host.html?zoomable: the page as a browser set to force zoom treats it, the meta's zoom lock
+    // ignored (Chrome's and Samsung Internet's accessibility setting).
+    if (file === path.join(here, 'host.html') && /[?&]zoomable\b/.test(req.url)) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(fs.readFileSync(file, 'utf8').replace('maximum-scale=1.0, user-scalable=no, ', ''));
+        return;
+    }
     res.writeHead(200, { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream' });
     fs.createReadStream(file).pipe(res);
 });
@@ -978,6 +985,8 @@ async function tour(width, label, light) {
     await page.evaluate(() => { window.__toasts.length = 0; window.__lastPopup = null; });
     await page.locator('.pm-quickbar-bulk .pm-quickbar-btn', { hasText: '페르소나 삭제' }).click();
     await page.waitForFunction(() => window.__toasts.some(t => t[1].includes('삭제 완료')), null, { timeout: 6000 }).catch(() => {});
+    // Select mode ends after the toast, in a later task.
+    await page.waitForFunction(() => document.querySelector('.pm-quickbar-rosterhead-controls .pm-quickbar-btn[aria-pressed="true"]')?.textContent !== '선택', null, { timeout: 3000 }).catch(() => {});
     const quickDelete = await page.evaluate(() => ({
         asked: window.__lastPopup?.message?.textContent ?? '',
         toasts: window.__toasts.map(t => t.join(': ')),
@@ -1361,11 +1370,105 @@ async function footerFit() {
     await browser.close();
 }
 
+// Pinch zoom on a phone. SillyTavern's viewport meta turns zoom off; a browser set to force zoom
+// ignores that, as host.html?zoomable stands for. Zoomed, the manager keeps its geometry (it
+// shrank to the zoomed view and followed every pan, so taps missed), a tap lands on the control
+// shown under it, a screen opened while zoomed is measured unzoomed, and at scale 1 it fits again.
+async function pinchZoom() {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
+    const cdp = await page.context().newCDPSession(page);
+    // Headless Chrome synthesizes no pinch gesture; the page scale is set the way a pinch leaves it.
+    const zoomTo = async scale => {
+        await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: scale });
+        await page.waitForTimeout(400);
+    };
+    await page.goto(`http://127.0.0.1:${PORT}/host.html?zoomable`);
+    await page.waitForTimeout(400);
+    const view = () => page.evaluate(() => {
+        const vv = window.visualViewport;
+        const manager = document.getElementById('pm-manager-panel');
+        const panel = document.getElementById('pm-quickbar-panel');
+        return {
+            scale: vv.scale,
+            top: manager?.style.top ?? null, height: manager?.style.height ?? null,
+            panelMax: panel?.style.maxHeight ?? null, panelBottom: panel?.style.bottom ?? null,
+        };
+    });
+    // DOM clicks: a pointer under page scale emulation would need the zoomed coordinates.
+    const openScreens = () => page.evaluate(async () => {
+        const pause = () => new Promise(resolve => setTimeout(resolve, 250));
+        document.getElementById('pm-quickbar').click();
+        await pause();
+        [...document.querySelectorAll('.pm-quickbar-footer .pm-quickbar-btn')].find(btn => btn.textContent.includes('편집'))?.click();
+        await pause();
+    });
+    const closeScreens = async () => {
+        await page.evaluate(() => [...document.querySelectorAll('.pm-manager-header .pm-manager-btn')].find(btn => btn.textContent === '닫기')?.click());
+        await page.waitForTimeout(300);
+        if (await page.evaluate(() => !!document.getElementById('pm-quickbar-panel'))) {
+            await page.keyboard.press('Escape');
+            await page.waitForTimeout(300);
+        }
+    };
+
+    await openPanel(page);
+    await adopt(page);
+    const panelBefore = await view();
+    await zoomTo(2);
+    const panelZoomed = await view();
+    expect('zoomed, the quick panel keeps its size and place',
+        panelZoomed.scale > 1.5 && panelZoomed.panelMax === panelBefore.panelMax && panelZoomed.panelBottom === panelBefore.panelBottom,
+        { panelBefore, panelZoomed });
+    await zoomTo(1);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+
+    await openScreens();
+    const before = await view();
+    await zoomTo(2);
+    const zoomed = await view();
+    expect('zoomed, the manager keeps its size and place', zoomed.scale > 1.5 && zoomed.top === before.top && zoomed.height === before.height, { before, zoomed });
+
+    // A tab tapped under the zoom, inside the zoomed view. Under page scale emulation a CDP touch
+    // takes page (client) coordinates.
+    const target = await page.evaluate(() => {
+        const vv = window.visualViewport;
+        const tabs = [...document.querySelectorAll('.pm-manager-tab')].filter(btn => !btn.classList.contains('pm-manager-tab-active'));
+        for (const btn of tabs) {
+            const r = btn.getBoundingClientRect();
+            const x = r.left + r.width / 2;
+            const y = r.top + r.height / 2;
+            if (x > vv.offsetLeft && y > vv.offsetTop && x < vv.offsetLeft + vv.width && y < vv.offsetTop + vv.height) return { label: btn.textContent, x, y };
+        }
+        return null;
+    });
+    if (target) {
+        await page.touchscreen.tap(target.x, target.y);
+        await page.waitForTimeout(400);
+    }
+    const active = await page.evaluate(() => document.querySelector('.pm-manager-tab-active')?.textContent ?? null);
+    expect('a tap under the zoom lands on the control shown there', !!target && active === target.label, { target, active });
+
+    // Opened while zoomed: measured as the view at scale 1, not the zoomed quarter.
+    await closeScreens();
+    await openScreens();
+    const openedZoomed = await view();
+    expect('a screen opened while zoomed is sized for the view at scale 1',
+        openedZoomed.scale > 1.5 && openedZoomed.height === before.height && openedZoomed.top === before.top, { before, openedZoomed });
+    await zoomTo(1);
+    const unzoomed = await view();
+    expect('back at scale 1 the manager fits the view', unzoomed.height === before.height && unzoomed.top === before.top, { before, unzoomed });
+    await closeScreens();
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
     await tour(1280, 'desktop', true);
     await footerFit();
+    await pinchZoom();
 } finally {
     server.close();
 }

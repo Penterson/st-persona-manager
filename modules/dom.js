@@ -206,12 +206,27 @@ export function debounced(fn, ms) {
 
 /* Sizes a panel to visualViewport, which tracks the on-screen keyboard (vh does not), at most
    once per frame. measure(height, vv, panel) answers style properties, each written only when
-   it changed: every write invalidates layout. */
+   it changed: every write invalidates layout.
+   While the page is pinch zoomed the panel keeps the geometry it has. The pinch then magnifies it
+   like the rest of the page and a pan moves over it; fitted to the zoomed view, it shrank with
+   every zoom step and moved under the finger with every pan, so taps landed on the wrong control.
+   A panel first fitted while zoomed is measured on the view at scale 1: the same visible height,
+   keyboard included, without the pan. */
+const ZOOMED_SCALE = 1.01;
+
+function unzoomedView(vv) {
+    const scale = vv.scale || 1;
+    return { height: vv.height * scale, width: vv.width * scale, offsetTop: 0, offsetLeft: 0, scale: 1 };
+}
+
 export function viewportFit(panelId, measure) {
     const written = new Map();
     const fit = () => {
         const panel = document.getElementById(panelId);
-        const vv = globalThis.visualViewport;
+        const live = globalThis.visualViewport;
+        const zoomed = (live?.scale ?? 1) > ZOOMED_SCALE;
+        if (zoomed && written.size) return;
+        const vv = zoomed ? unzoomedView(live) : live;
         const height = vv?.height ?? globalThis.innerHeight ?? 0;
         if (!panel || !height) return;
         for (const [prop, value] of Object.entries(measure(height, vv, panel))) {

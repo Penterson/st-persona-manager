@@ -171,8 +171,9 @@ function scheduleDraw() {
 /* Shell */
 
 // The history tab's text boxes are capped from the same measure. The top offset is non-zero when
-// the page is pinch zoomed or a focused field is panned into view. While typing on a touch
-// screen, style.css drops the section band to leave the keyboard's leftover height to the text.
+// a focused field is panned into view (a pinch zoom keeps the geometry, see viewportFit). While
+// typing on a touch screen, style.css drops the section band to leave the keyboard's leftover
+// height to the text.
 const panelFit = viewportFit(PANEL_ID, (height, vv, panel) => {
     typingRoom(panel, vv, () => panelFit.schedule());
     return {
