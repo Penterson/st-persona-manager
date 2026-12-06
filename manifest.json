@@ -7,7 +7,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "Penterson",
-    "version": "0.3.19",
+    "version": "0.3.20",
     "homePage": "https://github.com/Penterson/st-persona-manager",
     "auto_update": false
 }

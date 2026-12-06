@@ -378,7 +378,9 @@ test('waitFor, popups and commands', async () => {
     assert.equal(shouldSelfCorrect({ needsDrop: true, elapsedMs: 4000, foreignOpen: false }), false);
     assert.equal(pickPersonaCommand({ persona: {}, 'persona-set': {} }), 'persona-set');
     assert.equal(pickPersonaCommand({ constructor: {} }), null);
-    assert.equal(quoteArg('a"b|c{d}\ne'), '"a\\"b\\|c\\{d\\} e"');
+    // Strict parsing: | and a newline need no escape (command.test.mjs).
+    assert.equal(quoteArg('a"b|c{d}\ne'), '"a\\"b|c\\{d\\}\ne"');
+    assert.equal(quoteArg('a"b|c{d}\ne', { braceUnescapes: 2 }), '"a\\"b|c\\\\{d\\\\}\ne"');
     assert.equal(isTextEntry({ tagName: 'INPUT', type: 'checkbox' }), false);
     assert.equal(isTextEntry({ tagName: 'INPUT', type: 'search' }), true);
     assert.equal(sortLabel('constructor'), STRINGS.quick.sortNames.name);

@@ -98,39 +98,76 @@ export function pickPersonaCommand(commands, names = PERSONA_COMMAND_NAMES) {
     return null;
 }
 
-// Folded by code point, not a regex range: the range needs backslash-u escapes, and tools
-// have turned those into the raw bytes they name in this repo.
-function foldControls(text) {
+/* The parser flags every command here runs with (SillyTavern's PARSER_FLAG ids, unchanged since
+   1.12.0 added the option): 1 STRICT_ESCAPING on, 2 REPLACE_GETVAR off. Without them the user's
+   own default applies, and the loose parser cannot carry a backslash just before a closing quote. */
+export const COMMAND_PARSER_FLAGS = Object.freeze({ 1: true, 2: false });
+
+/* One quoted argument of a command run with COMMAND_PARSER_FLAGS, written so the command gets
+   value as typed. Read against SillyTavern 1.19.1 (SlashCommandParser, SlashCommandClosure,
+   macros.js and the macro engine):
+   - The strict parser ends the value at the first unescaped ". In a run of backslashes before a ",
+     each pair stands for one backslash and an odd last one escapes the quote; any other character,
+     a newline or a lone backslash included, is kept as typed. So only a run before a " or before
+     the closing quote is doubled.
+   - Macro substitution follows. Braces are escaped so {{...}} stays text, and every brace unescape
+     drops one backslash before a brace: the closure's own and, with the macro engine on
+     (SillyTavern's default since 1.17.0), the engine's. braceUnescapes is how many run.
+   Not carried: both macro codes replace the markers in MACRO_MARKER whatever the escaping
+   (commandSafeText). */
+export function quoteArg(value, { braceUnescapes = 1 } = {}) {
+    const text = String(value ?? '');
     let out = '';
+    let run = 0;
     for (const ch of text) {
-        const code = ch.codePointAt(0);
-        out += (code < 32 || code === 127) ? ' ' : ch;
+        if (ch === '\\') { run++; continue; }
+        if (ch === '"') out += '\\'.repeat(run * 2 + 1) + ch;
+        else if (ch === '{' || ch === '}') out += '\\'.repeat(run + braceUnescapes) + ch;
+        else out += '\\'.repeat(run) + ch;
+        run = 0;
     }
-    return out;
+    return `"${out}${'\\'.repeat(run * 2)}"`;
 }
 
-export function quoteArg(value) {
-    // A newline would end the command line and cannot be escaped, so controls become spaces.
-    const text = foldControls(String(value ?? ''))
-        // One pass, so an added backslash is never re-escaped. | separates commands, braces
-        // open macros, and " would close the argument.
-        .replace(/[\\"|{}]/g, m => '\\' + m);
-    return `"${text}"`;
+// The legacy markers both macro codes replace, case ignored (macros.js, and the macro engine's
+// pre-processor, in 1.19.x).
+const MACRO_MARKER = /<(user|bot|char|group|charifnotgroup)>/i;
+
+// Whether text reaches a command as typed through quoteArg.
+export function commandSafeText(text) {
+    return !MACRO_MARKER.test(String(text ?? ''));
 }
 
-/* Whether an avatar key reaches SillyTavern's command parser unchanged. A backslash comes out
-   doubled, a control character as a space, and <USER>-style or {{...}} macros are rewritten; a
-   changed key would leave /persona-delete to match some persona by name instead. Checked by code
-   point, since tools have turned backslash-u escapes in this repo into raw bytes. */
+// Whether an avatar key reaches a command as typed, so the command can name the persona by file.
 export function commandSafeKey(key) {
     const text = String(key ?? '');
-    if (!text || text.includes('\\') || text.includes('{{') || text.includes('}}')) return false;
-    if ([...text].some(ch => ch.codePointAt(0) < 0x20 || ch.codePointAt(0) === 0x7f)) return false;
-    return !/<(user|char|bot|group)>/i.test(text);
+    return !!text && commandSafeText(text);
+}
+
+// SillyTavern's equalsIgnoreCaseAndAccents: NFD, the combining marks U+0300 to U+036F dropped,
+// lower case. By code point, since tools have turned backslash-u escapes in this repo into raw bytes.
+function looseName(text) {
+    let out = '';
+    for (const ch of String(text).normalize('NFD')) {
+        const code = ch.codePointAt(0);
+        if (code < 0x300 || code > 0x36f) out += ch;
+    }
+    return out.toLowerCase();
+}
+
+/* Whether a command naming the persona key would reach the persona in use instead. SillyTavern's
+   findPersona tries the persona in use first and takes it whenever its name matches what it was
+   given, case and accents ignored, before it looks for the key. */
+export function keyShadowed(key, personas, activeAvatar) {
+    if (!key || !activeAvatar || activeAvatar === key) return false;
+    const name = personas?.[activeAvatar];
+    if (typeof name !== 'string' || !name) return false;
+    return looseName(name) === looseName(key);
 }
 
 /* What a persona delete takes from the picked avatars: those SillyTavern still lists, once each,
-   with their names for the question; unsafe holds those whose key cannot go through the command.
+   with their names for the question; unsafe holds those a command cannot name (commandSafeKey,
+   keyShadowed).
    The persona in use goes last: SillyTavern then moves to its first listed persona, which could
    be a later target. leavesNone refuses a delete that would leave SillyTavern with no persona to
    chat as. The flags say what SillyTavern changes besides: activeIncluded (it switches persona),
@@ -139,11 +176,12 @@ export function planPersonaDelete(picked, personas, activeAvatar, { defaultAvata
     const listed = personas && typeof personas === 'object' ? personas : {};
     const unique = [...new Set(Array.isArray(picked) ? picked : [])]
         .filter(avatar => typeof avatar === 'string' && Object.hasOwn(listed, avatar));
-    const safe = unique.filter(commandSafeKey);
+    const nameable = avatar => commandSafeKey(avatar) && !keyShadowed(avatar, listed, activeAvatar);
+    const safe = unique.filter(nameable);
     const targets = [...safe.filter(avatar => avatar !== activeAvatar), ...safe.filter(avatar => avatar === activeAvatar)];
     return {
         targets,
-        unsafe: unique.filter(avatar => !commandSafeKey(avatar)),
+        unsafe: unique.filter(avatar => !nameable(avatar)),
         names: targets.map(avatar => String(listed[avatar] ?? '') || avatar),
         leavesNone: unique.length > 0 && unique.length >= Object.keys(listed).length,
         activeIncluded: !!activeAvatar && targets.includes(activeAvatar),

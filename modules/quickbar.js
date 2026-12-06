@@ -10,7 +10,7 @@ import { compose, planAbsorb } from './compose.js';
 import { addLog } from './history.js';
 import { toggleMember, SORT_KEYS, livingLabels } from './roster.js';
 import {
-    pickPersonaCommand, quoteArg, describeSelection, waitFor, schedulerTurn, divergedActions,
+    pickPersonaCommand, quoteArg, COMMAND_PARSER_FLAGS, commandSafeKey, commandSafeText, describeSelection, waitFor, schedulerTurn, divergedActions,
     buildRosterView, sortLabel, versionApplicable, versionAlreadyApplied, NAME_LANGUAGES,
     popupVerdict, shouldSelfCorrect, POPUP_STUCK_MS, POPUP_STUCK_CHECKS, rosterVersionLine,
     pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable,
@@ -990,6 +990,19 @@ function createLabel(name, avatarId) {
     scheduleDraw();
 }
 
+/* SillyTavern's own commands, run with COMMAND_PARSER_FLAGS whatever the user's parser default,
+   so an argument from commandArg reaches the command as typed. */
+export function runCommand(text) {
+    return freshContext()?.executeSlashCommandsWithOptions(text, { parserFlags: { ...COMMAND_PARSER_FLAGS } });
+}
+
+// A quoted argument for runCommand. The macro engine setting is read each time: with the engine
+// on, braces are unescaped twice on the way to the command (quoteArg).
+export function commandArg(value) {
+    const engine = !!freshContext()?.powerUserSettings?.experimental_macro_engine;
+    return quoteArg(value, { braceUnescapes: engine ? 2 : 1 });
+}
+
 // Bumped by every switchPersona call; an older number means that call was overtaken.
 let switchSeq = 0;
 
@@ -1033,16 +1046,22 @@ async function switchPersona(avatar, name, { closeOnDone = true, quiet = false }
         say('error', STRINGS.quick.noSwitchCommand);
         return false;
     }
+    // The commands take a name, and a marker in it reaches SillyTavern as another name, which the
+    // first command would set as a temporary name.
+    if (!commandSafeText(wanted)) {
+        say('error', STRINGS.quick.switchFailed(wanted));
+        return false;
+    }
     const run = async text => {
-        try { await freshContext()?.executeSlashCommandsWithOptions(text); }
+        try { await runCommand(text); }
         catch (e) { console.warn(`[${MODULE_NAME}] ${text} failed`, e); }
     };
 
     // The mode argument's allowed values are unknown, so the first attempt omits it.
-    await run(`/${command} ${quoteArg(wanted)}`);
+    await run(`/${command} ${commandArg(wanted)}`);
     if (await landed()) return finish();
     if (!current()) return false;
-    await run(`/${command} mode=lookup ${quoteArg(wanted)}`);
+    await run(`/${command} mode=lookup ${commandArg(wanted)}`);
     if (await landed()) return finish();
     if (!current()) return false;
 
@@ -1057,13 +1076,15 @@ async function switchPersona(avatar, name, { closeOnDone = true, quiet = false }
 const PERSONA_UPDATE_COMMANDS = Object.freeze(['persona-update']);
 
 // SillyTavern's own rename, so all it does on a rename happens; verified on the map and,
-// for the persona being played, on name1.
+// for the persona being played, on name1. The persona is named by its file: by name, SillyTavern
+// takes the persona in use first whenever its name matches, ignoring case and accents. The name
+// is the fallback for a file name a command would change.
 async function renameThroughSillyTavern(avatar, from, to, toChat, quiet) {
     const command = pickPersonaCommand(freshContext()?.SlashCommandParser?.commands, PERSONA_UPDATE_COMMANDS);
     if (!command) return { ok: false, reason: 'no-command' };
+    const target = commandSafeKey(avatar) ? avatar : from;
     try {
-        await freshContext()?.executeSlashCommandsWithOptions(
-            `/${command} persona=${quoteArg(from)} name=${quoteArg(to)}`);
+        await runCommand(`/${command} persona=${commandArg(target)} name=${commandArg(to)}`);
     } catch (e) {
         console.warn(`[${MODULE_NAME}] ${command} failed`, e);
     }
@@ -1101,8 +1122,9 @@ async function applyPersonaNameNow(avatar, name, { closeOnDone = true, toChat = 
     for (const [key, other] of Object.entries(personas)) {
         if (key !== avatar && other === name) return { ok: false, reason: 'taken' };
     }
-    // SillyTavern's rename also moves name1, so the list scope writes only the map entry below.
-    if (toChat) {
+    // SillyTavern's rename also moves name1, so the list scope writes only the map entry below. A
+    // name with a macro marker would be stored as another name, so it takes the map path as well.
+    if (toChat && commandSafeText(name)) {
         const own = await renameThroughSillyTavern(avatar, previous, name, toChat, quiet);
         if (own.ok) return { ...own, previous };
         if (own.reason === 'switch-failed') return { ok: false, reason: 'switch-failed', previous };
@@ -1795,7 +1817,7 @@ async function deletePersonasNow(picked, onStart) {
         let timer = 0;
         try {
             await Promise.race([
-                freshContext()?.executeSlashCommandsWithOptions(`/${command} persona=${quoteArg(avatar)} silent=true`),
+                runCommand(`/${command} persona=${commandArg(avatar)} silent=true`),
                 new Promise(resolve => { timer = setTimeout(resolve, DELETE_COMMAND_WAIT_MS); }),
             ]);
         } catch (e) {

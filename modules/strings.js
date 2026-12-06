@@ -101,7 +101,7 @@ export const STRINGS = deepFreeze({
         personaDeleteActiveNote: '사용 중인 페르소나 포함. 삭제 후 SillyTavern이 다른 페르소나로 전환',
         personaDeleteDefaultNote: '기본 페르소나 포함. 삭제 후 기본 페르소나 설정 해제',
         personaDeleteLockedNote: '현재 채팅에 고정된 페르소나 포함. 삭제 후 고정 해제',
-        personaDeleteUnsafe: n => `파일 이름의 특수 문자로 삭제 불가: ${n}개. SillyTavern 페르소나 화면에서 직접 삭제`,
+        personaDeleteUnsafe: n => `커맨드로 지정할 수 없는 파일 이름이라 삭제 불가: ${n}개. SillyTavern 페르소나 화면에서 직접 삭제`,
         personaDeleteStopped: 'SillyTavern이 고르지 않은 페르소나까지 삭제해 남은 삭제 중단',
         nameListMore: n => `외 ${n}개`,
         personaDeleted: n => `페르소나 ${n}개 삭제 완료`,
@@ -546,15 +546,18 @@ export const STRINGS = deepFreeze({
         pickerSelectGuide: '삭제할 페르소나 누르기 → [페르소나 삭제]',
         confirmDuplicatePersona: name => `"${name}" 복제 (새 페르소나 생성, 관리자 구성 포함)`,
         duplicateNoCommand: '현재 빌드에 페르소나 복제 커맨드 없음',
+        duplicateUnsafeKey: '커맨드로 지정할 수 없는 파일 이름이라 복제 불가. 해당 페르소나로 전환 후 다시 복제',
         duplicateNotFound: '새 페르소나 확인 불가. SillyTavern 페르소나 목록 확인 필요',
         duplicateManyFound: '새 페르소나가 여럿 늘어 판별 불가. 관리자 구성 복사 취소',
         duplicateDone: name => `${name}${euRo(name)} 복제 완료`,
-        // New persona: rides the duplicate command, so the refusals above apply too. The
-        // confirm names the surprises: a blank composition and the current persona's image.
+        // New persona: the create command, or the duplicate command where only that exists (the
+        // refusals above apply there). The confirm names the surprises.
         createPersona: '새 페르소나 생성',
         createPersonaBusy: '새 페르소나 생성 중',
         createNamePrompt: '새 페르소나 이름',
         createNameTaken: name => `이미 있는 이름: "${name}"`,
+        createNameMacro: '<USER>, <CHAR> 같은 매크로 표기가 든 이름이라 생성 불가',
+        createUnsafeKey: '현재 페르소나의 파일 이름을 커맨드로 지정할 수 없어 생성 불가. 현재 페르소나로 전환 후 다시 생성',
         // /persona-create (SillyTavern 1.18.0 and later) gives the default picture; an older build
         // only duplicates, so the copied picture is said.
         confirmCreatePersona: name => `"${name}" 새 페르소나 생성 (빈 구성, 기본 이미지)`,

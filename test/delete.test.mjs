@@ -41,10 +41,13 @@ test('a key the command parser would change is kept out of a delete', () => {
     assert.equal(commandSafeKey('1700000000001-bob.png'), true);
     assert.equal(commandSafeKey('Bob (Persona).png'), true);
     assert.equal(commandSafeKey('a"b|c{d}.png'), true);
-    for (const key of ['a\\b.png', 'x{{trim}}.png', 'me<USER>.png', 'tab\there.png', '']) assert.equal(commandSafeKey(key), false, key);
-    const plan = planPersonaDelete(['b.png', 'x{{trim}}.png'], { ...PERSONAS, 'x{{trim}}.png': 'X' }, 'a.png');
+    // Quoted for SillyTavern's strict parser, backslashes, braces and controls go through
+    // (command.test.mjs); the legacy macro markers do not.
+    for (const key of ['a\\b.png', 'x{{trim}}.png', 'tab\there.png']) assert.equal(commandSafeKey(key), true, key);
+    for (const key of ['me<USER>.png', '']) assert.equal(commandSafeKey(key), false, key);
+    const plan = planPersonaDelete(['b.png', 'me<USER>.png'], { ...PERSONAS, 'me<USER>.png': 'X' }, 'a.png');
     assert.deepEqual(plan.targets, ['b.png']);
-    assert.deepEqual(plan.unsafe, ['x{{trim}}.png']);
+    assert.deepEqual(plan.unsafe, ['me<USER>.png']);
 });
 
 test('a deleted persona\'s asset folder is not handed to a later persona with the same file name', () => {

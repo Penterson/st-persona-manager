@@ -31,6 +31,8 @@
         persona_description: '## 외모\n검은 머리, 큰 키\n\n## 성격\n조용하고 침착함',
         default_persona: '1700000000000-alice.png',
         never_resize_avatars: false,
+        // SillyTavern's default since 1.17.0: command arguments get a second brace unescape.
+        experimental_macro_engine: true,
     };
     const extensionSettings = {};
     window.__spriteFiles = {
@@ -45,6 +47,93 @@
     const popupAnswers = window.__popupAnswers = [];
     const saveCalls = window.__saveCalls = [];
     const slash = window.__slash = [];
+    // Commands run without strict escaping, lines SillyTavern's parser would reject, and what
+    // each command received: { command, args, value }.
+    window.__slashLoose = [];
+    window.__slashErrors = [];
+    window.__received = [];
+    // The persona in use, as SillyTavern's user_avatar: the one named name1, else the selected
+    // avatar (the mock's /persona-set moves name1 only).
+    const activeAvatar = () => {
+        const named = Object.keys(powerUserSettings.personas).filter(key => powerUserSettings.personas[key] === name1);
+        if (named.length === 1) return named[0];
+        return document.querySelector('#user_avatar_block .selected[data-avatar-id]')?.dataset.avatarId ?? null;
+    };
+    // SillyTavern's equalsIgnoreCaseAndAccents: NFD, the combining marks U+0300 to U+036F dropped,
+    // lower case (by code point, as backslash-u escapes do not survive tools in this repo).
+    const loose = text => [...String(text).normalize('NFD')]
+        .filter(ch => ch.codePointAt(0) < 0x300 || ch.codePointAt(0) > 0x36f).join('').toLowerCase();
+    // SillyTavern's findPersona: the persona in use if it matches, then the file name, then the
+    // name ignoring case and accents.
+    const findPersona = name => {
+        const list = Object.entries(powerUserSettings.personas).map(([avatar, personaName]) => ({ avatar, name: personaName }));
+        const same = (a, b) => (!a || !b ? a === b : loose(a) === loose(b));
+        const matches = persona => !name || persona.avatar === name || same(persona.name, name);
+        const current = list.find(persona => persona.avatar === activeAvatar());
+        if (current && matches(current)) return current;
+        if (name) {
+            const byKey = list.find(persona => persona.avatar === name);
+            if (byKey) return byKey;
+        }
+        return list.find(matches) ?? null;
+    };
+    // What SillyTavern's persona commands do with their arguments as received.
+    const runCommand = async (command, args, value) => {
+        if (command === 'persona-create') {
+            // createPersonaCallback with select=false: a new entry under the trimmed name, an
+            // empty description, the default picture, no switch.
+            const name = String(args.name ?? '').trim();
+            if (!name) return;
+            const key = `${Date.now()}-${name.replace(/[^a-zA-Z0-9]/g, '')}.png`;
+            powerUserSettings.personas[key] = name;
+            powerUserSettings.persona_descriptions[key] = { description: '', lorebook: '', title: '' };
+            return;
+        }
+        if (command === 'persona-delete') {
+            // deletePersona: the entries go, an active persona hands over to another, and
+            // PERSONA_DELETED is awaited.
+            const target = findPersona(args.persona ?? null);
+            if (!target) return;
+            const key = target.avatar;
+            // On request: a slow server, or one that refuses this persona.
+            if (window.__deleteDelay) await new Promise(resolve => setTimeout(resolve, window.__deleteDelay));
+            if (window.__deleteFail === key) return;
+            if (!Object.hasOwn(powerUserSettings.personas, key)) return;
+            const name = powerUserSettings.personas[key];
+            delete powerUserSettings.personas[key];
+            delete powerUserSettings.persona_descriptions[key];
+            if (name1 === name) window.__selectAvatar(Object.keys(powerUserSettings.personas)[0]);
+            await eventSource.emit(event_types.PERSONA_DELETED, { avatarId: key, name });
+            return;
+        }
+        if (command === 'persona-set' && args.mode === undefined) {
+            name1 = String(value ?? '').trim();
+            return;
+        }
+        if (command === 'persona-update') {
+            // updatePersonaCallback: the persona findPersona gives, renamed to the trimmed name;
+            // the persona in use takes it as name1 too.
+            const target = findPersona(args.persona ?? null);
+            const name = String(args.name ?? '').trim();
+            if (!target || !name) return;
+            const inUse = target.avatar === activeAvatar();
+            powerUserSettings.personas[target.avatar] = name;
+            if (inUse) name1 = name;
+            return;
+        }
+        if (command === 'persona-duplicate') {
+            // On request only, as the tour's lock checks need a duplicate that makes nothing.
+            // duplicatePersona copies the persona persona= names, else the one in use, under the
+            // same name and description.
+            if (!window.__duplicateWorks) return;
+            const source = findPersona(args.persona ?? null);
+            if (!source) return;
+            const key = `${Date.now()}-${source.name.replace(/[^a-zA-Z0-9]/g, '')}.png`;
+            powerUserSettings.personas[key] = source.name;
+            powerUserSettings.persona_descriptions[key] = { ...(powerUserSettings.persona_descriptions[source.avatar] ?? { description: '' }) };
+            await eventSource.emit(event_types.PERSONA_CREATED, { avatarId: key, name: source.name, duplicatedFromAvatarId: source.avatar });
+        }
+    };
     const ctxOf = () => ({
         eventSource, event_types, powerUserSettings, extensionSettings, chat, name1, name2: 'Char',
         characters, characterId: 0,
@@ -70,40 +159,25 @@
             return next;
         },
         SlashCommandParser: { commands: { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {} } },
-        async executeSlashCommandsWithOptions(text) {
+        // Read as SillyTavern reads it (st-command.js): parsed with the flags given, else loosely
+        // (the usual user default), then every argument substituted as the macro setting says.
+        async executeSlashCommandsWithOptions(text, options = {}) {
             slash.push(text);
-            // What SillyTavern's createPersonaCallback does with select=false: a new entry under
-            // the name, an empty description, the default picture, no switch.
-            const made = /^\/persona-create name="(.*)" select=false$/.exec(text);
-            if (made) {
-                const name = made[1].replace(/\\(.)/g, '$1');
-                const key = `${Date.now()}-${name.replace(/[^a-zA-Z0-9]/g, '')}.png`;
-                powerUserSettings.personas[key] = name;
-                powerUserSettings.persona_descriptions[key] = { description: '', lorebook: '', title: '' };
+            if (!options?.parserFlags?.[1]) window.__slashLoose.push(text);
+            let commands;
+            try {
+                commands = window.__stCommand.parse(text, options?.parserFlags);
+            } catch (e) {
+                window.__slashErrors.push([text, String(e?.message ?? e)]);
                 return;
             }
-            // What SillyTavern's deletePersona does: the entries go, an active persona hands over
-            // to another, and PERSONA_DELETED is awaited.
-            const del = /^\/persona-delete persona="(.*)" silent=true$/.exec(text);
-            if (del) {
-                const key = del[1].replace(/\\(.)/g, '$1');
-                // On request: a slow server, or one that refuses this persona.
-                if (window.__deleteDelay) await new Promise(resolve => setTimeout(resolve, window.__deleteDelay));
-                if (window.__deleteFail === key) return;
-                if (!Object.hasOwn(powerUserSettings.personas, key)) return;
-                const name = powerUserSettings.personas[key];
-                delete powerUserSettings.personas[key];
-                delete powerUserSettings.persona_descriptions[key];
-                if (name1 === name) window.__selectAvatar(Object.keys(powerUserSettings.personas)[0]);
-                await eventSource.emit(event_types.PERSONA_DELETED, { avatarId: key, name });
-                return;
-            }
-            const m = /^\/persona-set\s+"(.*)"$/.exec(text);
-            if (m) { name1 = m[1].replace(/\\(.)/g, '$1'); return; }
-            const u = /^\/persona-update persona="(.*)" name="(.*)"$/.exec(text);
-            if (u) {
-                for (const [k, v] of Object.entries(powerUserSettings.personas)) if (v === u[1]) powerUserSettings.personas[k] = u[2];
-                if (name1 === u[1]) name1 = u[2];
+            // As SillyTavern reads the setting: unset means the older macro code.
+            const engine = powerUserSettings.experimental_macro_engine === true;
+            for (const command of commands) {
+                const args = Object.fromEntries(Object.entries(command.named).map(([key, value]) => [key, window.__stCommand.deliver(value, { engine })]));
+                const value = window.__stCommand.deliverUnnamed(command.unnamed, { engine });
+                window.__received.push({ command: command.name, args, value });
+                await runCommand(command.name, args, value);
             }
         },
         // SillyTavern's synchronous counter blocks on a server request; counted so a test can

@@ -1090,6 +1090,136 @@ async function tour(width, label, light) {
     expect(`${label} a new persona is created fresh, with the default picture, and opens on screen`,
         !!created.key && created.createCmd && created.duplicates === 0 && created.record && created.screen === 'New One'
         && created.asked.includes('기본 이미지') && !created.asked.includes('이미지 복사'), created);
+
+    // Names with backslashes, quotes and braces reach SillyTavern as typed (0.3.19 doubled every
+    // backslash), read by the mock as SillyTavern's parser and macro code read them. Checked on
+    // what each command received, as a later step could repair the stored name.
+    const TRICKY = '¯\\_(ツ)_/¯ a\\"b {{user}} c\\{d} e|f end\\';
+    const TRICKY2 = 'x\\y "z" {w} \\';
+    const OFF_NAME = 'off\\{x} {y}\\';
+    const keysNamed = name => page.evaluate(n => {
+        const personas = window.SillyTavern.getContext().powerUserSettings.personas;
+        return Object.keys(personas).filter(key => personas[key] === n);
+    }, name);
+    const received = command => page.evaluate(name => window.__received.filter(entry => entry.command === name), command);
+    const dropPersonas = keys => page.evaluate(list => {
+        const c = window.SillyTavern.getContext();
+        for (const key of list) {
+            delete c.powerUserSettings.personas[key];
+            delete c.powerUserSettings.persona_descriptions[key];
+            delete c.extensionSettings['persona-manager'].personas[key];
+        }
+    }, keys.filter(Boolean));
+    const createNamed = async name => {
+        await openPersonaFold();
+        await page.evaluate(n => { window.__popupAnswers.push(n); }, name);
+        await page.locator('.pm-manager-btn', { hasText: /^새 페르소나 생성$/ }).click();
+        await page.waitForFunction(n => Object.values(window.SillyTavern.getContext().powerUserSettings.personas).includes(n), name, { timeout: 4000 }).catch(() => {});
+        await page.waitForTimeout(300);
+    };
+    const screenAlice = async () => {
+        await page.locator('.pm-manager-target').click();
+        await page.waitForTimeout(150);
+        await page.locator('.pm-manager-personarow', { hasText: 'Alice' }).first().click();
+        await page.waitForTimeout(200);
+    };
+
+    await createNamed(TRICKY);
+    const [trickyKey = null] = await keysNamed(TRICKY);
+    const trickyCreate = (await received('persona-create')).slice(-1)[0] ?? null;
+    expect(`${label} a new persona's name with backslashes, quotes and braces arrives as typed`,
+        !!trickyKey && trickyCreate?.args?.name === TRICKY && (await screenName()) === TRICKY,
+        { trickyKey, trickyCreate, screen: await screenName() });
+
+    // A duplicate copies the persona on screen, named by its file, while another persona is in
+    // use (0.3.19 sent the name as an argument SillyTavern ignores, so it copied the one in use).
+    const keysBeforeCopy = await page.evaluate(() => Object.keys(window.SillyTavern.getContext().powerUserSettings.personas));
+    await page.evaluate(() => { window.__duplicateWorks = true; });
+    await openPersonaFold();
+    await page.locator('.pm-manager-btn', { hasText: /^새 페르소나로 복제$/ }).first().click();
+    await page.waitForFunction(n => Object.keys(window.SillyTavern.getContext().powerUserSettings.personas).length > n, keysBeforeCopy.length, { timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const copied = await page.evaluate(keys => {
+        const c = window.SillyTavern.getContext();
+        window.__duplicateWorks = false;
+        const added = Object.keys(c.powerUserSettings.personas).filter(key => !keys.includes(key));
+        return {
+            added,
+            names: added.map(key => c.powerUserSettings.personas[key]),
+            got: window.__received.filter(entry => entry.command === 'persona-duplicate').slice(-1)[0] ?? null,
+            inUse: c.name1,
+        };
+    }, keysBeforeCopy);
+    expect(`${label} a duplicate copies the persona on screen, not the one in use`,
+        copied.added.length === 1 && copied.names[0] === TRICKY && copied.got?.args?.persona === trickyKey
+        && !!copied.inUse && copied.inUse !== TRICKY,
+        copied);
+    // Gone before the next writes: two personas sharing a name lock every write.
+    await dropPersonas([trickyKey, ...copied.added]);
+
+    // With the macro engine off (the older macro code), braces are unescaped once on the way.
+    await activate(ALICE);
+    await page.waitForTimeout(150);
+    await screenAlice();
+    await page.evaluate(() => { window.SillyTavern.getContext().powerUserSettings.experimental_macro_engine = false; });
+    await createNamed(OFF_NAME);
+    await page.evaluate(() => { window.SillyTavern.getContext().powerUserSettings.experimental_macro_engine = true; });
+    const [offKey = null] = await keysNamed(OFF_NAME);
+    const offCreate = (await received('persona-create')).slice(-1)[0] ?? null;
+    expect(`${label} with the macro engine off a name with braces still arrives as typed`,
+        !!offKey && offCreate?.args?.name === OFF_NAME, { offKey, offCreate });
+    await dropPersonas([offKey]);
+
+    // A name with a macro marker would be stored as another name: refused before any command.
+    await screenAlice();
+    const createsBefore = (await received('persona-create')).length;
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    await openPersonaFold();
+    await page.evaluate(() => { window.__popupAnswers.push('Fan of <char>'); });
+    await page.locator('.pm-manager-btn', { hasText: /^새 페르소나 생성$/ }).click();
+    await page.waitForFunction(() => window.__toasts.some(t => t[1].includes('매크로 표기')), null, { timeout: 3000 }).catch(() => {});
+    const markerRefusal = {
+        toasts: await page.evaluate(() => window.__toasts.map(t => t.join(': '))),
+        creates: (await received('persona-create')).length - createsBefore,
+    };
+    expect(`${label} a new persona name with a macro marker is refused before the command`,
+        markerRefusal.creates === 0 && markerRefusal.toasts.includes('error: <USER>, <CHAR> 같은 매크로 표기가 든 이름이라 생성 불가'),
+        markerRefusal);
+
+    // A rename of the persona in use goes through SillyTavern's own command, by file name, and
+    // lands without a switch (0.3.19's doubled backslash missed, and a switch repaired name1).
+    await openPersonaFold();
+    const receivedBeforeRename = await page.evaluate(() => window.__received.length);
+    await page.evaluate(name => { window.__popupAnswers.push(name); }, TRICKY2);
+    await page.locator('.pm-manager-valuerow', { has: page.locator('.pm-manager-picklabel', { hasText: '이름 수정' }) })
+        .locator('.pm-manager-btn', { hasText: /^채팅$/ }).click();
+    await page.waitForFunction(n => window.SillyTavern.getContext().name1 === n, TRICKY2, { timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const renamedInUse = await page.evaluate(([key, from]) => {
+        const c = window.SillyTavern.getContext();
+        const after = window.__received.slice(from);
+        return {
+            listed: c.powerUserSettings.personas[key],
+            name1: c.name1,
+            update: after.find(entry => entry.command === 'persona-update') ?? null,
+            switches: after.filter(entry => entry.command === 'persona-set').length,
+        };
+    }, [ALICE, receivedBeforeRename]);
+    expect(`${label} a rename names the persona by its file and arrives as typed`,
+        renamedInUse.listed === TRICKY2 && renamedInUse.name1 === TRICKY2 && renamedInUse.switches === 0
+        && renamedInUse.update?.args?.persona === ALICE && renamedInUse.update?.args?.name === TRICKY2,
+        renamedInUse);
+    await page.evaluate(async key => {
+        const c = window.SillyTavern.getContext();
+        c.powerUserSettings.personas[key] = 'Alice';
+        window.__setName1('Alice');
+        await c.eventSource.emit(c.event_types.PERSONA_RENAMED, { avatarId: key });
+    }, ALICE);
+    await page.waitForTimeout(200);
+
+    // Every command so far ran with strict escaping and parsed.
+    const parsing = await page.evaluate(() => ({ loose: [...window.__slashLoose], errors: [...window.__slashErrors] }));
+    expect(`${label} every command runs with strict escaping and parses`, !parsing.loose.length && !parsing.errors.length, parsing);
     // Gone again, so the tour keeps its three personas.
     await page.evaluate(key => {
         const c = window.SillyTavern.getContext();

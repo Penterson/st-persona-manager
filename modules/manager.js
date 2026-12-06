@@ -23,7 +23,7 @@ import {
     validCrop, clampView, cropFromView, viewFromCrop, previewBox, cropPixels, MAX_ZOOM as MAX_FRAMING_ZOOM,
 } from './framing.js';
 import {
-    isTextEntry, pickApplicable, versionApplicable, versionAlreadyApplied, quoteArg, waitFor, nameCollides, rosterWritable,
+    isTextEntry, pickApplicable, versionApplicable, versionAlreadyApplied, commandSafeKey, commandSafeText, keyShadowed, waitFor, nameCollides, rosterWritable,
     CREATE_WAIT_TURNS, conversationLanguage, pickPersonaCommand, NAME_LANGUAGES,
 } from './quickbar-pure.js';
 import {
@@ -31,7 +31,7 @@ import {
     thumbnailUrl, markedText, pagerRow, applyShapeClass, listUi, searchRow, rankByQuery, filterChips,
     applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, notifyBoundImageApplied, adoptModeRow,
     scheduleAutoName, cancelAutoName, releaseToasts, reportCommit, personaTileOf, takeDropMark, deletePersonas,
-    personaDeleteAvailable, personaDeleteRefusal,
+    personaDeleteAvailable, personaDeleteRefusal, runCommand, commandArg,
 } from './quickbar.js';
 import {
     el, track, runCleanups, blockDrawerClose, makeRowActivatable, checkMark, emptyBlock, bannerOf as sharedBanner,
@@ -2996,7 +2996,7 @@ function landOnPersona(avatar) {
 async function mintPersona(commandText, manyFoundMessage) {
     const before = new Set(Object.keys(freshContext()?.powerUserSettings?.personas ?? {}));
     try {
-        await freshContext()?.executeSlashCommandsWithOptions(commandText);
+        await runCommand(commandText);
     } catch (e) {
         console.warn(`[${MODULE_NAME}] ${commandText.split(' ')[0]} failed`, e);
     }
@@ -3024,6 +3024,16 @@ async function readyToMint(noCommandMessage) {
     return { startAvatar: targetAvatar, command };
 }
 
+// The command copying avatar's persona, or null. SillyTavern's /persona-duplicate (1.18.0 and
+// later) copies the persona in use unless persona= names another, and has no other way to name
+// it. A file name a command cannot name (commandSafeKey, keyShadowed) is copied only while in use.
+function duplicateCommandFor(command, avatar) {
+    const active = getState()?.avatar ?? null;
+    const personas = freshContext()?.powerUserSettings?.personas ?? {};
+    if (commandSafeKey(avatar) && !keyShadowed(avatar, personas, active)) return `/${command} persona=${commandArg(avatar)}`;
+    return active === avatar ? `/${command}` : null;
+}
+
 function duplicateTargetPersona() {
     return runBusy('mint', 'duplicate', started => duplicateTargetPersonaNow(started));
 }
@@ -3032,12 +3042,16 @@ async function duplicateTargetPersonaNow(started) {
     const ready = await readyToMint(STRINGS.manager.duplicateNoCommand);
     if (!ready) return;
     const { startAvatar, command } = ready;
+    if (!duplicateCommandFor(command, startAvatar)) { notify('error', STRINGS.manager.duplicateUnsafeKey); return; }
     const personas = freshContext()?.powerUserSettings?.personas ?? {};
     const label = personas[startAvatar] ?? startAvatar;
     if (!(await askConfirm(STRINGS.manager.confirmDuplicatePersona(label)))) return;
     if (!guardTarget(startAvatar)) return;
+    // Again after the question: whether the persona is in use can change meanwhile.
+    const commandText = duplicateCommandFor(command, startAvatar);
+    if (!commandText) { notify('error', STRINGS.manager.duplicateUnsafeKey); return; }
     started();
-    const destAvatar = await mintPersona(`/${command} ${quoteArg(label)}`, STRINGS.manager.duplicateManyFound);
+    const destAvatar = await mintPersona(commandText, STRINGS.manager.duplicateManyFound);
     if (!destAvatar) return;
     const after = guardTarget(startAvatar);
     if (!after) return;
@@ -3057,10 +3071,10 @@ async function duplicateTargetPersonaNow(started) {
 }
 
 /* New persona: SillyTavern's /persona-create (1.18.0 and later) makes it under its name with the
-   default picture and an empty description, without switching to it. An older build has only
-   the duplicate command, so there the persona is minted by duplicating the screen's persona,
-   renamed first (saveAndComposeFor refuses while two personas share a name) and keeps that
-   persona's picture, which its question says. Either way it gets a blank default composition. */
+   default picture and an empty description, without switching to it. A build with only the
+   duplicate command mints it by duplicating the screen's persona instead, renamed first
+   (saveAndComposeFor refuses while two personas share a name) and keeping that persona's picture,
+   which its question says. Either way it gets a blank default composition. */
 const CREATE_COMMANDS = Object.freeze(['persona-create']);
 
 function createTargetPersona() {
@@ -3081,14 +3095,15 @@ async function createTargetPersonaNow(started) {
     // Checked before anything is minted.
     const taken = Object.values(freshContext()?.powerUserSettings?.personas ?? {}).includes(name);
     if (taken) { notify('error', STRINGS.manager.createNameTaken(name)); return; }
+    // The create command would store another name; a duplicate is renamed without a command.
+    if (create && !commandSafeText(name)) { notify('error', STRINGS.manager.createNameMacro); return; }
     const question = create ? STRINGS.manager.confirmCreatePersona(name) : STRINGS.manager.confirmCreatePersonaCopied(name);
     if (!(await askConfirm(question))) return;
     if (!guardTarget(startAvatar)) return;
+    const commandText = create ? `/${create} name=${commandArg(name)} select=false` : duplicateCommandFor(duplicate, startAvatar);
+    if (!commandText) { notify('error', STRINGS.manager.createUnsafeKey); return; }
     started();
-    const label = freshContext()?.powerUserSettings?.personas?.[startAvatar] ?? startAvatar;
-    const destAvatar = await mintPersona(create
-        ? `/${create} name=${quoteArg(name)} select=false`
-        : `/${duplicate} ${quoteArg(label)}`, STRINGS.manager.createManyFound);
+    const destAvatar = await mintPersona(commandText, STRINGS.manager.createManyFound);
     if (!destAvatar) return;
     // A created persona has its name already. A duplicate is renamed, list scope only; a refusal
     // is not rolled back, and the toast names what the persona got.
