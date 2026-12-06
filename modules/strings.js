@@ -91,6 +91,21 @@ export const STRINGS = deepFreeze({
         popupBlocked: '현재 브라우저에서 확인 창 차단 또는 취소. 변경 사항 없음',
         // SillyTavern's popup threw: answered as a cancel, so nothing is written.
         popupFailed: '확인 창 열기 실패. 변경 사항 없음',
+        // Deleting SillyTavern personas (quickbar.js deletePersonas), from either screen.
+        personaDeleteNoCommand: '현재 SillyTavern 빌드에 페르소나 삭제 커맨드 없음',
+        personaDeleteReadOnly: '읽기 전용이라 페르소나 삭제 불가',
+        personaDeleteNothing: '삭제할 페르소나 없음',
+        personaDeleteKeepOne: '모든 페르소나 삭제 불가. 하나 이상 유지 필요',
+        // notes: what SillyTavern changes besides, one line each (the notes below), or nothing.
+        confirmPersonaDelete: (n, list, notes) => `페르소나 ${n}개 삭제: ${list} (관리 데이터 포함, 복구 불가. 에셋 그림은 유지)${notes ? `\n${notes}` : ''}`,
+        personaDeleteActiveNote: '사용 중인 페르소나 포함. 삭제 후 SillyTavern이 다른 페르소나로 전환',
+        personaDeleteDefaultNote: '기본 페르소나 포함. 삭제 후 기본 페르소나 설정 해제',
+        personaDeleteLockedNote: '현재 채팅에 고정된 페르소나 포함. 삭제 후 고정 해제',
+        personaDeleteUnsafe: n => `파일 이름의 특수 문자로 삭제 불가: ${n}개. SillyTavern 페르소나 화면에서 직접 삭제`,
+        personaDeleteStopped: 'SillyTavern이 고르지 않은 페르소나까지 삭제해 남은 삭제 중단',
+        nameListMore: n => `외 ${n}개`,
+        personaDeleted: n => `페르소나 ${n}개 삭제 완료`,
+        personaDeleteFailed: n => `페르소나 ${n}개 삭제 실패`,
         noRegisterMacro: '현재 빌드에 매크로 등록 기능이 없어 에셋 매크로 사용 불가. 나머지 기능은 정상 동작',
         copySuffix: name => `${name} 복사본`,
         // The one separator for every single-line list.
@@ -174,6 +189,7 @@ export const STRINGS = deepFreeze({
         selectNone: '선택 해제',
         selectAll: '전체 선택',
         bulkDelete: '관리 데이터 삭제',
+        bulkPersonaDelete: '페르소나 삭제',
         bulkGroup: '그룹에 넣기',
         bulkTagAdd: '태그 추가',
         bulkTagRemove: '태그 삭제',
@@ -524,6 +540,10 @@ export const STRINGS = deepFreeze({
         confirmChangeImage: name => `"${name}" 이미지 교체 (기존 파일 덮어쓰기)`,
         duplicatePersona: '새 페르소나로 복제',
         duplicatePersonaBusy: '새 페르소나로 복제 중',
+        // The persona fold's delete for the persona on screen, and the picker's select mode.
+        deletePersona: '현재 페르소나 삭제',
+        deletePersonaBusy: '페르소나 삭제 중',
+        pickerSelectGuide: '삭제할 페르소나 누르기 → [페르소나 삭제]',
         confirmDuplicatePersona: name => `"${name}" 복제 (새 페르소나 생성, 관리자 구성 포함)`,
         duplicateNoCommand: '현재 빌드에 페르소나 복제 커맨드 없음',
         duplicateNotFound: '새 페르소나 확인 불가. SillyTavern 페르소나 목록 확인 필요',

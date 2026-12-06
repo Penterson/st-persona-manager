@@ -920,6 +920,155 @@ async function tour(width, label, light) {
     expect(`${label} every greeting swipe follows the rename`, greeting.swipes[0] === 'Hello Alicia!', greeting);
     await page.waitForTimeout(200);
 
+    /* Persona delete: SillyTavern's own command, by avatar key, takes our record, recent-use entry
+       and group places along. Throwaway personas, so the tour's own three stay. */
+    const TEMPS = [['1700000000008-temp1.png', 'Temp One'], ['1700000000009-temp2.png', 'Temp Two']];
+    const addTemps = (temps = TEMPS) => page.evaluate(async list => {
+        const c = window.SillyTavern.getContext();
+        const root = c.extensionSettings['persona-manager'];
+        for (const [key, name] of list) {
+            c.powerUserSettings.personas[key] = name;
+            c.powerUserSettings.persona_descriptions[key] = { description: '', lorebook: '', title: '' };
+            root.personas[key] = { sections: [], variants: {}, versions: [], tags: ['임시'], log: [{ at: 1, kind: 'persona-create', detail: name }] };
+            root.lastUsed = { ...(root.lastUsed ?? {}), [key]: Date.now() };
+        }
+        if (root.labels?.[0]) root.labels[0].members = [...(root.labels[0].members ?? []), list[0][0]];
+        await c.eventSource.emit(c.event_types.PERSONA_CREATED);
+    }, temps);
+    const tempState = () => page.evaluate(temps => {
+        const c = window.SillyTavern.getContext();
+        const root = c.extensionSettings['persona-manager'];
+        return temps.map(([key]) => ({
+            listed: Object.hasOwn(c.powerUserSettings.personas, key),
+            record: Object.hasOwn(root.personas, key),
+            used: Object.hasOwn(root.lastUsed ?? {}, key),
+            grouped: (root.labels ?? []).some(entry => (entry.members ?? []).includes(key)),
+        }));
+    }, TEMPS);
+    const gone = states => states.every(entry => !entry.listed && !entry.record && !entry.used && !entry.grouped);
+    const lastAsked = () => page.evaluate(() => window.__lastPopup?.message?.textContent ?? '');
+
+    // Quick panel: picked in select mode. A refused delete keeps everything; the next one takes
+    // both, and select mode ends.
+    await addTemps();
+    await openPanel(page);
+    const selectToggle2 = page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: /^선택$/ });
+    await selectToggle2.click();
+    await page.waitForTimeout(100);
+    for (const [key] of TEMPS) {
+        await page.locator(`[data-pm-avatar="${key}"]`).first().click();
+        await page.waitForTimeout(80);
+    }
+    await page.evaluate(key => { window.__deleteFail = key; window.__toasts.length = 0; }, TEMPS[0][0]);
+    await page.locator('.pm-quickbar-bulk .pm-quickbar-btn', { hasText: '페르소나 삭제' }).click();
+    await page.waitForFunction(() => window.__toasts.some(t => t[1].includes('삭제 실패')), null, { timeout: 6000 }).catch(() => {});
+    const refusedOne = await tempState();
+    const refusedToasts = await page.evaluate(() => { window.__deleteFail = null; return window.__toasts.map(t => t.join(': ')); });
+    expect(`${label} a persona SillyTavern does not delete keeps its record and group place`,
+        refusedOne[0].listed && refusedOne[0].record && refusedOne[0].grouped && gone([refusedOne[1]])
+        && refusedToasts.includes('success: 페르소나 1개 삭제 완료') && refusedToasts.includes('error: 페르소나 1개 삭제 실패'),
+        { refusedOne, refusedToasts });
+    await addTemps([TEMPS[1]]);
+    await page.waitForTimeout(150);
+    if (!(await page.locator('.pm-quickbar-bulk').count())) { await selectToggle2.click(); await page.waitForTimeout(100); }
+    for (const [key] of TEMPS) {
+        if (!(await page.locator(`[data-pm-avatar="${key}"].pm-picked`).count())) await page.locator(`[data-pm-avatar="${key}"]`).first().click();
+        await page.waitForTimeout(80);
+    }
+    await page.evaluate(() => { window.__toasts.length = 0; window.__lastPopup = null; });
+    await page.locator('.pm-quickbar-bulk .pm-quickbar-btn', { hasText: '페르소나 삭제' }).click();
+    await page.waitForFunction(() => window.__toasts.some(t => t[1].includes('삭제 완료')), null, { timeout: 6000 }).catch(() => {});
+    const quickDelete = await page.evaluate(() => ({
+        asked: window.__lastPopup?.message?.textContent ?? '',
+        toasts: window.__toasts.map(t => t.join(': ')),
+        commands: window.__slash.filter(cmd => cmd.startsWith('/persona-delete')),
+        selectOn: document.querySelector('.pm-quickbar-rosterhead-controls .pm-quickbar-btn[aria-pressed="true"]')?.textContent === '선택',
+    }));
+    expect(`${label} the quick panel deletes picked personas with their records, recent use and group places`,
+        gone(await tempState()) && quickDelete.asked.startsWith('페르소나 2개 삭제: "Temp One", "Temp Two"')
+        && quickDelete.toasts.includes('success: 페르소나 2개 삭제 완료') && !quickDelete.selectOn
+        && quickDelete.commands.includes('/persona-delete persona="1700000000008-temp1.png" silent=true'),
+        { state: await tempState(), quickDelete });
+    await shot('19a-persona-delete-quick');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+
+    // Manager, the persona list's select mode.
+    await addTemps();
+    await openPanel(page);
+    await openManager(page);
+    await page.locator('.pm-manager-target').click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-picker .pm-manager-btn', { hasText: /^선택$/ }).click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-personarow', { hasText: 'Temp One' }).click();
+    await page.waitForTimeout(150);
+    const pickedRows = await page.locator('.pm-manager-personarow.pm-picked').count();
+    await shot('19b-persona-delete-picker');
+    await page.locator('.pm-manager-picker .pm-manager-btn', { hasText: '페르소나 삭제' }).click();
+    await page.waitForTimeout(900);
+    const afterPicker = await tempState();
+    expect(`${label} the manager's persona list picks and deletes a persona`, pickedRows === 1 && gone([afterPicker[0]]) && afterPicker[1].listed,
+        { pickedRows, afterPicker });
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+
+    // Manager, the persona on screen when it is the one in use: the question says so, and the
+    // screen lands on the persona SillyTavern switches to.
+    const activate = key => page.evaluate(async id => {
+        const c = window.SillyTavern.getContext();
+        window.__selectAvatar(id);
+        await c.eventSource.emit(c.event_types.PERSONA_CHANGED, id);
+    }, key);
+    const openPersonaFold = async () => {
+        const fold = page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first();
+        if ((await fold.getAttribute('aria-expanded')) !== 'true') { await fold.click(); await page.waitForTimeout(100); }
+    };
+    const screenName = () => page.evaluate(() => document.querySelector('.pm-manager-target .pm-manager-name')?.textContent ?? '');
+    await activate(TEMPS[1][0]);
+    await page.waitForTimeout(150);
+    await openPanel(page);
+    await openManager(page);
+    await openPersonaFold();
+    await page.evaluate(() => { window.__lastPopup = null; });
+    await page.locator('.pm-manager-btn', { hasText: '현재 페르소나 삭제' }).click();
+    await page.waitForTimeout(900);
+    const activeAsked = await lastAsked();
+    const landed = await screenName();
+    // SillyTavern takes its first listed persona, whichever that is by now.
+    const switchedTo = await page.evaluate(() => window.SillyTavern.getContext().name1);
+    expect(`${label} deleting the persona in use says so and lands on the one SillyTavern switches to`,
+        gone(await tempState()) && activeAsked.includes('사용 중인 페르소나 포함') && landed === switchedTo && landed !== 'Temp Two',
+        { state: await tempState(), activeAsked, landed, switchedTo });
+
+    // The screen moved on while a delete ran: it keeps its place and does not jump afterwards.
+    await addTemps([TEMPS[0]]);
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-target').click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-personarow', { hasText: 'Temp One' }).click();
+    await page.waitForTimeout(200);
+    await openPersonaFold();
+    await page.evaluate(() => { window.__deleteDelay = 1200; });
+    await page.locator('.pm-manager-btn', { hasText: '현재 페르소나 삭제' }).click();
+    await page.waitForTimeout(300);
+    await page.locator('.pm-manager-target').click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-personarow', { hasText: 'Bob' }).click();
+    await page.waitForTimeout(1600);
+    await page.evaluate(() => { window.__deleteDelay = 0; });
+    const stayed = await screenName();
+    expect(`${label} a screen moved on during a delete stays where it is`, gone(await tempState()) && stayed === 'Bob', { state: await tempState(), stayed });
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    // Alice again for the rest of the tour.
+    await activate(ALICE);
+    await page.waitForTimeout(150);
+
     /* Settings drawer and teardown */
     await page.locator('#persona-manager_settings .pm-settings-header').click();
     await page.waitForTimeout(150);

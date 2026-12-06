@@ -69,9 +69,25 @@
             await new Promise(r => setTimeout(r, 5));
             return next;
         },
-        SlashCommandParser: { commands: { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {} } },
+        SlashCommandParser: { commands: { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {} } },
         async executeSlashCommandsWithOptions(text) {
             slash.push(text);
+            // What SillyTavern's deletePersona does: the entries go, an active persona hands over
+            // to another, and PERSONA_DELETED is awaited.
+            const del = /^\/persona-delete persona="(.*)" silent=true$/.exec(text);
+            if (del) {
+                const key = del[1].replace(/\\(.)/g, '$1');
+                // On request: a slow server, or one that refuses this persona.
+                if (window.__deleteDelay) await new Promise(resolve => setTimeout(resolve, window.__deleteDelay));
+                if (window.__deleteFail === key) return;
+                if (!Object.hasOwn(powerUserSettings.personas, key)) return;
+                const name = powerUserSettings.personas[key];
+                delete powerUserSettings.personas[key];
+                delete powerUserSettings.persona_descriptions[key];
+                if (name1 === name) window.__selectAvatar(Object.keys(powerUserSettings.personas)[0]);
+                await eventSource.emit(event_types.PERSONA_DELETED, { avatarId: key, name });
+                return;
+            }
             const m = /^\/persona-set\s+"(.*)"$/.exec(text);
             if (m) { name1 = m[1].replace(/\\(.)/g, '$1'); return; }
             const u = /^\/persona-update persona="(.*)" name="(.*)"$/.exec(text);

@@ -14,6 +14,7 @@ import {
     buildRosterView, sortLabel, versionApplicable, versionAlreadyApplied, NAME_LANGUAGES,
     popupVerdict, shouldSelfCorrect, POPUP_STUCK_MS, POPUP_STUCK_CHECKS, rosterVersionLine,
     pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable,
+    planPersonaDelete, namesForQuestion, CREATE_WAIT_TURNS,
 } from './quickbar-pure.js';
 import { STRINGS } from './strings.js';
 import {
@@ -1696,6 +1697,141 @@ async function bulkGroup() {
     bulkSave();
 }
 
+/* Deleting SillyTavern personas, from either screen. SillyTavern owns them, so its own
+   /persona-delete does the work: by avatar key, which names one persona even when names repeat,
+   and silent, since this asks first and SillyTavern's own popup could sit under our modal screen.
+   One at a time, each checked against the persona list after. Our record of each deleted persona
+   goes as soon as SillyTavern's entry is gone (its items, versions and history describe a persona
+   that no longer exists); the asset folder's pictures stay on the server, where a chat can still
+   show them by folder name, and the folder is retired so a later persona with the same file name
+   gets its own. One delete runs at a time, whichever screen asks. Answers { deleted, failed }, or
+   null when nothing ran. */
+const DELETE_COMMANDS = Object.freeze(['persona-delete']);
+// How long one command is waited for: with several chat connections SillyTavern asks which
+// persona to use next, in a popup that can sit under our screen. The entry is gone by then.
+const DELETE_COMMAND_WAIT_MS = 15000;
+let personaDeleteRunning = false;
+
+const listedPersonas = () => freshContext()?.powerUserSettings?.personas ?? {};
+
+export function personaDeleteAvailable() {
+    return !!pickPersonaCommand(freshContext()?.SlashCommandParser?.commands, DELETE_COMMANDS);
+}
+
+function planDeleteNow(picked) {
+    const ctx = freshContext();
+    return planPersonaDelete(picked, ctx?.powerUserSettings?.personas, getState()?.avatar ?? null, {
+        defaultAvatar: ctx?.powerUserSettings?.default_persona ?? null,
+        lockedAvatar: ctx?.chatMetadata?.persona ?? null,
+    });
+}
+
+/* Why a delete of the picked personas cannot run, or null: checked before any question, here
+   and by the manager before it asks about working copies. */
+export function personaDeleteRefusal(picked) {
+    if (!personaDeleteAvailable()) return { level: 'error', message: STRINGS.common.personaDeleteNoCommand };
+    const root = getRoot();
+    if (!root || root.readOnly) return { level: 'error', message: STRINGS.common.personaDeleteReadOnly };
+    const plan = planDeleteNow(picked);
+    if (plan.leavesNone) return { level: 'error', message: STRINGS.common.personaDeleteKeepOne };
+    if (!plan.targets.length && !plan.unsafe.length) return { level: 'info', message: STRINGS.common.personaDeleteNothing };
+    return null;
+}
+
+// onStart runs once the question is answered yes, as the deletes begin.
+export async function deletePersonas(picked, { onStart } = {}) {
+    if (personaDeleteRunning) { notify('info', STRINGS.manager.busyAlready); return null; }
+    personaDeleteRunning = true;
+    try {
+        return await deletePersonasNow(picked, onStart);
+    } finally {
+        personaDeleteRunning = false;
+    }
+}
+
+// Our record, lastUsed entry and group places of a persona SillyTavern no longer lists.
+function forgetPersona(avatar) {
+    const root = getRoot();
+    if (!root || root.readOnly) return;
+    const record = root.personas?.[avatar];
+    if (record?.assetFolderKey) {
+        const retired = Array.isArray(root.retiredFolderKeys) ? root.retiredFolderKeys : [];
+        if (!retired.includes(record.assetFolderKey)) root.retiredFolderKeys = [...retired, record.assetFolderKey];
+    }
+    if (root.personas) delete root.personas[avatar];
+    if (root.lastUsed) delete root.lastUsed[avatar];
+    for (const label of root.labels ?? []) {
+        if (Array.isArray(label?.members)) label.members = label.members.filter(id => id !== avatar);
+    }
+    selectedAvatars = selectedAvatars.filter(id => id !== avatar);
+    // Saved at once, so a reload in the middle of a run leaves nothing behind.
+    saveSettings();
+}
+
+async function deletePersonasNow(picked, onStart) {
+    const refusal = personaDeleteRefusal(picked);
+    if (refusal) { notify(refusal.level, refusal.message); return null; }
+    const plan = planDeleteNow(picked);
+    if (plan.unsafe.length) notify('warning', STRINGS.common.personaDeleteUnsafe(plan.unsafe.length));
+    if (!plan.targets.length) return null;
+    const list = namesForQuestion(plan.names, 3, STRINGS.common.nameListMore);
+    const notes = [
+        plan.activeIncluded && STRINGS.common.personaDeleteActiveNote,
+        plan.defaultIncluded && STRINGS.common.personaDeleteDefaultNote,
+        plan.lockedIncluded && STRINGS.common.personaDeleteLockedNote,
+    ].filter(Boolean).join('\n');
+    if (!(await askConfirm(STRINGS.common.confirmPersonaDelete(plan.targets.length, list, notes)))) return null;
+    // Checked again after the question: the list can change meanwhile.
+    const again = personaDeleteRefusal(picked);
+    if (again) { notify(again.level, again.message); return null; }
+    const command = pickPersonaCommand(freshContext()?.SlashCommandParser?.commands, DELETE_COMMANDS);
+    const targets = planDeleteNow(picked).targets;
+    if (!targets.length) return null;
+    onStart?.();
+    const deleted = [];
+    const failed = [];
+    for (const avatar of targets) {
+        const before = Object.keys(listedPersonas());
+        let timer = 0;
+        try {
+            await Promise.race([
+                freshContext()?.executeSlashCommandsWithOptions(`/${command} persona=${quoteArg(avatar)} silent=true`),
+                new Promise(resolve => { timer = setTimeout(resolve, DELETE_COMMAND_WAIT_MS); }),
+            ]);
+        } catch (e) {
+            console.warn(`[${MODULE_NAME}] ${command} failed`, e);
+        } finally {
+            clearTimeout(timer);
+        }
+        const gone = await waitFor(() => !Object.hasOwn(listedPersonas(), avatar), undefined, CREATE_WAIT_TURNS);
+        if (gone) { deleted.push(avatar); forgetPersona(avatar); } else failed.push(avatar);
+        // Only the target may leave the list: anything else means the command read another
+        // persona, and no further delete is sent.
+        const now = listedPersonas();
+        if (before.some(key => key !== avatar && !Object.hasOwn(now, key))) {
+            notify('error', STRINGS.common.personaDeleteStopped);
+            break;
+        }
+    }
+    if (deleted.length) bulkSave();
+    if (deleted.length) notify('success', STRINGS.common.personaDeleted(deleted.length));
+    if (failed.length) notify('error', STRINGS.common.personaDeleteFailed(failed.length));
+    return { deleted, failed };
+}
+
+// The quick panel's half: the picked personas, then select mode ends, unless some were refused:
+// those stay picked for another try (the deleted ones left the picks in forgetPersona).
+async function bulkDeletePersonas() {
+    if (!bulkWritableRoot()) return;
+    const result = await deletePersonas([...selectedAvatars]);
+    if (!result) return;
+    if (!result.failed.length) {
+        selectedAvatars = [];
+        selectMode = false;
+    }
+    scheduleDraw();
+}
+
 async function bulkDelete() {
     const root = bulkWritableRoot();
     if (!root) return;
@@ -1750,7 +1886,9 @@ function bulkBar(writable) {
         button('pm-quickbar-btn', STRINGS.quick.bulkTagAdd, () => bulkAddTag(), writable),
         button('pm-quickbar-btn', STRINGS.quick.bulkTagRemove, () => bulkRemoveTag(), writable),
         button('pm-quickbar-btn', STRINGS.quick.bulkGroup, () => bulkGroup(), writable),
-        button('pm-quickbar-btn pm-manager-danger', STRINGS.quick.bulkDelete, () => bulkDelete(), writable));
+        button('pm-quickbar-btn pm-manager-danger', STRINGS.quick.bulkDelete, () => bulkDelete(), writable),
+        // Off on a SillyTavern build without /persona-delete.
+        button('pm-quickbar-btn pm-manager-danger', STRINGS.quick.bulkPersonaDelete, () => bulkDeletePersonas(), writable && personaDeleteAvailable()));
     bar.append(row);
     return bar;
 }

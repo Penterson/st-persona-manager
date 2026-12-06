@@ -118,6 +118,47 @@ export function quoteArg(value) {
     return `"${text}"`;
 }
 
+/* Whether an avatar key reaches SillyTavern's command parser unchanged. A backslash comes out
+   doubled, a control character as a space, and <USER>-style or {{...}} macros are rewritten; a
+   changed key would leave /persona-delete to match some persona by name instead. Checked by code
+   point, since tools have turned backslash-u escapes in this repo into raw bytes. */
+export function commandSafeKey(key) {
+    const text = String(key ?? '');
+    if (!text || text.includes('\\') || text.includes('{{') || text.includes('}}')) return false;
+    if ([...text].some(ch => ch.codePointAt(0) < 0x20 || ch.codePointAt(0) === 0x7f)) return false;
+    return !/<(user|char|bot|group)>/i.test(text);
+}
+
+/* What a persona delete takes from the picked avatars: those SillyTavern still lists, once each,
+   with their names for the question; unsafe holds those whose key cannot go through the command.
+   The persona in use goes last: SillyTavern then moves to its first listed persona, which could
+   be a later target. leavesNone refuses a delete that would leave SillyTavern with no persona to
+   chat as. The flags say what SillyTavern changes besides: activeIncluded (it switches persona),
+   defaultIncluded (its default persona is cleared), lockedIncluded (the chat's lock is cleared). */
+export function planPersonaDelete(picked, personas, activeAvatar, { defaultAvatar = null, lockedAvatar = null } = {}) {
+    const listed = personas && typeof personas === 'object' ? personas : {};
+    const unique = [...new Set(Array.isArray(picked) ? picked : [])]
+        .filter(avatar => typeof avatar === 'string' && Object.hasOwn(listed, avatar));
+    const safe = unique.filter(commandSafeKey);
+    const targets = [...safe.filter(avatar => avatar !== activeAvatar), ...safe.filter(avatar => avatar === activeAvatar)];
+    return {
+        targets,
+        unsafe: unique.filter(avatar => !commandSafeKey(avatar)),
+        names: targets.map(avatar => String(listed[avatar] ?? '') || avatar),
+        leavesNone: unique.length > 0 && unique.length >= Object.keys(listed).length,
+        activeIncluded: !!activeAvatar && targets.includes(activeAvatar),
+        defaultIncluded: !!defaultAvatar && targets.includes(defaultAvatar),
+        lockedIncluded: !!lockedAvatar && targets.includes(lockedAvatar),
+    };
+}
+
+// Names for a question, quoted, the first few in full and the rest counted.
+export function namesForQuestion(names, shown = 3, more = n => `+${n}`) {
+    const list = (names ?? []).map(name => `"${name}"`);
+    if (list.length <= shown) return list.join(', ');
+    return `${list.slice(0, shown).join(', ')} ${more(list.length - shown)}`;
+}
+
 // Whether our data may be written at all: not while the active persona is ambiguous or the root is
 // a newer build's. Writes not tied to one persona (labels, settings) check only this.
 export function rosterWritable(s) {

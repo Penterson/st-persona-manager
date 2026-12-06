@@ -30,7 +30,8 @@ import {
     closePanel, openPanel, isPanelOpen, notify, askConfirm, askChoice, askText, askName,
     thumbnailUrl, markedText, pagerRow, applyShapeClass, listUi, searchRow, rankByQuery, filterChips,
     applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, notifyBoundImageApplied, adoptModeRow,
-    scheduleAutoName, cancelAutoName, releaseToasts, reportCommit, personaTileOf, takeDropMark,
+    scheduleAutoName, cancelAutoName, releaseToasts, reportCommit, personaTileOf, takeDropMark, deletePersonas,
+    personaDeleteAvailable, personaDeleteRefusal,
 } from './quickbar.js';
 import {
     el, track, runCleanups, blockDrawerClose, makeRowActivatable, checkMark, emptyBlock, bannerOf as sharedBanner,
@@ -134,8 +135,12 @@ let selectedItems = new Set();
 let placementOpen = false;
 let namesOpen = false;
 let personaOpen = false;
-// What a picker row tap does: 'target' moves this screen's target, 'copy' copies onto it.
+// What a picker row tap does: 'target' moves this screen's target, 'copy' copies onto it,
+// 'select' picks it for a delete (pickerPicked).
 let pickerMode = 'target';
+// The personas picked in the picker's select mode, and those on screen for its select-all.
+const pickerPicked = new Set();
+let pickerVisible = [];
 // SillyTavern's position and role options, read off its selects; dropped at every draw.
 let enumCache = null;
 // Search state per searchable list, keyed by the containers' data-pm-list ids.
@@ -391,11 +396,14 @@ async function afterAsking(ask, act) {
    so a second tap cannot start it twice; its buttons are disabled meanwhile, and once the
    questions are answered (started) the button that began it says it is running. A tap that still
    gets through is told so. Minting is one lock for every persona: the new persona is found by
-   diffing the list, which two mints at once would confuse. */
+   diffing the list, which two mints at once would confuse. A persona delete shares it, as it
+   can take the screen's own persona or the one being duplicated. */
 const busy = new Map();
 
 // The lock kind takes on the screen's persona.
-const busyKey = kind => (kind === 'mint' ? kind : `${kind}:${targetAvatar}`);
+// Minting and deleting share one lock: a persona must not be duplicated while it is deleted.
+const SHARED_LOCKS = Object.freeze({ mint: 'personas', personaDelete: 'personas' });
+const busyKey = kind => SHARED_LOCKS[kind] ?? `${kind}:${targetAvatar}`;
 const isBusy = kind => busy.has(busyKey(kind));
 
 async function runBusy(kind, detail, task) {
@@ -1492,7 +1500,12 @@ function redrawManagerListNow(key) {
     const container = panel?.querySelector(`[data-pm-list="${key}"]`);
     if (!container) return;
     const ctx = freshContext();
-    if (key === 'picker') { fillPickerList(container, ctx); return; }
+    if (key === 'picker') {
+        fillPickerList(container, ctx);
+        // A page or search changes what select-all covers.
+        panel.querySelector('[data-pm-picker-select]')?.replaceWith(pickerSelectBox());
+        return;
+    }
     const s = targetState();
     if (!s) return;
     const writable = targetWritable(s);
@@ -2466,6 +2479,12 @@ function personaBox(ctx, s, writable, reason) {
             () => duplicateTargetPersona(), writable && !minting, '', reason),
         actionButton(STRINGS.manager.copyOpen, () => openCopyPicker(), writable, '', reason),
     ]));
+    // Its own row, apart from the buttons that make personas.
+    const remove = actionButton(busyLabel('personaDelete', 'current', STRINGS.manager.deletePersona, STRINGS.manager.deletePersonaBusy),
+        () => deleteTargetPersona(), writable && !isBusy('personaDelete') && personaDeleteAvailable(), '',
+        personaDeleteAvailable() ? reason : STRINGS.common.personaDeleteNoCommand);
+    remove.classList.add('pm-manager-danger');
+    box.append(actionsRow([remove]));
     box.append(noteOf(STRINGS.manager.applyScopeHint));
     if (!writable && reason) box.append(el('div', 'pm-manager-hint', reason));
     return box;
@@ -4052,16 +4071,119 @@ function pickerViewSelect() {
     return select;
 }
 
-// A picker tap: copy onto the persona in copy mode, otherwise make it the target.
+// A picker tap: copy onto the persona in copy mode, pick it in select mode, otherwise make it
+// the target.
 function pickPersona(avatar) {
     if (pickerMode === 'copy') copyOnto(avatar);
+    else if (pickerMode === 'select') togglePickerPicked(avatar);
     else selectTarget(avatar);
+}
+
+function togglePickerPicked(avatar) {
+    if (pickerPicked.has(avatar)) pickerPicked.delete(avatar);
+    else pickerPicked.add(avatar);
+    scheduleDraw();
+}
+
+// In select mode a row or tile reads as a checkbox, filled when picked.
+function markPickerPick(node, avatar) {
+    if (pickerMode !== 'select') return;
+    const picked = pickerPicked.has(avatar);
+    node.classList.toggle('pm-picked', picked);
+    node.setAttribute('role', 'checkbox');
+    node.setAttribute('aria-checked', picked ? 'true' : 'false');
 }
 
 function pickerTile(ctx, avatar, name, query, named) {
     const tile = personaTileOf(ctx, { avatar, name, query, named, active: avatar === targetAvatar, pool: pickerThumbs });
+    markPickerPick(tile, avatar);
     tile.addEventListener('click', () => pickPersona(avatar));
     return tile;
+}
+
+// Select mode for deleting personas: on enters it with nothing picked, off leaves it.
+function togglePickerSelect() {
+    pickerMode = pickerMode === 'select' ? 'target' : 'select';
+    pickerPicked.clear();
+    scheduleDraw();
+}
+
+// The picked personas, deleted from SillyTavern with our records of them. One that is this
+// screen's own persona takes its working copies with it, so those are asked about first, and the
+// screen then moves to the persona SillyTavern uses.
+function deletePickedPersonas() {
+    const picked = [...pickerPicked];
+    // Refusals first, so no question about working copies comes before a refusal.
+    const refusal = personaDeleteRefusal(picked);
+    if (refusal) { notify(refusal.level, refusal.message); return undefined; }
+    return runBusy('personaDelete', 'picker', async started => {
+        if (picked.includes(targetAvatar) && !(await confirmDropWorking())) return;
+        const result = await deletePersonas(picked, { onStart: started });
+        if (!result?.deleted.length) return;
+        for (const avatar of result.deleted) pickerPicked.delete(avatar);
+        if (result.deleted.includes(targetAvatar)) {
+            landOnPersona(getState()?.avatar ?? null);
+            pickerOpen = true;
+        }
+        pickerMode = 'target';
+        pickerPicked.clear();
+        scheduleDraw();
+    });
+}
+
+// The persona on screen, deleted the same way; the screen moves to the persona SillyTavern uses.
+function deleteTargetPersona() {
+    const avatar = targetAvatar;
+    if (!avatar) return undefined;
+    const refusal = personaDeleteRefusal([avatar]);
+    if (refusal) { notify(refusal.level, refusal.message); return undefined; }
+    return runBusy('personaDelete', 'current', async started => {
+        if (!(await confirmDropWorking())) return;
+        if (avatar !== targetAvatar) return;
+        const result = await deletePersonas([avatar], { onStart: started });
+        if (!result?.deleted.includes(avatar)) return;
+        // Only if the screen is still on it: moved on meanwhile, it keeps the user's place and work.
+        if (targetAvatar === avatar) landOnPersona(getState()?.avatar ?? null);
+        scheduleDraw();
+    });
+}
+
+// The select toggle and, in select mode, the count, select-all over the personas on screen and
+// the delete. Built after the list is filled (pickerVisible), and again with every list repaint.
+function pickerSelectBox() {
+    const box = el('div');
+    box.dataset.pmPickerSelect = '1';
+    box.append(...pickerSelectRows());
+    return box;
+}
+
+function pickerSelectRows() {
+    const root = getRoot();
+    // Off on a SillyTavern build without /persona-delete: select mode exists only to delete.
+    const writable = !!root && !root.readOnly && personaDeleteAvailable();
+    const selecting = pickerMode === 'select';
+    const toggle = actionButton(STRINGS.quick.selectToggle, () => togglePickerSelect(), writable && !isBusy('personaDelete'));
+    toggle.setAttribute('aria-pressed', selecting ? 'true' : 'false');
+    if (selecting) toggle.classList.add('pm-manager-primary');
+    const rows = [actionsRow([listSearchButton('picker'), toggle])];
+    if (!selecting) return rows;
+    rows.push(noteOf(`${STRINGS.quick.selectedCount(pickerPicked.size)}. ${STRINGS.manager.pickerSelectGuide}`));
+    const everyPicked = () => pickerVisible.length > 0 && pickerVisible.every(avatar => pickerPicked.has(avatar));
+    const pickAll = actionButton(everyPicked() ? STRINGS.quick.selectNone : STRINGS.quick.selectAll, () => {
+        // Decided at the tap, over what is on screen then, as a union or a difference, so picks
+        // on other pages survive.
+        const all = everyPicked();
+        for (const avatar of pickerVisible) {
+            if (all) pickerPicked.delete(avatar);
+            else pickerPicked.add(avatar);
+        }
+        scheduleDraw();
+    }, pickerVisible.length > 0);
+    const remove = actionButton(busyLabel('personaDelete', 'picker', STRINGS.quick.bulkPersonaDelete, STRINGS.manager.deletePersonaBusy),
+        () => deletePickedPersonas(), writable && pickerPicked.size > 0 && !isBusy('personaDelete'));
+    remove.classList.add('pm-manager-danger');
+    rows.push(actionsRow([pickAll, remove]));
+    return rows;
 }
 
 function personaPicker(ctx) {
@@ -4072,15 +4194,18 @@ function personaPicker(ctx) {
         box.append(noteOf(STRINGS.manager.copyGuide));
         box.append(actionsRow([actionButton(STRINGS.manager.copyCancel, () => closeCopyPicker(), true)]));
     }
-    box.append(actionsRow([listSearchButton('picker')]));
+    // Filled first: the select bar reads which personas it shows.
+    const list = el('div');
+    list.dataset.pmList = 'picker';
+    fillPickerList(list, ctx);
+    // Select mode is for deleting, so copy mode, which writes onto a persona, has no toggle.
+    if (pickerMode === 'copy') box.append(actionsRow([listSearchButton('picker')]));
+    else box.append(pickerSelectBox());
     if (lists.picker.open) box.append(listSearchRow('picker'));
     const viewRow = el('div', 'pm-manager-pickrow');
     viewRow.append(el('span', 'pm-manager-picklabel', STRINGS.quick.viewCaption));
     viewRow.append(pickerViewSelect());
     box.append(viewRow);
-    const list = el('div');
-    list.dataset.pmList = 'picker';
-    fillPickerList(list, ctx);
     box.append(list);
     return box;
 }
@@ -4110,6 +4235,7 @@ function fillPickerList(container, ctx) {
     // The picker shares the roster's page size.
     const paged = pageOf(entries, ui.page, root?.settings?.pageSizeRoster ?? 20);
     ui.page = paged.page;
+    pickerVisible = paged.slice.map(([avatar]) => avatar);
     const viewMode = root?.settings?.pickerViewMode;
     if (viewMode === 'tiles' || viewMode === 'tilesNamed') {
         const grid = el('div', 'pm-quickbar-tiles');
@@ -4128,7 +4254,9 @@ function fillPickerList(container, ctx) {
             row.append(markedText('pm-manager-name', String(name ?? ''), query));
             // getPersona only reads: listing must not create entries.
             if (!getPersona(root, avatar)) row.append(el('span', 'pm-manager-count', STRINGS.manager.notAdoptedTag));
-            row.append(checkMark(avatar === targetAvatar));
+            // The tick marks the target, or in select mode the pick.
+            row.append(checkMark(pickerMode === 'select' ? pickerPicked.has(avatar) : avatar === targetAvatar));
+            markPickerPick(row, avatar);
             makeRowActivatable(row, () => pickPersona(avatar));
             container.append(row);
         }

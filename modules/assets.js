@@ -36,6 +36,11 @@ export function resolveFolderKey(root, avatarId) {
     for (const [id, p] of Object.entries(root?.personas ?? {})) {
         if (id !== avatarId && p?.assetFolderKey) taken.add(p.assetFolderKey);
     }
+    // A deleted persona's folder keeps its pictures on the server, so a later persona with the
+    // same file name gets a folder of its own (quickbar.js forgetPersona).
+    for (const key of Array.isArray(root?.retiredFolderKeys) ? root.retiredFolderKeys : []) {
+        if (typeof key === 'string') taken.add(key);
+    }
     // Two different avatars can sanitize to the same string.
     return taken.has(base) ? `${base}-${fnv1a(avatarId).toString(36).slice(0, 6)}` : base;
 }
