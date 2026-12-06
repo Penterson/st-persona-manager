@@ -207,16 +207,17 @@ export function debounced(fn, ms) {
 /* Sizes a panel to visualViewport, which tracks the on-screen keyboard (vh does not), at most
    once per frame. measure(height, vv, panel) answers style properties, each written only when
    it changed: every write invalidates layout.
-   While the page is pinch zoomed the panel keeps the geometry it has. The pinch then magnifies it
-   like the rest of the page and a pan moves over it; fitted to the zoomed view, it shrank with
-   every zoom step and moved under the finger with every pan, so taps landed on the wrong control.
-   A panel first fitted while zoomed is measured on the view at scale 1: the same visible height,
-   keyboard included, without the pan. */
+   While the page is pinch zoomed the panel is measured on the view as it would be at scale 1: the
+   visible height times the scale, at the offset of the last fit at scale 1. A pinch then magnifies
+   the panel like the rest of the page and a pan moves over it; fitted to the zoomed view, it shrank
+   with every zoom step and moved under the finger with every pan, so taps landed on the wrong
+   control. A keyboard or a rotation changes that height, so the panel still follows them. */
 const ZOOMED_SCALE = 1.01;
+let restOffset = { top: 0, left: 0 };
 
 function unzoomedView(vv) {
     const scale = vv.scale || 1;
-    return { height: vv.height * scale, width: vv.width * scale, offsetTop: 0, offsetLeft: 0, scale: 1 };
+    return { height: vv.height * scale, width: vv.width * scale, offsetTop: restOffset.top, offsetLeft: restOffset.left, scale: 1 };
 }
 
 export function viewportFit(panelId, measure) {
@@ -225,7 +226,7 @@ export function viewportFit(panelId, measure) {
         const panel = document.getElementById(panelId);
         const live = globalThis.visualViewport;
         const zoomed = (live?.scale ?? 1) > ZOOMED_SCALE;
-        if (zoomed && written.size) return;
+        if (live && !zoomed) restOffset = { top: live.offsetTop ?? 0, left: live.offsetLeft ?? 0 };
         const vv = zoomed ? unzoomedView(live) : live;
         const height = vv?.height ?? globalThis.innerHeight ?? 0;
         if (!panel || !height) return;

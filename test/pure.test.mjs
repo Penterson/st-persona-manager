@@ -305,9 +305,13 @@ test('duplicatePersona regenerates ids and copyPersonaOnto keeps the destination
     src.versions.push({ id: 'v', name: 'V', picks: { ...src.activePicks }, avatarAsset: 'pic', assetSelection: ['a'] });
     src.activeVersionId = 'v';
     root.personas.src = src;
-    root.personas.dst = { avatarBackup: { label: 'keep' }, assetFolderKey: 'persona_dst', avatarWritten: 'w' };
+    root.personas.dst = { avatarBackup: { label: 'keep' }, assetFolderKey: 'persona_dst', avatarWritten: 'w', avatarCycle: { mode: 'random', files: ['own'] } };
+    src.avatarCycle = { mode: 'chat', files: ['theirs'] };
     const copy = copyPersonaOnto(root, 'src', 'dst', ids, 1, 'detail');
     assert.ok(copy);
+    // Message avatars name the destination's own folder files, so they stay its own.
+    assert.deepEqual(copy.avatarCycle, { mode: 'random', files: ['own'] });
+    assert.notEqual(copy.avatarCycle, root.personas.src.avatarCycle);
     assert.notEqual(copy.sections[0].id, src.sections[0].id);
     assert.equal(copy.versions[0].avatarAsset, null);
     assert.equal(copy.versions[0].assetSelection, null);

@@ -12,6 +12,8 @@ import { mountManager, unmountManager } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
+import { pictureForMessage, keepChatKey, keptChatKey } from './modules/avatar-cycle.js';
+import { saveSettings } from './modules/ctx.js';
 
 const listeners = [];
 let chatObserver = null;
@@ -92,6 +94,59 @@ function renderOne(messageIndex) {
 function renderAll() {
     // Per-message events fire only for new messages; this sweep renders the history.
     for (const el of document.querySelectorAll('#chat .mes_text')) render(el);
+}
+
+/* Message avatars (avatar-cycle.js). MESSAGE_SENT comes after SillyTavern stamped the message
+   with the sender's thumbnail and before it draws it; only that stamp of the persona in use is
+   swapped, so a message sent as another persona keeps its own. Synchronous: the asset listing
+   is the one already kept for the persona in use, and the saves are debounced. */
+// The swap of the message being sent, settled once it is drawn (settleMessageAvatar).
+let pendingSwap = null;
+
+function cycleMessageAvatar(messageIndex) {
+    pendingSwap = null;
+    const ctx = freshContext();
+    const s = getState();
+    if (!ctx || !s?.avatar || !s.persona || s.readOnly || s.ambiguous) return;
+    const index = Number(messageIndex);
+    const message = ctx.chat?.[index];
+    if (!message?.is_user) return;
+    const ownUrl = ctx.getThumbnailUrl?.('persona', s.avatar);
+    if (!ownUrl || message.force_avatar !== ownUrl) return;
+    const chosen = pictureForMessage(s.persona.avatarCycle, {
+        paths: s.assetPaths, ownUrl, chatMetadata: ctx.chatMetadata, avatar: s.avatar,
+    });
+    if (!chosen) return;
+    message.force_avatar = chosen.url;
+    if (chosen.deck) {
+        s.persona.avatarCycle = { ...s.persona.avatarCycle, ...chosen.deck };
+        saveSettings();
+    }
+    if (chosen.chatKey !== undefined) keepChatKey(ctx.chatMetadata, s.avatar, chosen.chatKey);
+    pendingSwap = { index, url: chosen.url, stamp: ownUrl, avatar: s.avatar, chatKey: chosen.chatKey, chatId: ctx.chatId };
+}
+
+/* After the draw (USER_MESSAGE_RENDERED). SillyTavern saved the chat before MESSAGE_SENT and saves
+   again only after a reply, so a send with no reply (an API error, a plain /send) lost the swap on
+   reload; it is saved here. /send at=N reloads the chat from the server between the two events,
+   dropping the swap and the chat's pick, which are put back, on the drawn avatar too. */
+function settleMessageAvatar(messageIndex) {
+    const swap = pendingSwap;
+    if (!swap || swap.index !== Number(messageIndex)) return;
+    pendingSwap = null;
+    const ctx = freshContext();
+    if (!ctx || ctx.chatId !== swap.chatId) return;
+    const message = ctx.chat?.[swap.index];
+    if (!message?.is_user) return;
+    if (message.force_avatar === swap.stamp) {
+        message.force_avatar = swap.url;
+        document.querySelector(`#chat .mes[mesid="${swap.index}"] .avatar img`)?.setAttribute('src', swap.url);
+    }
+    if (message.force_avatar !== swap.url) return;
+    if (swap.chatKey !== undefined && keptChatKey(ctx.chatMetadata, swap.avatar) !== swap.chatKey) {
+        keepChatKey(ctx.chatMetadata, swap.avatar, swap.chatKey);
+    }
+    ctx.saveMetadataDebounced?.();
 }
 
 // SillyTavern refills off-screen messages on scroll-back without message events, so this
@@ -283,7 +338,8 @@ async function init() {
         renderAll();
         onChatText();
     }, EVENT_HOLD_MS);
-    on('USER_MESSAGE_RENDERED', i => renderOne(i));
+    on('MESSAGE_SENT', i => cycleMessageAvatar(i));
+    on('USER_MESSAGE_RENDERED', i => { settleMessageAvatar(i); renderOne(i); });
     on('CHARACTER_MESSAGE_RENDERED', i => { renderOne(i); onChatText(); });
     on('MESSAGE_UPDATED', i => renderOne(i));
     // A greeting swipe shows an alternate that may carry an old user name (message 0 only).

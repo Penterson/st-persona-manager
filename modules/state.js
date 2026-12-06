@@ -219,7 +219,7 @@ const KEEP_KINDS = new Set([
     'version-create', 'version-rename', 'version-duplicate', 'version-overwrite',
     'version-repick', 'version-move', 'version-delete',
     'variant-add', 'variant-rename', 'variant-duplicate',
-    'tag-add', 'tag-remove', 'asset-select', 'image-bind', 'image-crop',
+    'tag-add', 'tag-remove', 'asset-select', 'image-bind', 'image-crop', 'avatar-cycle',
 ]);
 export const KEEP_DESCRIPTION_KINDS = Object.freeze({ has: kind => KEEP_KINDS.has(kind) });
 

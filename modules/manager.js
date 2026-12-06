@@ -8,6 +8,9 @@ import {
     HEADING_FORMATS, VIEW_MODES, pickInEveryVersion,
 } from './store.js';
 import {
+    CYCLE_MODES, OWN_PICTURE, normalizeCycle, cycleCandidates, chatPick, keptChatKey, keepChatKey,
+} from './avatar-cycle.js';
+import {
     getState, getRoot, adoptFor, saveAndComposeFor, refreshAssets, KEEP_DESCRIPTION_KINDS, logFor,
     ambiguousNow, writeSetting,
 } from './state.js';
@@ -902,9 +905,12 @@ async function dropAssetNow(label, started) {
     // The question names the versions showing this file, old lowercased labels included.
     const bound = versionsBindingAsset(s.persona, label, assetLabels());
     const boundIds = new Set(bound.map(version => version.id));
-    const question = bound.length
+    const asked = bound.length
         ? STRINGS.manager.confirmDropAssetBound(label, bound.length)
         : STRINGS.manager.confirmDropAsset(label);
+    // Messages already sent with this picture keep its address, which then shows nothing.
+    const candidate = normalizeCycle(s.persona.avatarCycle).files.includes(label);
+    const question = candidate ? `${asked}\n${STRINGS.manager.confirmDropAssetCycleNote}` : asked;
     if (!(await askConfirm(question))) return;
     if (startAvatar !== targetAvatar) { notify('error', STRINGS.manager.targetMovedNotDeleted); return; }
     const root = getRoot();
@@ -950,6 +956,60 @@ function toggleVersionAsset(versionId, filename) {
     toggleAssetSelection(version, filename, assetLabels());
     version.updatedAt = Date.now();
     commit('asset-select', version.name ?? '', s.avatar);
+}
+
+/* Writes: message avatars (avatar-cycle.js). The cycle is ours alone, so a change leaves
+   SillyTavern's description as it is ('avatar-cycle' is a keep kind). */
+function updateCycle(change, detail) {
+    const s = guardWrite();
+    if (!s) return;
+    const persona = ensureShape(s.persona);
+    const next = normalizeCycle(persona.avatarCycle);
+    change(next);
+    persona.avatarCycle = next;
+    if (!commit('avatar-cycle', detail, s.avatar)) return;
+    // The send hook reads state.js's listing, fetched only on a persona switch; this tab lists the
+    // folder afresh, so a picture added elsewhere and chosen here is listed there too.
+    if (getState()?.avatar === s.avatar) void refreshAssets().then(() => scheduleDraw(), () => {});
+}
+
+function setCycleMode(mode) {
+    if (!CYCLE_MODES.includes(mode)) return;
+    updateCycle(cycle => { cycle.mode = mode; }, STRINGS.manager.cycleModes[mode]);
+}
+
+function toggleCycleOwn() {
+    const chosen = normalizeCycle(targetState()?.persona?.avatarCycle).withAvatar;
+    const name = STRINGS.manager.cycleOwnPicture;
+    updateCycle(cycle => { cycle.withAvatar = !cycle.withAvatar; },
+        chosen ? STRINGS.manager.cycleFileRemoved(name) : STRINGS.manager.cycleFileAdded(name));
+}
+
+function toggleCycleFile(label) {
+    const chosen = normalizeCycle(targetState()?.persona?.avatarCycle).files.includes(label);
+    updateCycle(cycle => {
+        cycle.files = cycle.files.includes(label) ? cycle.files.filter(file => file !== label) : [...cycle.files, label];
+    }, chosen ? STRINGS.manager.cycleFileRemoved(label) : STRINGS.manager.cycleFileAdded(label));
+}
+
+// The screen persona's listed pictures by label, as the cycle reads them.
+function assetPathMap() {
+    return new Map(visibleAssets().map(item => [item.label, item.path]));
+}
+
+// Another picture for the chat now open; its later messages show that one.
+function repickChatPicture() {
+    const s = guardWrite();
+    if (!s) return;
+    const ctx = freshContext();
+    if (!ctx?.chatId) { fail(STRINGS.manager.cycleNoChat); return; }
+    const candidates = cycleCandidates(normalizeCycle(s.persona.avatarCycle), assetPathMap(), ctx.getThumbnailUrl?.('persona', s.avatar));
+    const { pick } = chatPick(undefined, candidates, Math.random, keptChatKey(ctx.chatMetadata, s.avatar) ?? null);
+    if (!pick) { fail(STRINGS.manager.cycleNoCandidates); return; }
+    if (!keepChatKey(ctx.chatMetadata, s.avatar, pick.key)) { fail(STRINGS.manager.cycleNoChat); return; }
+    ctx.saveMetadataDebounced?.();
+    notify('info', STRINGS.manager.cycleChatPicked(pick.key === OWN_PICTURE ? STRINGS.manager.cycleOwnPicture : pick.key));
+    scheduleDraw();
 }
 
 /* Writes: labels */
@@ -3902,6 +3962,43 @@ function versionAssetBlock(version, writable) {
     return box;
 }
 
+// Message avatars: how the persona's new messages take pictures from this folder. The choices
+// show once a way is picked; the chat way names the picture of the chat now open.
+function avatarCycleBlock(s, writable, reason) {
+    const box = el('div', 'pm-manager-assetsel');
+    const cycle = normalizeCycle(s.persona.avatarCycle);
+    const row = el('div', 'pm-row pm-manager-valuerow');
+    row.append(el('span', 'pm-manager-picklabel', STRINGS.manager.cycleLabel));
+    const select = selectOf('pm-manager-select', CYCLE_MODES.map(mode => [mode, STRINGS.manager.cycleModes[mode]]), cycle.mode, setCycleMode);
+    select.disabled = !writable;
+    select.setAttribute('aria-label', STRINGS.manager.cycleAria);
+    row.append(select);
+    box.append(row);
+    if (cycle.mode === 'off') {
+        if (!writable && reason) box.append(el('div', 'pm-manager-hint', reason));
+        return box;
+    }
+    box.append(checkRow(STRINGS.manager.cycleOwnPicture, cycle.withAvatar, writable, toggleCycleOwn));
+    for (const label of assetLabels()) box.append(checkRow(label, cycle.files.includes(label), writable, () => toggleCycleFile(label)));
+    const ctx = freshContext();
+    const candidates = cycleCandidates(cycle, assetPathMap(), ctx?.getThumbnailUrl?.('persona', targetAvatar));
+    if (!candidates.length) box.append(noteOf(STRINGS.manager.cycleNoCandidates));
+    if (cycle.mode === 'chat') {
+        if (!ctx?.chatId) {
+            box.append(noteOf(STRINGS.manager.cycleNoChat));
+        } else {
+            const kept = keptChatKey(ctx.chatMetadata, targetAvatar);
+            const name = kept === undefined ? null : (kept === OWN_PICTURE ? STRINGS.manager.cycleOwnPicture : kept);
+            box.append(noteOf(name === null ? STRINGS.manager.cycleChatNone : STRINGS.manager.cycleChatPick(name)));
+            const canPick = candidates.length > 1 || (candidates.length === 1 && kept === undefined);
+            box.append(actionsRow([actionButton(STRINGS.manager.cycleChatRepick, repickChatPicture, writable && canPick, '', reason)]));
+        }
+    }
+    box.append(noteOf(STRINGS.manager.cycleHint));
+    if (!writable && reason) box.append(el('div', 'pm-manager-hint', reason));
+    return box;
+}
+
 // Our button over a hidden file input: a phone draws a bare input as a second control
 // with a label of the browser's choosing.
 function uploadRow(writable, reason) {
@@ -3953,6 +4050,7 @@ function assetsTab(s, writable, reason) {
     box.append(noteOf(STRINGS.manager.assetFolder(key)));
     if (!visibleAssets().length) box.append(emptyBlock(STRINGS.manager.assetNone));
     box.append(uploadRow(writable, reason));
+    if (visibleAssets().length) box.append(avatarCycleBlock(s, writable, reason));
     if (visibleAssets().length) {
         box.append(actionsRow([listSearchButton('assets')]));
         if (lists.assets.open) box.append(listSearchRow('assets'));

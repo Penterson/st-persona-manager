@@ -506,13 +506,14 @@ export function copyPersonaOnto(root, sourceAvatar, destAvatar, makeIdFn, now, d
     if (!source) return null;
     const copy = duplicatePersona(source, makeIdFn);
     if (!copy) return null;
-    // The destination keeps what describes its own picture (folder, avatar backup, written
-    // asset): the copy replaces the text, not the image file.
+    // The destination keeps what describes its own pictures (folder, avatar backup, written
+    // asset, message avatars from that folder): the copy replaces the text, not the images.
     const dest = root.personas[destAvatar];
     if (dest && typeof dest === 'object') {
         if (dest.assetFolderKey) copy.assetFolderKey = dest.assetFolderKey;
         if (dest.avatarBackup) copy.avatarBackup = dest.avatarBackup;
         if (typeof dest.avatarWritten === 'string') copy.avatarWritten = dest.avatarWritten;
+        if (dest.avatarCycle && typeof dest.avatarCycle === 'object') copy.avatarCycle = structuredClone(dest.avatarCycle);
     }
     // And its per-language names: copied, auto naming would rename it to the source's name, which
     // the source could never take back (names are unique).

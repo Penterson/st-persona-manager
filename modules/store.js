@@ -2,6 +2,7 @@
 import { STRINGS } from './strings.js';
 import { validCrop } from './framing.js';
 import { SORT_KEYS } from './roster.js';
+import { cycleIsSet } from './avatar-cycle.js';
 
 export const MODULE_NAME = 'persona-manager';
 /* Bumped whenever an older build would damage the data (older builds treat a newer root as
@@ -362,6 +363,7 @@ export function isEmptyPersona(p) {
     if ((p.tags ?? []).length) return false;
     if (Object.values(p.names ?? {}).some(name => String(name ?? '').trim())) return false;
     if (p.assetFolderKey || p.avatarBackup) return false;
+    if (cycleIsSet(p.avatarCycle)) return false;
     for (const list of Object.values(p.history ?? {})) {
         if (Array.isArray(list) && list.length) return false;
     }

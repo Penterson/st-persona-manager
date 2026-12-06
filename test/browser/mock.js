@@ -11,7 +11,7 @@
         PERSONA_UPDATED: 'persona_updated', PERSONA_RENAMED: 'persona_renamed', PERSONA_CREATED: 'persona_created',
         PERSONA_DELETED: 'persona_deleted', CHAT_CHANGED: 'chat_changed', USER_MESSAGE_RENDERED: 'user_message_rendered',
         CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated',
-        MESSAGE_SWIPED: 'message_swiped',
+        MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent',
     };
     const characters = [{
         name: 'Char', avatar: 'char.png', description: 'A friendly guide who lives by the park.',
@@ -134,18 +134,50 @@
             await eventSource.emit(event_types.PERSONA_CREATED, { avatarId: key, name: source.name, duplicatedFromAvatarId: source.avatar });
         }
     };
+    // The open chat's metadata, one object for the chat as SillyTavern's chat_metadata is.
+    const chatMetadata = window.__chatMetadata = {};
+    window.__metadataSaves = 0;
+    const thumbnailUrl = (type, file) => `/thumb/${type}/${encodeURIComponent(file)}`;
+    // The chat file on the "server": what the last save wrote, and a reload reads back.
+    const saveChatFile = () => {
+        window.__savedChat = JSON.parse(JSON.stringify(chat));
+        window.__savedMetadata = JSON.parse(JSON.stringify(chatMetadata));
+    };
+    const reloadChatFile = () => {
+        chat.splice(0, chat.length, ...JSON.parse(JSON.stringify(window.__savedChat ?? [])));
+        for (const key of Object.keys(chatMetadata)) delete chatMetadata[key];
+        Object.assign(chatMetadata, JSON.parse(JSON.stringify(window.__savedMetadata ?? {})));
+    };
+    /* What SillyTavern 1.19's sendMessageAsUser does around MESSAGE_SENT: the message is stamped
+       with the sending persona's thumbnail and added, the chat is saved, the event is announced,
+       then the message is drawn. With at (/send at=N) the chat is reloaded from the file between
+       the two events. */
+    window.__sendUserMessage = async (text, { at } = {}) => {
+        const avatar = activeAvatar();
+        const message = { name: name1, is_user: true, is_system: false, send_date: Date.now(), mes: text, extra: {} };
+        if (avatar && Object.hasOwn(powerUserSettings.personas, avatar)) message.force_avatar = thumbnailUrl('persona', avatar);
+        const index = Number.isInteger(at) ? at : chat.length;
+        chat.splice(index, 0, message);
+        saveChatFile();
+        await eventSource.emit(event_types.MESSAGE_SENT, index);
+        if (Number.isInteger(at)) reloadChatFile();
+        await eventSource.emit(event_types.USER_MESSAGE_RENDERED, index);
+        return { index, force_avatar: chat[index]?.force_avatar };
+    };
     const ctxOf = () => ({
         eventSource, event_types, powerUserSettings, extensionSettings, chat, name1, name2: 'Char',
-        characters, characterId: 0,
-        chatMetadata: {},
+        characters, characterId: 0, chatId: 'Char - 2026-12-06',
+        chatMetadata,
+        // Saved at once here; SillyTavern's saves the whole chat a moment later.
+        saveMetadataDebounced() { window.__metadataSaves++; saveChatFile(); },
         updateMessageBlock(index, message) {
             const node = document.querySelector(`#chat [mesid="${index}"] .mes_text`);
             if (node) node.textContent = message.mes;
         },
-        async saveChat() { window.__chatSaves = (window.__chatSaves ?? 0) + 1; },
+        async saveChat() { window.__chatSaves = (window.__chatSaves ?? 0) + 1; saveChatFile(); },
         saveSettingsDebounced() { saveCalls.push(Date.now()); },
         uuidv4() { return 'u-' + Math.random().toString(36).slice(2, 10); },
-        getThumbnailUrl(type, file) { return `/thumb/${type}/${encodeURIComponent(file)}`; },
+        getThumbnailUrl: thumbnailUrl,
         getRequestHeaders() { return { 'Content-Type': 'application/json' }; },
         registerMacro(name, fn) { macros[name] = fn; },
         unregisterMacro(name) { delete macros[name]; },

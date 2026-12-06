@@ -288,6 +288,7 @@ export const STRINGS = deepFreeze({
             'asset-upload': '에셋 올리기',
             'asset-delete': '에셋 삭제',
             'asset-select': '버전 에셋 선택',
+            'avatar-cycle': '메시지 아바타 설정',
             'image-crop': '이미지 위치 조절',
             'split-headings': '제목별 분류',
             'split-own': '원래 항목으로 재구성',
@@ -698,6 +699,8 @@ export const STRINGS = deepFreeze({
         confirmDropAsset: label => `에셋 "${label}" 삭제 (서버 파일 삭제)`,
         // The bound-version count leads, since the asset row cannot show it.
         confirmDropAssetBound: (label, n) => `에셋 "${label}" 삭제 (버전 ${n}개 그림 해제 · 서버 파일 삭제)`,
+        // Added under either question when the file is a message avatar candidate.
+        confirmDropAssetCycleNote: '메시지 아바타 후보 이미지. 해당 이미지로 보낸 메시지의 아바타 표시 불가',
         targetMovedNotDeleted: '대상 페르소나 변경으로 삭제 취소',
         assetInsert: '입력창에 넣기',
         assetInsertTitle: '입력창 커서 자리에 태그 삽입 후 현재 화면 닫기',
@@ -706,6 +709,20 @@ export const STRINGS = deepFreeze({
         assetSelectionSome: n => `에셋: ${n}개 선택`,
         assetListLoading: '에셋 목록 준비 중',
         assetNoneForPersona: '해당 페르소나에 등록된 에셋 없음',
+        // Message avatars (avatar-cycle.js).
+        cycleLabel: '메시지 아바타',
+        cycleAria: '메시지 아바타 방식',
+        cycleModes: { off: '없음', random: '메시지마다 무작위', shuffle: '메시지마다 셔플', chat: '채팅마다 하나' },
+        cycleOwnPicture: '페르소나 이미지',
+        cycleNoCandidates: '후보 이미지 없음',
+        cycleNoChat: '열린 채팅 없음',
+        cycleChatNone: '현재 채팅의 이미지: 다음 메시지를 보낼 때 선택',
+        cycleChatPick: name => `현재 채팅의 이미지: ${name}`,
+        cycleChatPicked: name => `현재 채팅의 이미지 교체 완료: ${name}`,
+        cycleFileAdded: label => `후보 추가: ${label}`,
+        cycleFileRemoved: label => `후보 제외: ${label}`,
+        cycleChatRepick: '현재 채팅 이미지 교체',
+        cycleHint: '새로 보내는 메시지의 아바타만 교체(페르소나 이미지 파일은 유지). 셔플은 후보를 한 번씩 모두 쓴 뒤 새 순서로 반복',
         sendBoxMissing: '입력창 찾기 실패',
         sendBoxInserted: '입력창에 삽입 완료',
 

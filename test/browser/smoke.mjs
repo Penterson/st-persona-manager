@@ -1229,6 +1229,83 @@ async function tour(width, label, light) {
     // Every command so far ran with strict escaping and parsed.
     const parsing = await page.evaluate(() => ({ loose: [...window.__slashLoose], errors: [...window.__slashErrors] }));
     expect(`${label} every command runs with strict escaping and parses`, !parsing.loose.length && !parsing.errors.length, parsing);
+    // Message avatars: pictures picked in the asset tab, one on each new message of the persona in
+    // use (at random, shuffled, or one per chat), while SillyTavern draws the message; a message
+    // sent as another persona keeps its own stamp, and the persona's own picture is untouched.
+    const chatBefore = await page.evaluate(() => JSON.parse(JSON.stringify(window.SillyTavern.getContext().chat)));
+    const ALICE_FOLDER = '/characters/persona_1700000000000-alice/';
+    const ALICE_THUMB = `/thumb/persona/${encodeURIComponent(ALICE)}`;
+    const send = count => page.evaluate(async n => {
+        const out = [];
+        for (let i = 0; i < n; i++) out.push((await window.__sendUserMessage(`cycle ${i}`)).force_avatar);
+        return out;
+    }, count);
+    const cycleBox = () => page.locator('.pm-manager-assetsel', { has: page.locator('.pm-manager-picklabel', { hasText: '메시지 아바타' }) });
+    const pickWay = async way => {
+        await cycleBox().locator('select').selectOption(way);
+        await page.waitForTimeout(250);
+    };
+    await page.locator('.pm-manager-tab', { hasText: /^에셋$/ }).click();
+    await page.waitForTimeout(500);
+    await pickWay('random');
+    for (const name of ['Walk', '포즈 1.5']) {
+        await cycleBox().locator('.pm-quickbar-labelrow', { hasText: name }).click();
+        await page.waitForTimeout(200);
+    }
+    await shot('19c-message-avatars');
+    const randomPics = await send(6);
+    expect(`${label} at random every new message shows one of the picked pictures`,
+        randomPics.every(url => url?.startsWith(ALICE_FOLDER)), randomPics);
+    // SillyTavern saved the chat before the swap; the picture reaches the file once the message is
+    // drawn, with no reply needed.
+    const savedRandom = await page.evaluate(() => (window.__savedChat ?? []).slice(-1)[0]?.force_avatar ?? null);
+    expect(`${label} the picture is saved with the chat once the message is drawn`,
+        savedRandom === randomPics[randomPics.length - 1], { savedRandom, shown: randomPics[randomPics.length - 1] });
+    await pickWay('shuffle');
+    const shuffledPics = await send(4);
+    const distinct = list => new Set(list).size;
+    expect(`${label} shuffled, each round shows every picked picture once without a repeat`,
+        shuffledPics.every(url => url?.startsWith(ALICE_FOLDER)) && distinct(shuffledPics.slice(0, 2)) === 2
+        && distinct(shuffledPics.slice(2, 4)) === 2 && shuffledPics[1] !== shuffledPics[2], shuffledPics);
+    await pickWay('chat');
+    const chatPics = await send(3);
+    const kept = await page.evaluate(key => window.__chatMetadata['persona-manager']?.avatarCycle?.[key] ?? null, ALICE);
+    await page.locator('.pm-manager-btn', { hasText: /^현재 채팅 이미지 교체$/ }).click();
+    await page.waitForTimeout(250);
+    const [afterRepick] = await send(1);
+    expect(`${label} one picture per chat, kept in the chat and changed on request`,
+        chatPics.every(url => url === chatPics[0]) && chatPics[0]?.startsWith(ALICE_FOLDER) && !!kept
+        && afterRepick?.startsWith(ALICE_FOLDER) && afterRepick !== chatPics[0],
+        { chatPics, kept, afterRepick });
+    // /send at=N reloads the chat from the file between the events: the swap and the chat's first
+    // pick are put back.
+    const inserted = await page.evaluate(async key => {
+        delete window.__chatMetadata['persona-manager'];
+        const first = (await window.__sendUserMessage('inserted', { at: 1 })).force_avatar;
+        const keptPick = window.__chatMetadata['persona-manager']?.avatarCycle?.[key] ?? null;
+        const next = (await window.__sendUserMessage('after insert')).force_avatar;
+        return { first, keptPick, next, saved: window.__savedChat?.[1]?.force_avatar ?? null };
+    }, ALICE);
+    expect(`${label} a message inserted mid-chat keeps its picture and the chat's pick through the reload`,
+        !!inserted.first?.startsWith(ALICE_FOLDER) && !!inserted.keptPick && inserted.next === inserted.first && inserted.saved === inserted.first,
+        inserted);
+    const foreign = await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        const stamp = c.getThumbnailUrl('persona', '1700000000001-bob.png');
+        c.chat.push({ name: 'Bob', is_user: true, mes: 'as Bob', force_avatar: stamp, extra: {} });
+        await c.eventSource.emit(c.event_types.MESSAGE_SENT, c.chat.length - 1);
+        return { stamp, after: c.chat[c.chat.length - 1].force_avatar };
+    });
+    await pickWay('off');
+    const [offPic] = await send(1);
+    const ownAfter = await page.evaluate(key => window.SillyTavern.getContext().powerUserSettings.personas[key], ALICE);
+    expect(`${label} a message sent as another persona and messages with the way off keep SillyTavern's stamp`,
+        foreign.after === foreign.stamp && offPic === ALICE_THUMB && ownAfter === 'Alice', { foreign, offPic, ownAfter });
+    await page.evaluate(before => {
+        const c = window.SillyTavern.getContext();
+        c.chat.splice(0, c.chat.length, ...before);
+        delete window.__chatMetadata['persona-manager'];
+    }, chatBefore);
     // Gone again, so the tour keeps its three personas.
     await page.evaluate(key => {
         const c = window.SillyTavern.getContext();
@@ -1429,6 +1506,22 @@ async function pinchZoom() {
     await zoomTo(2);
     const zoomed = await view();
     expect('zoomed, the manager keeps its size and place', zoomed.scale > 1.5 && zoomed.top === before.top && zoomed.height === before.height, { before, zoomed });
+    // A keyboard opened while zoomed leaves less height, and the manager follows it, then returns.
+    const typing = await page.evaluate(async () => {
+        const vv = window.visualViewport;
+        const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const shown = vv.height * 0.6;
+        Object.defineProperty(vv, 'height', { configurable: true, get: () => shown });
+        vv.dispatchEvent(new Event('resize'));
+        await frames();
+        const height = document.getElementById('pm-manager-panel')?.style.height ?? null;
+        delete vv.height;
+        vv.dispatchEvent(new Event('resize'));
+        await frames();
+        return { expected: `${Math.round(shown * vv.scale)}px`, height, back: document.getElementById('pm-manager-panel')?.style.height ?? null };
+    });
+    expect('a keyboard opened while zoomed shrinks the manager to the height left, and closing it restores it',
+        typing.height === typing.expected && typing.back === before.height, typing);
 
     // A tab tapped under the zoom, inside the zoomed view. Under page scale emulation a CDP touch
     // takes page (client) coordinates.
