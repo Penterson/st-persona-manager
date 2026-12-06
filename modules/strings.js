@@ -555,8 +555,11 @@ export const STRINGS = deepFreeze({
         createPersonaBusy: '새 페르소나 생성 중',
         createNamePrompt: '새 페르소나 이름',
         createNameTaken: name => `이미 있는 이름: "${name}"`,
-        confirmCreatePersona: name => `"${name}" 새 페르소나 생성 (빈 구성, 현재 페르소나 이미지 복사)`,
-        createNoCommand: '페르소나 생성 불가: 현재 빌드에 복제 커맨드 없음',
+        // /persona-create (SillyTavern 1.18.0 and later) gives the default picture; an older build
+        // only duplicates, so the copied picture is said.
+        confirmCreatePersona: name => `"${name}" 새 페르소나 생성 (빈 구성, 기본 이미지)`,
+        confirmCreatePersonaCopied: name => `"${name}" 새 페르소나 생성 (빈 구성, 현재 페르소나 이미지 복사)`,
+        createNoCommand: '페르소나 생성 불가: 현재 빌드에 생성과 복제 커맨드 없음',
         createManyFound: '새 페르소나가 여럿 늘어 판별 불가. 기본 구성 생략',
         createRenameFailed: name => `생성 완료. 이름 변경 실패로 "${name}" 유지`,
         createDone: name => `"${name}" 생성 완료`,

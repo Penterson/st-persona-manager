@@ -2991,13 +2991,14 @@ function landOnPersona(avatar) {
     moveTarget(avatar);
 }
 
-// Runs the duplicate command and answers the one new personas key, or null after saying why.
-async function mintPersona(command, label, manyFoundMessage) {
+// Runs a command that makes a persona (a duplicate or a create, given whole) and answers the one
+// new personas key, or null after saying why.
+async function mintPersona(commandText, manyFoundMessage) {
     const before = new Set(Object.keys(freshContext()?.powerUserSettings?.personas ?? {}));
     try {
-        await freshContext()?.executeSlashCommandsWithOptions(`/${command} ${quoteArg(label)}`);
+        await freshContext()?.executeSlashCommandsWithOptions(commandText);
     } catch (e) {
-        console.warn(`[${MODULE_NAME}] ${command} failed`, e);
+        console.warn(`[${MODULE_NAME}] ${commandText.split(' ')[0]} failed`, e);
     }
     // Polled: SillyTavern finishes after the command resolves.
     const added = [];
@@ -3036,7 +3037,7 @@ async function duplicateTargetPersonaNow(started) {
     if (!(await askConfirm(STRINGS.manager.confirmDuplicatePersona(label)))) return;
     if (!guardTarget(startAvatar)) return;
     started();
-    const destAvatar = await mintPersona(command, label, STRINGS.manager.duplicateManyFound);
+    const destAvatar = await mintPersona(`/${command} ${quoteArg(label)}`, STRINGS.manager.duplicateManyFound);
     if (!destAvatar) return;
     const after = guardTarget(startAvatar);
     if (!after) return;
@@ -3055,30 +3056,43 @@ async function duplicateTargetPersonaNow(started) {
     scheduleDraw();
 }
 
-/* New persona: minted by duplicating (no other creation path is known), then renamed first,
-   since saveAndComposeFor refuses while two personas share a name, then given a blank default
-   composition. The image stays inherited. */
+/* New persona: SillyTavern's /persona-create (1.18.0 and later) makes it under its name with the
+   default picture and an empty description, without switching to it. An older build has only
+   the duplicate command, so there the persona is minted by duplicating the screen's persona,
+   renamed first (saveAndComposeFor refuses while two personas share a name) and keeps that
+   persona's picture, which its question says. Either way it gets a blank default composition. */
+const CREATE_COMMANDS = Object.freeze(['persona-create']);
+
 function createTargetPersona() {
     return runBusy('mint', 'create', started => createTargetPersonaNow(started));
 }
 
 async function createTargetPersonaNow(started) {
-    const ready = await readyToMint(STRINGS.manager.createNoCommand);
-    if (!ready) return;
-    const { startAvatar, command } = ready;
+    if (!(await confirmDropWorking())) return;
+    const s = guardTarget();
+    if (!s || refusedWrite(s)) return;
+    const commands = freshContext()?.SlashCommandParser?.commands;
+    const create = pickPersonaCommand(commands, CREATE_COMMANDS);
+    const duplicate = create ? null : pickPersonaCommand(commands, DUPLICATE_COMMANDS);
+    if (!create && !duplicate) { notify('error', STRINGS.manager.createNoCommand); return; }
+    const startAvatar = targetAvatar;
     const name = (await askText(STRINGS.manager.createNamePrompt, ''))?.trim();
     if (!name) return;
     // Checked before anything is minted.
     const taken = Object.values(freshContext()?.powerUserSettings?.personas ?? {}).includes(name);
     if (taken) { notify('error', STRINGS.manager.createNameTaken(name)); return; }
-    if (!(await askConfirm(STRINGS.manager.confirmCreatePersona(name)))) return;
+    const question = create ? STRINGS.manager.confirmCreatePersona(name) : STRINGS.manager.confirmCreatePersonaCopied(name);
+    if (!(await askConfirm(question))) return;
     if (!guardTarget(startAvatar)) return;
     started();
     const label = freshContext()?.powerUserSettings?.personas?.[startAvatar] ?? startAvatar;
-    const destAvatar = await mintPersona(command, label, STRINGS.manager.createManyFound);
+    const destAvatar = await mintPersona(create
+        ? `/${create} name=${quoteArg(name)} select=false`
+        : `/${duplicate} ${quoteArg(label)}`, STRINGS.manager.createManyFound);
     if (!destAvatar) return;
-    // List scope only. A refusal is not rolled back; the toast names what the persona got.
-    const renamed = await applyPersonaName(destAvatar, name, { toChat: false });
+    // A created persona has its name already. A duplicate is renamed, list scope only; a refusal
+    // is not rolled back, and the toast names what the persona got.
+    const renamed = create ? { ok: true } : await applyPersonaName(destAvatar, name, { toChat: false });
     // Not guardTarget: the new persona exists, whatever happened to the source meanwhile.
     const root = getRoot();
     const seeded = !!root && !root.readOnly;

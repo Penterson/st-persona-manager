@@ -1061,6 +1061,43 @@ async function tour(width, label, light) {
     await page.evaluate(() => { window.__deleteDelay = 0; });
     const stayed = await screenName();
     expect(`${label} a screen moved on during a delete stays where it is`, gone(await tempState()) && stayed === 'Bob', { state: await tempState(), stayed });
+
+    // A new persona comes from SillyTavern's own create command, with the default picture, not
+    // as a duplicate carrying the screen's persona's picture (0.3.18 duplicated). From Alice, whose
+    // screen has the persona fold (Bob is not managed).
+    await page.locator('.pm-manager-target').click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-personarow', { hasText: 'Alice' }).first().click();
+    await page.waitForTimeout(200);
+    await openPersonaFold();
+    const duplicatesBeforeCreate = await page.evaluate(() => window.__slash.filter(cmd => cmd.startsWith('/persona-duplicate')).length);
+    await page.evaluate(() => { window.__popupAnswers.push('New One'); window.__lastPopup = null; });
+    await page.locator('.pm-manager-btn', { hasText: /^새 페르소나 생성$/ }).click();
+    await page.waitForFunction(() => Object.values(window.SillyTavern.getContext().powerUserSettings.personas).includes('New One'), null, { timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(300);
+    const created = await page.evaluate(n => {
+        const c = window.SillyTavern.getContext();
+        const key = Object.keys(c.powerUserSettings.personas).find(k => c.powerUserSettings.personas[k] === 'New One') ?? null;
+        return {
+            key,
+            asked: window.__lastPopup?.message?.textContent ?? '',
+            createCmd: window.__slash.includes('/persona-create name="New One" select=false'),
+            duplicates: window.__slash.filter(cmd => cmd.startsWith('/persona-duplicate')).length - n,
+            record: !!(key && c.extensionSettings['persona-manager'].personas[key]),
+            screen: document.querySelector('.pm-manager-target .pm-manager-name')?.textContent ?? '',
+        };
+    }, duplicatesBeforeCreate);
+    expect(`${label} a new persona is created fresh, with the default picture, and opens on screen`,
+        !!created.key && created.createCmd && created.duplicates === 0 && created.record && created.screen === 'New One'
+        && created.asked.includes('기본 이미지') && !created.asked.includes('이미지 복사'), created);
+    // Gone again, so the tour keeps its three personas.
+    await page.evaluate(key => {
+        const c = window.SillyTavern.getContext();
+        if (!key) return;
+        delete c.powerUserSettings.personas[key];
+        delete c.powerUserSettings.persona_descriptions[key];
+        delete c.extensionSettings['persona-manager'].personas[key];
+    }, created.key);
     await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
     await page.waitForTimeout(200);
     await page.keyboard.press('Escape');

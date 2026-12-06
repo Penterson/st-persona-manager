@@ -69,9 +69,19 @@
             await new Promise(r => setTimeout(r, 5));
             return next;
         },
-        SlashCommandParser: { commands: { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {} } },
+        SlashCommandParser: { commands: { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {} } },
         async executeSlashCommandsWithOptions(text) {
             slash.push(text);
+            // What SillyTavern's createPersonaCallback does with select=false: a new entry under
+            // the name, an empty description, the default picture, no switch.
+            const made = /^\/persona-create name="(.*)" select=false$/.exec(text);
+            if (made) {
+                const name = made[1].replace(/\\(.)/g, '$1');
+                const key = `${Date.now()}-${name.replace(/[^a-zA-Z0-9]/g, '')}.png`;
+                powerUserSettings.personas[key] = name;
+                powerUserSettings.persona_descriptions[key] = { description: '', lorebook: '', title: '' };
+                return;
+            }
             // What SillyTavern's deletePersona does: the entries go, an active persona hands over
             // to another, and PERSONA_DELETED is awaited.
             const del = /^\/persona-delete persona="(.*)" silent=true$/.exec(text);
