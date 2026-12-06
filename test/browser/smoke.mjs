@@ -25,12 +25,20 @@ const PORT = 8765;
 fs.mkdirSync(OUT, { recursive: true });
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
+// Every persona picture, as SillyTavern would serve one: a solid blue square, so a screenshot shows
+// what a ring or mark drawn over a real picture looks like.
+const PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFUlEQVR42mO0ylvKgA0wMeAAg1MCAAg6AV0Hr2ovAAAAAElFTkSuQmCC', 'base64');
 // Serves the extension under /ext/ and this folder at the root, and nothing
 // else: a raw request for /ext/../../ must not read files outside the repo.
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
 const server = http.createServer((req, res) => {
     let url;
     try { url = decodeURIComponent(req.url.split('?')[0]); } catch { res.writeHead(400); res.end(); return; }
+    if (url.startsWith('/thumb/') || url.startsWith('/characters/') || url.startsWith('/User Avatars/')) {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(PICTURE);
+        return;
+    }
     const file = url.startsWith('/ext/') ? path.resolve(EXT, `.${url.slice(4)}`)
         : (url === '/' || url === '/host.html') ? path.join(here, 'host.html')
             : path.resolve(here, `.${url}`);
@@ -81,6 +89,18 @@ async function slowClick(page, locator) {
     const box = await locator.boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
+    await page.waitForTimeout(80);
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+}
+
+// A press during which the screen is asked to redraw, as when an asset listing or a reply lands
+// under the finger. The redraw has to wait, or the pressed control is rebuilt and the click is lost.
+async function pressDuringRedraw(page, locator) {
+    const box = await locator.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:changed')));
     await page.waitForTimeout(80);
     await page.mouse.up();
     await page.waitForTimeout(250);
@@ -194,21 +214,97 @@ async function tour(width, label, light) {
     await page.waitForTimeout(100);
     await shot('03-panel-group');
 
-    await page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: '검색' }).first().click();
-    await page.waitForTimeout(100);
+    await pressDuringRedraw(page, page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: '검색' }).first());
+    expect(`${label} a button pressed while the panel redraws still works`, await page.locator('.pm-search-input').count() === 1);
+    // After a lost tap the tour goes on, so the checks below still run.
+    if (!(await page.locator('.pm-search-input').count())) {
+        await page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: '검색' }).first().click();
+        await page.waitForTimeout(100);
+    }
     await page.fill('.pm-search-input', 'bob');
     await page.waitForTimeout(150);
     expect(`${label} search filters`, await page.locator('[data-pm-avatar]').count() === 1);
+    // With the keyboard up for the search field, a touch screen gives the panel the visible
+    // height and drops the footer; put away (the field keeps its focus), both come back. There is
+    // no keyboard here, so the visible height is set by hand.
+    const room = await page.evaluate(async () => {
+        const vv = window.visualViewport;
+        const full = vv.height;
+        const settle = () => new Promise(resolve => setTimeout(resolve, 150));
+        const read = () => {
+            const panel = document.getElementById('pm-quickbar-panel');
+            const foot = panel.querySelector('.pm-quickbar-footer');
+            return { typing: panel.classList.contains('pm-typing'), max: panel.style.maxHeight, footer: getComputedStyle(foot).display };
+        };
+        document.querySelector('.pm-search-input').focus();
+        Object.defineProperty(vv, 'height', { configurable: true, get: () => Math.round(full * 0.55) });
+        vv.dispatchEvent(new Event('resize'));
+        await settle();
+        const up = read();
+        delete vv.height;
+        vv.dispatchEvent(new Event('resize'));
+        await settle();
+        const down = { ...read(), focused: !!document.activeElement?.classList.contains('pm-search-input') };
+        return { full, up, down };
+    });
+    if (width < 600) {
+        expect(`${label} the keyboard up gives the panel the visible height and drops the footer`,
+            room.up.typing && room.up.footer === 'none' && room.up.max === `${Math.round(room.full * 0.55) - 24}px`, room);
+        expect(`${label} the keyboard put away brings the footer back while the field keeps focus`,
+            !room.down.typing && room.down.footer !== 'none' && room.down.focused && room.down.max === `${Math.round(room.full * 0.7)}px`, room);
+    } else {
+        expect(`${label} a mouse screen keeps its layout while typing`, !room.up.typing && room.up.footer !== 'none', room);
+    }
     await page.selectOption('.pm-quickbar-rosterhead-controls select >> nth=1', 'tilesNamed');
     await page.waitForTimeout(150);
     await shot('04-panel-tiles');
+    const sortStyle = await page.evaluate(() => {
+        const style = getComputedStyle(document.querySelector('.pm-quickbar-rosterhead-controls .pm-quickbar-sort'));
+        return [style.borderTopLeftRadius, style.marginBottom, style.backgroundImage];
+    });
+    expect(`${label} panel selects are square, unmargined and show a caret`,
+        sortStyle[0] === '0px' && sortStyle[1] === '0px' && /linear-gradient/.test(sortStyle[2]), sortStyle);
+    // The caret leaves the roster selects room for every label (0.3.15 cut 오래전 만든 순 at
+    // 411px), and every option, picked or not, takes the panel's colours over SillyTavern's.
+    const sortRoom = await page.evaluate(() => [...document.querySelectorAll('.pm-quickbar-rosterhead-controls .pm-quickbar-sort')].map(select => {
+        const style = getComputedStyle(select);
+        const pen = document.createElement('canvas').getContext('2d');
+        pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const room = select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        const colours = new Set([...select.options].map(option => { const s = getComputedStyle(option); return `${s.color}|${s.backgroundColor}`; }));
+        return { cut: [...select.options].filter(option => pen.measureText(option.text).width > room + 0.5).map(option => option.text), colours: [...colours] };
+    }));
+    expect(`${label} every roster select label fits beside the caret`, sortRoom.every(select => select.cut.length === 0), sortRoom);
+    expect(`${label} picked and unpicked options share the panel's colours`, sortRoom.every(select => select.colours.length === 1), sortRoom);
     const controls = await page.evaluate(() => { const c = document.querySelector('.pm-quickbar-rosterhead-controls'); return [c.scrollWidth, c.clientWidth]; });
     expect(`${label} roster controls fit on one line`, controls[0] <= controls[1], controls);
+    // A picked tile's ring is a layer over its picture (0.3.15 drew it on the box, under the
+    // picture).
+    const selectToggle = page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: /^선택$/ });
+    await selectToggle.click();
+    await page.waitForTimeout(100);
+    await page.locator('.pm-quickbar-tile').first().click();
+    await page.waitForTimeout(150);
+    const ring = await page.evaluate(() => {
+        const box = document.querySelector('.pm-quickbar-tile.pm-picked .pm-quickbar-tileimgbox');
+        if (!box) return null;
+        const over = getComputedStyle(box, '::after');
+        return { content: over.content, position: over.position, shadow: over.boxShadow, picture: !!box.querySelector('img') };
+    });
+    expect(`${label} a picked tile's ring is drawn over its picture`,
+        !!ring && ring.picture && ring.content !== 'none' && ring.position === 'absolute' && /inset/.test(ring.shadow), ring);
+    await shot('04b-tile-picked');
+    await selectToggle.click();
+    await page.waitForTimeout(100);
 
     /* Manager: editor save with a slow click */
     await openManager(page);
     expect(`${label} manager opens`, await page.evaluate(() => !!document.getElementById('pm-manager-panel')));
     await shot('05-manager');
+    await pressDuringRedraw(page, page.locator('.pm-manager-tab', { hasText: '버전' }));
+    expect(`${label} a tab pressed while the screen redraws still switches`, await page.locator('.pm-manager-tab-active', { hasText: '버전' }).count() === 1);
+    await page.locator('.pm-manager-tab', { hasText: '편집' }).click();
+    await page.waitForTimeout(200);
     await page.locator('.pm-manager-section .pm-manager-rowname').first().click();
     await page.waitForTimeout(100);
     await page.locator('.pm-manager-variantrow .pm-manager-btn', { hasText: '편집' }).first().click();
@@ -514,7 +610,18 @@ async function tour(width, label, light) {
     const checks = page.locator('.pm-manager-itemcheck');
     const itemCount = await checks.count();
     expect(`${label} select mode puts a checkbox on every item`, itemCount >= 2, itemCount);
-    await checks.first().check();
+    // The 24px box sits in a 44px label: a tap beside the box, inside the label, ticks it.
+    const targets = page.locator('.pm-manager-itemchecktarget');
+    const checkTarget = (await targets.count()) ? await targets.first().boundingBox() : null;
+    const checkBox = await page.evaluate(() => {
+        const box = document.querySelector('.pm-manager-itemcheck');
+        const style = getComputedStyle(box);
+        return [style.width, style.height, getComputedStyle(box, '::before').content];
+    });
+    expect(`${label} an item checkbox takes taps across 44px`, !!checkTarget && checkTarget.width >= 44 && checkTarget.height >= 44, checkTarget);
+    expect(`${label} an item checkbox keeps its own 24px box over SillyTavern's rule`, JSON.stringify(checkBox) === '["24px","24px","none"]', checkBox);
+    if (checkTarget) await page.mouse.click(checkTarget.x + 4, checkTarget.y + checkTarget.height / 2);
+    else await checks.first().check();
     await page.waitForTimeout(150);
     expect(`${label} delete button counts the checked items`, await page.locator('.pm-manager-btn', { hasText: '선택 항목 삭제 (1)' }).count() === 1);
     // A search narrows select all to the items it shows (0.3.13 took every item from a stale draw).
@@ -633,6 +740,31 @@ async function tour(width, label, light) {
     await shot('18-settings');
     expect(`${label} settings drawer opens`, await page.evaluate(() => document.getElementById('persona-manager_settings_content')?.style.display === 'block'));
     expect(`${label} settings has section captions`, await page.locator('.pm-settings-section').count() === 6);
+    // SillyTavern's own rules for checkboxes, selects and text boxes reach these controls too.
+    const fields = await page.evaluate(() => {
+        const css = (selector, pseudo) => {
+            const node = document.querySelector(`#persona-manager_settings ${selector}`);
+            return node ? getComputedStyle(node, pseudo) : null;
+        };
+        const check = css('.pm-settings-check');
+        const select = css('.pm-settings-select');
+        const selectNode = document.querySelector('#persona-manager_settings .pm-settings-select');
+        const row = selectNode?.closest('.pm-settings-label');
+        return {
+            check: check && [check.width, check.height, check.borderTopLeftRadius, check.filter, check.transform],
+            tick: css('.pm-settings-check', '::before')?.content,
+            select: select && [select.borderTopLeftRadius, select.marginBottom, select.backgroundImage],
+            share: selectNode && row ? selectNode.getBoundingClientRect().width / row.getBoundingClientRect().width : null,
+            area: css('.pm-settings-textarea')?.borderTopLeftRadius,
+        };
+    });
+    expect(`${label} settings checkboxes keep their own 24px square box over SillyTavern's rule`,
+        JSON.stringify(fields.check) === '["24px","24px","0px","none","none"]', fields.check);
+    expect(`${label} SillyTavern's second tick is not drawn`, fields.tick === 'none', fields.tick);
+    expect(`${label} settings selects are square, unmargined and show a caret in the text colour`,
+        fields.select?.[0] === '0px' && fields.select?.[1] === '0px' && /linear-gradient/.test(fields.select?.[2] ?? '') && !/down-arrow/.test(fields.select?.[2] ?? ''), fields.select);
+    expect(`${label} a settings select keeps its share of the row`, fields.share !== null && fields.share < 0.5, fields.share);
+    expect(`${label} the settings text box is square`, fields.area === '0px', fields.area);
     expect(`${label} destroy hook runs`, await page.evaluate(() => { try { globalThis.__personaManagerDestroy(); return true; } catch { return false; } }));
     const leftovers = await page.evaluate(() => [...document.querySelectorAll('[id^="pm-"], [id^="persona-manager"]')].map(n => n.id));
     expect(`${label} teardown leaves no nodes`, leftovers.length === 0, leftovers);
@@ -640,10 +772,50 @@ async function tour(width, label, light) {
     await browser.close();
 }
 
+// The quick panel footer: at the usual size every label keeps one line (항목 검색 included), and
+// at a large font on a narrow phone the row stays inside the panel with no label past two lines
+// (a label broken inside a word runs to four).
+async function footerFit() {
+    const browser = await chromium.launch(LAUNCH);
+    const measure = async (width, font) => {
+        const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
+        await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+        await page.evaluate(size => document.documentElement.style.setProperty('--mainFontSize', `${size}px`), font);
+        await page.waitForTimeout(400);
+        await openPanel(page);
+        const result = await page.evaluate(() => {
+            const panel = document.getElementById('pm-quickbar-panel').getBoundingClientRect();
+            const nodes = [...document.querySelectorAll('.pm-quickbar-footer .pm-quickbar-btn')];
+            const cells = nodes.map(cell => cell.getBoundingClientRect());
+            // Lines of each label, from its text's line boxes: grid rows stretch every cell to
+            // one height, so cell heights cannot tell.
+            const lines = nodes.map(cell => {
+                const range = document.createRange();
+                range.selectNodeContents(cell);
+                return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+            });
+            // Both edges: 0.3.15 aligned the cells to the end, so an overflow cut off the first one.
+            const inside = Math.round(cells[0].left) >= Math.round(panel.left) && Math.round(cells.at(-1).right) <= Math.round(panel.right);
+            return { inside, lines, panel: [Math.round(panel.left), Math.round(panel.right)], cells: [Math.round(cells[0].left), Math.round(cells.at(-1).right)] };
+        });
+        await page.close();
+        return result;
+    };
+    const usual = await measure(411, 15);
+    expect('footer labels keep one line at the usual size', usual.inside && usual.lines.every(n => n === 1), usual);
+    for (const [width, font] of [[320, 20], [320, 24], [280, 20]]) {
+        const large = await measure(width, font);
+        expect(`footer stays inside the panel within two lines at ${font}px type on a ${width}px phone`,
+            large.inside && large.lines.every(n => n <= 2), large);
+    }
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
     await tour(1280, 'desktop', true);
+    await footerFit();
 } finally {
     server.close();
 }

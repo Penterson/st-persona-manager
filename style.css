@@ -43,10 +43,13 @@
        under 4.5:1. --pm-muted-2 is for the smallest labels. */
     --pm-muted: color-mix(in srgb, currentColor 74%, transparent);
     --pm-muted-2: color-mix(in srgb, currentColor 82%, transparent);
+    /* Text on the panel's ground. Controls name it outright, since buttons and fields do not
+       inherit colour; it changes with the ground in the fallback at the end. */
+    --pm-ink: var(--SmartThemeBodyColor);
 }
 
 .pm-panel {
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     border: 1px solid var(--pm-edge);
 }
 
@@ -228,7 +231,7 @@
     max-width: 55%;
     box-sizing: border-box;
     min-height: 44px;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     padding: 8px 10px;
 }
 
@@ -272,7 +275,7 @@
     position: relative;
     padding: 8px 14px;
     min-height: 40px;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     font: inherit;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
@@ -320,11 +323,12 @@
     display: none;
 }
 
-/* Tighter padding buys the single line; the reach keeps the targets full size. */
+/* Tighter padding buys the single line and the selects' label room (the buttons stay 46px wide
+   with their two-letter labels); the reach keeps the targets full size. */
 .pm-quickbar-rosterhead-controls > .pm-quickbar-btn {
     flex: 0 0 auto;
-    padding-left: 10px;
-    padding-right: 10px;
+    padding-left: 7px;
+    padding-right: 7px;
 }
 
 /* Half of this row's 4px gap horizontally. */
@@ -342,7 +346,7 @@
     box-sizing: border-box;
     min-height: 44px;
     max-width: 40vw;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     padding: 4px 8px;
     font-size: 0.78em;
 }
@@ -359,7 +363,7 @@
     flex: 0 0 auto;
     padding: 7px 14px;
     min-height: 34px;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     font: inherit;
     font-size: 0.82em;
     cursor: pointer;
@@ -409,7 +413,7 @@
     flex: 1 1 auto;
     box-sizing: border-box;
     min-height: 44px;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     padding: 4px 8px;
     font: inherit;
     user-select: text;
@@ -565,7 +569,7 @@
     border: none;
     border-left: var(--pm-rule);
     background: none;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     font: inherit;
     font-weight: 700;
     cursor: pointer;
@@ -780,7 +784,7 @@
 .pm-manager-editorhead {
     padding: 10px 14px;
     font-weight: 600;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -804,7 +808,7 @@
     box-sizing: border-box;
     width: 100%;
     resize: vertical;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     padding: 8px;
     font: inherit;
     user-select: text;
@@ -851,7 +855,7 @@
 }
 
 .pm-manager-dead .pm-manager-pickvalue {
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     font-weight: 700;
 }
 
@@ -889,7 +893,7 @@
     padding: 4px 8px;
     border: var(--pm-rule);
     background: color-mix(in srgb, currentColor 8%, transparent);
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     font: inherit;
     font-weight: 600;
     cursor: pointer;
@@ -1049,7 +1053,7 @@
 
 /* Settings drawer: lives in SillyTavern's extensions list, so it only styles its own rows. */
 .pm-settings {
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     -webkit-tap-highlight-color: transparent;
     /* Fills the row in every build's extensions list, flex, grid or block. */
     box-sizing: border-box;
@@ -1111,32 +1115,42 @@
     padding-bottom: 2px;
 }
 
-/* Drawn here, so SillyTavern's input rule cannot size it and the tick is big enough to see. */
-.pm-settings-check,
-.pm-checkbox {
+/* Drawn here, big enough to see. The input[type] part outranks SillyTavern's own checkbox rule
+   (input[type='checkbox'], which sizes the box to the font, rounds and fills it with the body
+   colour, and draws a second tick), and everything that rule sets is set again here. */
+input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox) {
     appearance: none;
     /* Border, fill and tick follow currentColor, which is FieldText unless set. */
     color: inherit;
     position: relative;
+    display: inline-block;
     flex: none;
     box-sizing: border-box;
     width: 24px;
     height: 24px;
     margin: 0;
     border: var(--pm-rule);
+    border-radius: var(--pm-r-inner);
     background: color-mix(in srgb, currentColor 8%, transparent);
+    box-shadow: none;
+    outline: none;
+    overflow: visible;
+    transform: none;
+    filter: none;
     cursor: pointer;
 }
 
-.pm-settings-check:checked,
-.pm-checkbox:checked {
+input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox)::before {
+    content: none;
+}
+
+input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked {
     border-color: var(--SmartThemeQuoteColor);
     background: color-mix(in srgb, var(--SmartThemeQuoteColor) 40%, transparent);
 }
 
 /* The tick, from two borders, so it needs no font, no image and no icon set. */
-.pm-settings-check:checked::after,
-.pm-checkbox:checked::after {
+input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     content: "";
     position: absolute;
     left: 8px;
@@ -1163,7 +1177,7 @@
     min-width: 96px;
     /* Capped too: the desktop drawer is as wide as the sidebar. */
     max-width: min(45%, 280px);
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     padding: 4px 6px;
     font: inherit;
 }
@@ -1173,7 +1187,7 @@
     width: 100%;
     min-height: 90px;
     resize: vertical;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     padding: 8px;
     margin: 4px 0;
     font: inherit;
@@ -1272,7 +1286,7 @@
     padding: 0;
     border: none;
     background: none;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     font: inherit;
     cursor: pointer;
 }
@@ -1433,7 +1447,7 @@
 /* Warnings: bold ink with an accent underline, not accent-coloured text. */
 .pm-settings-warn {
     font-weight: 700;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     text-decoration: underline;
     text-decoration-color: var(--pm-accent);
     text-decoration-thickness: 2px;
@@ -1451,7 +1465,7 @@
     width: 100%;
     min-height: 44px;
     padding: 8px 10px;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     font: inherit;
     user-select: text;
     -webkit-user-select: text;
@@ -1689,6 +1703,7 @@
     font-weight: 800;
 }
 
+/* Square, as SillyTavern's select and textarea rules would round them. */
 .pm-search-input,
 .pm-settings-select,
 .pm-settings-number,
@@ -1696,7 +1711,42 @@
 .pm-quickbar-sort,
 .pm-quickbar-newlabel-input {
     border: var(--pm-rule);
+    border-radius: var(--pm-r-inner);
     background: none;
+}
+
+/* SillyTavern hides the native arrow and draws its own as a fixed-colour image, which the reset
+   above removes, leaving a select that reads as a text box. This caret is two triangles in the
+   text colour, so it inverts on ink like the rest. SillyTavern's bottom margin goes too, or a
+   select sits 5px off the controls beside it. */
+.pm-settings-select,
+.pm-manager-select,
+.pm-quickbar-sort {
+    appearance: none;
+    margin: 0;
+    padding-right: 24px;
+    background-image:
+        linear-gradient(45deg, transparent 50%, currentColor 50%),
+        linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: right 14px center, right 9px center;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+}
+
+/* The roster's compact selects share one line with three buttons, so their caret is smaller and
+   sits in less padding: the longest sort label (오래전 만든 순) still fits at 411px wide. */
+.pm-quickbar-sort {
+    padding-left: 6px;
+    padding-right: 15px;
+    background-position: right 9px center, right 5px center;
+    background-size: 4px 4px;
+}
+
+/* SillyTavern's drawer rule (.drawer-content select) would stretch this select to the full
+   width; the settings rows give it the shared control width instead. */
+.pm-settings .pm-settings-select {
+    width: 45%;
+    font-size: inherit;
 }
 
 /* The UA placeholder grey is too faint on dark themes, and it is some fields' only label. */
@@ -1755,6 +1805,7 @@
 .pm-settings-textarea,
 .pm-revise-input {
     border: var(--pm-rule);
+    border-radius: var(--pm-r-inner);
     background: none;
 }
 
@@ -1853,11 +1904,15 @@
     .pm-dragging { opacity: 0.7; }
 }
 
-/* Six shortcuts into the manager's tabs, pinned to the bottom in one row of cells. */
+/* Six shortcuts into the manager's tabs, pinned to the bottom in one row of cells. The last label
+   (항목 검색, quickbar.js keeps it last) is the long one: its cell takes the label's width first
+   and the five short ones share the rest, as equal cells would. Where that does not fit, the long
+   label wraps at its space instead of pushing the row out of the panel; the footer is a size
+   container for the font cap below. */
 .pm-quickbar-footer {
+    container-type: inline-size;
     display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    justify-content: flex-end;
+    grid-template-columns: repeat(5, minmax(min-content, 1fr)) minmax(0, auto);
     gap: 0;
     border-top: var(--pm-rule-strong);
     position: sticky;
@@ -1871,6 +1926,9 @@
     border-left: var(--pm-rule);
     min-height: 46px;
     padding: 4px 2px;
+    /* Six cells of two letters plus 5px of padding and rule each always fit, so no label breaks
+       inside a word: only a large font on a narrow phone (20px at 280px wide) is scaled down. */
+    font-size: min(1em, calc(100cqi / 12 - 3px));
 }
 
 /* No reach: the cells tile the row and are 46px on their own. */
@@ -1879,6 +1937,18 @@
 }
 
 .pm-quickbar-footer .pm-quickbar-btn:first-child { border-left: none; }
+
+.pm-quickbar-footer .pm-quickbar-btn:last-child {
+    min-width: 0;
+    white-space: normal;
+}
+
+/* While typing on a touch screen (pm-typing, set by quickbar.js and manager.js) the keyboard
+   leaves little height: the shortcuts and the section band step aside for the text. */
+.pm-quickbar-panel.pm-typing .pm-quickbar-footer,
+.pm-manager-panel.pm-typing .pm-band {
+    display: none;
+}
 
 /* A toggle that is on is filled rather than relabelled. */
 .pm-quickbar-btn[aria-pressed="true"] {
@@ -1915,9 +1985,16 @@
     color: var(--pm-mass-muted);
 }
 
-/* A picked tile marks its picture with an inset shadow, which follows border-radius. */
-.pm-quickbar-tile.pm-picked .pm-quickbar-tileimgbox {
-    box-shadow: inset 0 0 0 3px var(--pm-mass);
+/* A picked tile marks its picture with an inset ring that follows border-radius. The ring is a
+   layer over the picture: drawn on the box itself, it would sit under the positioned picture.
+   Ink inside a ground-coloured line, so it shows on a dark picture and a light one. */
+.pm-quickbar-tile.pm-picked .pm-quickbar-tileimgbox::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 3px var(--pm-mass), inset 0 0 0 4px var(--pm-on-mass);
+    pointer-events: none;
 }
 
 .pm-quickbar-tile.pm-picked .pm-quickbar-tilelabel {
@@ -2018,8 +2095,9 @@
     margin: 0 0 4px;
     resize: vertical;
     border: var(--pm-rule);
+    border-radius: var(--pm-r-inner);
     background: none;
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-ink);
     padding: 8px;
     font: inherit;
     line-height: 1.45;
@@ -2051,6 +2129,25 @@
 .pm-quickbar-btn[aria-pressed="true"]:focus-visible,
 .pm-row.pm-picked:focus-visible {
     outline-color: var(--pm-on-mass);
+}
+
+/* A checkbox's ring sits outside its 24px box, where it cannot cover the tick, and is named as
+   fully as the checkbox rule so SillyTavern's checkbox outline cannot replace it. */
+:is(.pm-panel, .pm-settings) input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):focus-visible {
+    outline: 2px solid var(--pm-mass, var(--SmartThemeBodyColor));
+    outline-offset: 2px;
+    box-shadow: none;
+}
+
+.pm-mass input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):focus-visible {
+    outline-color: var(--pm-on-mass);
+}
+
+/* A tile's picture covers anything drawn inside the tile, so its ring sits outside, clear of
+   the current tile's own 4px ring. */
+.pm-quickbar-tile:focus-visible {
+    outline-offset: 4px;
+    box-shadow: none;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2311,20 +2408,18 @@
     }
 }
 
-/* Disabled checkboxes keep more opacity, to tell ticked from unticked. */
-:is(.pm-panel, .pm-settings) :is(.pm-settings-check, .pm-checkbox):disabled {
+/* Disabled checkboxes keep more opacity, to tell ticked from unticked, and their own colour
+   (SillyTavern greys a disabled checkbox). */
+:is(.pm-panel, .pm-settings) input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):disabled {
     opacity: 0.7;
+    color: inherit;
 }
 
-/* The current tile's ring follows the picture's shape: ink inside, accent outside. */
+/* The current tile's ring follows the picture's shape: ink inside, accent outside. A picked
+   tile's inner ring is on a layer of its own (Multi-select above), so both show together. */
 .pm-quickbar-tile-active .pm-quickbar-tileimgbox {
     border-color: var(--pm-accent);
     box-shadow: 0 0 0 2px var(--pm-mass), 0 0 0 4px var(--pm-accent);
-}
-
-/* Picked and current: both shadows. */
-.pm-quickbar-tile-active.pm-picked .pm-quickbar-tileimgbox {
-    box-shadow: inset 0 0 0 3px var(--pm-mass), 0 0 0 2px var(--pm-mass), 0 0 0 4px var(--pm-accent);
 }
 
 /* A search hit on ink inverts. */
@@ -2334,14 +2429,17 @@
     color: var(--pm-mass);
 }
 
-/* Native dropdown lists take theme colours. */
-.pm-panel option,
-.pm-settings option {
+/* Native dropdown lists take theme colours: the ground and the ink that pairs with it. Named as
+   fully as SillyTavern's option rule for unselected options (select option:not(:checked)), which
+   this sheet follows, so every option, picked or not, takes the same pair. */
+:is(.pm-panel, .pm-settings) select :is(option, optgroup) {
     background: var(--pm-on-mass, var(--SmartThemeBlurTintColor));
-    color: var(--SmartThemeBodyColor);
+    color: var(--pm-mass);
 }
 
-/* Without relative colour syntax an opaque system colour pair stands in. */
+/* Without relative colour syntax an opaque system colour pair stands in. A panel's ground is
+   then Canvas, which follows the system's light or dark setting rather than the theme, so its
+   text follows the same pair; the settings drawer keeps SillyTavern's ground and text. */
 @supports not (color: rgb(from white r g b)) {
     .pm-panel,
     .pm-settings {
@@ -2349,6 +2447,10 @@
         --pm-mass: CanvasText;
         --pm-mass-muted: color-mix(in srgb, Canvas 68%, CanvasText);
         color-scheme: light dark;
+    }
+
+    .pm-panel {
+        --pm-ink: CanvasText;
     }
 }
 
@@ -2363,9 +2465,22 @@
     max-width: none;
 }
 
-/* Item select mode: the checkbox sits at the start of the item's row. */
-.pm-manager-itemcheck {
-    margin-left: 6px;
+/* Item select mode: the checkbox sits at the start of the item's row, centred in a 44px label
+   that takes the tap. */
+.pm-manager-itemchecktarget {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    box-sizing: border-box;
+    width: 44px;
+    min-height: 44px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.pm-manager-itemchecktarget:active {
+    background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
 /* Full-text item boxes: the caption with its own clear button at the far end. */

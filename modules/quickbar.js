@@ -28,7 +28,7 @@ import {
     el, runCleanups, blockDrawerClose, isComposingKey, makeRowActivatable, checkMark, emptyBlock,
     bannerOf as sharedBanner, groupOf, frameTask, button, disable, imagePool, selectOf,
     checkRow, newGroupRow, showHost, openHost, closeHost, trackViewport, typingHold, fieldSnapshot,
-    restoreField, focusMarked, track, debounced, viewportFit,
+    restoreField, focusMarked, track, debounced, viewportFit, typingRoom, pressedInside, afterGesture,
 } from './dom.js';
 
 // QuickPersona puts its own icon in the same host: ours carries the pm- prefix and is appended,
@@ -262,9 +262,11 @@ function syncButton() {
 const PANEL_GAP_PX = 12;
 
 // A fixed element sits against the layout viewport, so the panel is lifted by the visible
-// bottom's distance from the layout bottom.
-const panelFit = viewportFit(PANEL_ID, (height, vv) => {
-    const style = { 'max-height': `${Math.round(height * 0.7)}px` };
+// bottom's distance from the layout bottom. While typing on a touch screen the keyboard leaves
+// little height, so the panel takes all of it (style.css drops the footer too).
+const panelFit = viewportFit(PANEL_ID, (height, vv, panel) => {
+    const typing = typingRoom(panel, vv, () => panelFit.schedule());
+    const style = { 'max-height': `${Math.round(typing ? height - 2 * PANEL_GAP_PX : height * 0.7)}px` };
     if (vv) {
         const layout = document.documentElement?.clientHeight ?? height;
         style.bottom = `${Math.max(PANEL_GAP_PX, Math.round(layout - (vv.offsetTop + height)) + PANEL_GAP_PX)}px`;
@@ -280,6 +282,8 @@ function togglePanel() {
 // Panel-local state, cleared when the next panel opens and on teardown: a fold opened on unwritable
 // data belongs to that panel, and a new panel may repeat the empty-item toast once.
 function resetPanelState() {
+    // A draw queued behind a press that teardown dropped would otherwise block the next one.
+    drawAfterPress = false;
     bannerDismissed = false;
     versionFold.reset();
     namesFold.reset();
@@ -315,6 +319,9 @@ export function openPanel() {
     drawPanel();
     panelFit.fit();
     trackViewport(panelCleanups, panelFit.schedule);
+    // A field taking or losing focus changes the typing room before the keyboard moves.
+    track(panelCleanups, panel, 'focusin', panelFit.schedule);
+    track(panelCleanups, panel, 'focusout', panelFit.schedule);
 }
 
 /* Search, filters and paging, shared with the manager screen. */
@@ -2013,7 +2020,8 @@ function rosterGroup(ctx, s, writable) {
 
 function footer() {
     const box = el('div', 'pm-quickbar-footer');
-    // One shortcut per manager tab; search opens compose with its search row open.
+    // One shortcut per manager tab; search opens compose with its search row open. Search, the
+    // long label, stays last: style.css sizes the last cell to its label.
     const SHORTCUTS = [
         [STRINGS.quick.footerCompose, 'compose', false],
         [STRINGS.quick.footerVersions, 'versions', false],
@@ -2030,10 +2038,21 @@ function footer() {
     return box;
 }
 
+// A draw replaces every control in the panel, so one asked for while a control is pressed waits
+// for the release and its click; this flag queues one such draw however many are asked for.
+let drawAfterPress = false;
+
 function drawPanel() {
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
     applyShapeClass(panel);
+    if (pressedInside(panel)) {
+        if (!drawAfterPress) {
+            drawAfterPress = true;
+            afterGesture(() => { drawAfterPress = false; scheduleDraw(); });
+        }
+        return;
+    }
     if (drawHold.wait(panel)) return;
 
     // One context for this whole synchronous draw; no handler keeps it.

@@ -205,8 +205,8 @@ export function debounced(fn, ms) {
 }
 
 /* Sizes a panel to visualViewport, which tracks the on-screen keyboard (vh does not), at most
-   once per frame. measure(height, vv) answers style properties, each written only when it
-   changed: every write invalidates layout. */
+   once per frame. measure(height, vv, panel) answers style properties, each written only when
+   it changed: every write invalidates layout. */
 export function viewportFit(panelId, measure) {
     const written = new Map();
     const fit = () => {
@@ -214,7 +214,7 @@ export function viewportFit(panelId, measure) {
         const vv = globalThis.visualViewport;
         const height = vv?.height ?? globalThis.innerHeight ?? 0;
         if (!panel || !height) return;
-        for (const [prop, value] of Object.entries(measure(height, vv))) {
+        for (const [prop, value] of Object.entries(measure(height, vv, panel))) {
             if (written.get(prop) === value) continue;
             written.set(prop, value);
             panel.style.setProperty(prop, value);
@@ -222,6 +222,41 @@ export function viewportFit(panelId, measure) {
     };
     const task = frameTask(fit);
     return { fit, schedule: () => task.schedule(), cancel: () => task.cancel(), forget: () => written.clear() };
+}
+
+/* Typing room. On a touch screen the keyboard leaves a panel little height, so while it is up for
+   a field in the panel, the panel carries pm-typing (style.css drops the parts that can wait).
+   The keyboard counts as up when the visible height is a fifth under the tallest seen at that
+   width: a field keeps its focus after the keyboard is put away, and the dropped parts come back.
+   Both are measured unzoomed (times the pinch scale), so a pinch zoom is not taken for the
+   keyboard. Called from a fit; a change waits out a press under way, or the control under the
+   finger would move before its click lands, and refit runs once the press ends. */
+const tallestAt = new Map();
+
+function keyboardUp(vv) {
+    const scale = vv?.scale || 1;
+    const height = (vv?.height ?? 0) * scale;
+    const width = Math.round((vv?.width ?? 0) * scale);
+    if (!height || !width) return false;
+    if (!tallestAt.has(width) && tallestAt.size >= 8) tallestAt.clear();
+    const tallest = Math.max(tallestAt.get(width) ?? 0, height);
+    tallestAt.set(width, tallest);
+    return height < tallest * 0.8;
+}
+
+export function typingRoom(panel, vv, refit) {
+    const keyboard = keyboardUp(vv);
+    const coarse = !!globalThis.matchMedia?.('(pointer: coarse)')?.matches;
+    const active = document.activeElement;
+    const typing = keyboard && coarse && !!active && panel.contains(active) && isTextEntry(active);
+    const was = panel.classList.contains('pm-typing');
+    if (typing === was) return typing;
+    if (pressedInside(panel)) {
+        afterGesture(refit);
+        return was;
+    }
+    panel.classList.toggle('pm-typing', typing);
+    return typing;
 }
 
 /* Redraws held while the user types: rebuilding a focused field drops a hangul composition in
@@ -340,20 +375,83 @@ export function groupOf(prefix, title) {
     return box;
 }
 
-/* Gesture-safe redraws. A held redraw is released on blur, which a button's own mousedown
-   raises; rebuilding before its mouseup would send the click nowhere, so a release waits for the
-   pointerup and its click. */
-let pointerHeld = false;
+/* Gesture-safe redraws. Rebuilding a control between its pointerdown and its click sends the
+   click nowhere: a redraw that lands mid-press (a held one released by the blur a button's own
+   mousedown raises, or one a background update asks for) waits for the release and its click. */
+let press = null;
 let trackerInstalled = false;
 const pending = [];
+let releaseTimer = 0;
+let limitTimer = 0;
 
-function onPointerDown() { pointerHeld = true; }
+// How long a release waits for its click. A mouse click comes with the release; a tap's click is
+// an input event of its own, up to about 300ms later where a browser still waits to rule out a
+// double tap. A press that ends without a click waits it out, unless it moved like a drag (past
+// TAP_SLOP_PX), which never clicks.
+const CLICK_WAIT_MS = 100;
+const TAP_CLICK_WAIT_MS = 400;
+const TAP_SLOP_PX = 15;
+// The longest a press holds redraws. A release that never reaches the page (a native select's
+// popup can take it) would otherwise freeze the screen until the next tap.
+const PRESS_LIMIT_MS = 1500;
+// What a press can be aimed at. The dialog host's tabindex -1 is not a control.
+const PRESSABLE = 'button, a[href], label, select, input, textarea, summary, [role="button"], [role="checkbox"], [role="tab"], [tabindex]:not([tabindex="-1"])';
 
-function onPointerUp() {
-    pointerHeld = false;
-    const batch = pending.splice(0);
-    // One task later: the click this pointerup produces is dispatched first.
-    if (batch.length) setTimeout(() => { for (const fn of batch) fn(); }, 0);
+function flushPending() {
+    if (releaseTimer) clearTimeout(releaseTimer);
+    releaseTimer = 0;
+    // A new press began while this one's click was awaited: its own release takes the queue.
+    if (press && !press.released) return;
+    press = null;
+    for (const fn of pending.splice(0)) fn();
+}
+
+function onPointerDown(e) {
+    if (releaseTimer) clearTimeout(releaseTimer);
+    releaseTimer = 0;
+    press = {
+        target: e?.target ?? null, released: false, clicked: false,
+        x: e?.clientX ?? 0, y: e?.clientY ?? 0, tap: !!e?.pointerType && e.pointerType !== 'mouse',
+    };
+    if (limitTimer) clearTimeout(limitTimer);
+    limitTimer = setTimeout(() => {
+        limitTimer = 0;
+        if (press && !press.released) press.released = true;
+        flushPending();
+    }, PRESS_LIMIT_MS);
+}
+
+function onPointerUp(e) {
+    if (limitTimer) clearTimeout(limitTimer);
+    limitTimer = 0;
+    if (!press) return;
+    press.released = true;
+    if (releaseTimer) clearTimeout(releaseTimer);
+    // A cancelled pointer and a drag send no click.
+    const moved = Math.hypot((e?.clientX ?? press.x) - press.x, (e?.clientY ?? press.y) - press.y) > TAP_SLOP_PX;
+    const wait = e?.type === 'pointercancel' || moved ? 0 : press.tap ? TAP_CLICK_WAIT_MS : CLICK_WAIT_MS;
+    releaseTimer = setTimeout(flushPending, wait);
+}
+
+// One task after the click, so its own handlers run on the controls it was aimed at. From here
+// the press holds nothing: the click is delivered, and its handlers may redraw what it hit. A
+// click from a script (element.click()) is no release.
+function onClick(e) {
+    if (!press?.released || e?.isTrusted === false) return;
+    press.clicked = true;
+    if (releaseTimer) clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(flushPending, 0);
+}
+
+// A desktop select opens its list on the press, and the list takes the release: the choice it
+// sends ends the press instead.
+function onChange(e) {
+    if (!press || press.released || e?.target?.tagName !== 'SELECT') return;
+    if (limitTimer) clearTimeout(limitTimer);
+    limitTimer = 0;
+    press.released = true;
+    if (releaseTimer) clearTimeout(releaseTimer);
+    releaseTimer = setTimeout(flushPending, 0);
 }
 
 // Installed at boot (index.js): installed lazily, it would miss the pointerdown of the gesture
@@ -364,22 +462,41 @@ export function installGestureTracking() {
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('pointerup', onPointerUp, true);
     document.addEventListener('pointercancel', onPointerUp, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('change', onChange, true);
 }
 
 export function afterGesture(fn) {
     installGestureTracking();
-    if (pointerHeld) { pending.push(fn); return; }
+    if (press) { pending.push(fn); return; }
     setTimeout(fn, 0);
 }
 
-// Teardown: listeners off, and callbacks queued behind a pointer that never lifted dropped.
+// Whether a press on a control inside node is under way, or released with its click still to
+// come: a redraw of node now would replace the control the click is aimed at.
+export function pressedInside(node) {
+    if (!press || press.clicked) return false;
+    const target = press.target;
+    if (!target || !node?.contains?.(target)) return false;
+    const control = target.closest?.(PRESSABLE);
+    return !!control && node.contains(control);
+}
+
+// Teardown: listeners and timers off, and callbacks queued behind a press that never ended
+// dropped.
 export function resetGestureTracking() {
     if (trackerInstalled && typeof document !== 'undefined') {
         document.removeEventListener('pointerdown', onPointerDown, true);
         document.removeEventListener('pointerup', onPointerUp, true);
         document.removeEventListener('pointercancel', onPointerUp, true);
+        document.removeEventListener('click', onClick, true);
+        document.removeEventListener('change', onChange, true);
     }
+    if (releaseTimer) clearTimeout(releaseTimer);
+    if (limitTimer) clearTimeout(limitTimer);
+    releaseTimer = 0;
+    limitTimer = 0;
     trackerInstalled = false;
-    pointerHeld = false;
+    press = null;
     pending.length = 0;
 }

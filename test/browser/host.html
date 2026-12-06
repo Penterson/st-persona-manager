@@ -4,6 +4,54 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Persona Manager harness</title>
+<!-- What SillyTavern 1.19.1's style.css does to the controls the extension draws, loaded before
+     the extension's sheet as in SillyTavern, so the smoke test meets the same conflicts. -->
+<style>
+  :root {
+    --mainFontSize: 15px;
+    --black30a: rgba(0, 0, 0, 0.3);
+    --grey5020a: rgba(80, 80, 80, 0.2);
+    --SmartThemeCheckboxTickColor: #fff;
+    --interactable-outline-color: #fff;
+    --interactable-outline-color-faint: rgba(255, 255, 255, 0.33);
+    --white30a: rgba(255, 255, 255, 0.3);
+    --white50a: rgba(255, 255, 255, 0.5);
+    --white70a: rgba(255, 255, 255, 0.7);
+    --black70a: rgba(0, 0, 0, 0.7);
+  }
+  * { box-sizing: border-box; }
+  body { font-size: var(--mainFontSize); }
+  textarea {
+    width: 100%; resize: vertical; display: block; background-color: var(--black30a); outline: none;
+    border: 1px solid var(--SmartThemeBorderColor); border-radius: 5px; color: var(--SmartThemeBodyColor);
+    font-size: var(--mainFontSize); padding: 5px 10px; max-height: 90dvh;
+  }
+  input, select, button { font-size: var(--mainFontSize); color: var(--SmartThemeBodyColor); }
+  select {
+    appearance: none; padding: 3px 5px; background-color: var(--black30a); border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 5px; margin-bottom: 5px; height: min-content; background-image: url('/img/down-arrow.svg');
+    background-repeat: no-repeat; background-position: right 6px center; background-size: 8px 5px;
+  }
+  select option { background-color: var(--white50a); color: var(--black70a); }
+  select option:not(:checked) { background-color: var(--black70a); color: var(--white70a); }
+  select option[disabled]:not(:checked) { color: var(--white30a); }
+  select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 1px solid var(--interactable-outline-color-faint); }
+  input[type='checkbox']:focus-visible { outline: 1px solid var(--interactable-outline-color); }
+  input[type='checkbox'] {
+    appearance: none; outline: 1px solid var(--grey5020a); position: relative; width: var(--mainFontSize);
+    height: var(--mainFontSize); overflow: hidden; border-radius: 3px; border: 1px solid var(--SmartThemeBorderColor);
+    background-color: var(--SmartThemeBodyColor); box-shadow: inset 0 0 2px 0 var(--SmartThemeShadowColor);
+    cursor: pointer; transform: translateY(-0.075em); flex-shrink: 0; place-content: center; filter: brightness(1.2);
+    display: grid;
+  }
+  input[type="checkbox"]::before {
+    content: ""; width: 0.65em; height: 0.65em; transform: scale(0); box-shadow: inset 1em 1em var(--SmartThemeCheckboxTickColor);
+    transform-origin: bottom left; clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  }
+  input[type="checkbox"]:checked::before { transform: scale(1); }
+  input[type="checkbox"]:disabled { color: grey; cursor: not-allowed; }
+  .drawer-content select { width: 100%; font-size: calc(var(--mainFontSize) * 0.95); }
+</style>
 <link rel="stylesheet" href="/ext/style.css">
 <style>
   :root {
@@ -47,7 +95,7 @@
 <select id="persona_description_position"><option value="0">Before Char</option><option value="1">After Char</option><option value="2">Top of AN</option><option value="3">Bottom of AN</option><option value="4">In-chat @ Depth</option></select>
 <select id="persona_depth_role"><option value="0">System</option><option value="1">User</option><option value="2">Assistant</option></select>
 <input id="persona_depth_value" type="number" min="0" max="9999" value="2">
-<div id="extensions_settings2"></div>
+<div class="drawer-content"><div id="extensions_settings2"></div></div>
 <div id="toast-container"></div>
 <script src="/mock.js"></script>
 <script type="module" src="/ext/index.js"></script>

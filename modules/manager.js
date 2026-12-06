@@ -36,6 +36,7 @@ import {
     el, track, runCleanups, blockDrawerClose, makeRowActivatable, checkMark, emptyBlock, bannerOf as sharedBanner,
     frameTask, button, disable, imagePool, selectOf, checkRow, newGroupRow, showHost, openHost, closeHost,
     trackViewport, typingHold, fieldSnapshot, restoreField, focusMarked, lazyImg, bandRow, debounced, viewportFit,
+    typingRoom, pressedInside, afterGesture,
 } from './dom.js';
 import { rankOf, textContains, detectLanguage, pageOf } from './search-pure.js';
 import {
@@ -165,12 +166,16 @@ function scheduleDraw() {
 /* Shell */
 
 // The history tab's text boxes are capped from the same measure. The top offset is non-zero when
-// the page is pinch zoomed or a focused field is panned into view.
-const panelFit = viewportFit(PANEL_ID, (height, vv) => ({
-    height: `${Math.round(height)}px`,
-    '--pm-history-cap': `${Math.round(height * 0.4)}px`,
-    top: `${Math.max(0, Math.round(vv?.offsetTop ?? 0))}px`,
-}));
+// the page is pinch zoomed or a focused field is panned into view. While typing on a touch
+// screen, style.css drops the section band to leave the keyboard's leftover height to the text.
+const panelFit = viewportFit(PANEL_ID, (height, vv, panel) => {
+    typingRoom(panel, vv, () => panelFit.schedule());
+    return {
+        height: `${Math.round(height)}px`,
+        '--pm-history-cap': `${Math.round(height * 0.4)}px`,
+        top: `${Math.max(0, Math.round(vv?.offsetTop ?? 0))}px`,
+    };
+});
 
 function openManager(tab) {
     const wanted = TAB_KEYS.includes(tab) ? tab : 'compose';
@@ -184,6 +189,8 @@ function openManager(tab) {
     panelFit.forget();
     closeAsked = false;
     drawHold.held = false;
+    // A draw queued behind a press that teardown dropped would otherwise block the next one.
+    drawAfterPress = false;
     historyMode = 'diff';
     pickerMode = 'target';
     moveTarget(getState()?.avatar ?? null);
@@ -214,6 +221,9 @@ function openManager(tab) {
     drawManager();
     panelFit.fit();
     trackViewport(screenCleanups, panelFit.schedule);
+    // A field taking or losing focus changes the typing room before the keyboard moves.
+    track(screenCleanups, panel, 'focusin', panelFit.schedule);
+    track(screenCleanups, panel, 'focusout', panelFit.schedule);
     // The revise screen's edit popup follows the selection, which has no per-node event.
     track(screenCleanups, document, 'selectionchange', onReviseSelectionChange);
 }
@@ -1075,6 +1085,7 @@ function registerRow(key, node, build, { persona = null, parent = null } = {}) {
 
 function redrawRows(keys) {
     if (drawTask.pending() || drawHold.held || gestureHeld || dragSectionId !== null) return false;
+    if (pressedInside(document.getElementById(PANEL_ID))) return false;
     const wanted = new Set();
     for (const key of keys) {
         if (key === null || key === undefined) continue;
@@ -1323,6 +1334,8 @@ function sectionBlock(persona, section, index, writable, reason) {
 
     const head = rowHead();
     if (itemSelecting) {
+        // The 24px box sits in a 44px label, which takes the tap.
+        const target = el('label', 'pm-manager-itemchecktarget');
         const check = el('input', 'pm-checkbox pm-manager-itemcheck');
         check.type = 'checkbox';
         check.checked = selectedItems.has(section.id);
@@ -1332,7 +1345,8 @@ function sectionBlock(persona, section, index, writable, reason) {
             else selectedItems.delete(section.id);
             scheduleDraw();
         });
-        head.append(check);
+        target.append(check);
+        head.append(target);
     }
     const headParts = [
         markedText('pm-manager-name', section.name ?? '', listQuery('compose')),
@@ -4222,12 +4236,23 @@ function tabsRow() {
     return row;
 }
 
+// A draw replaces every control on the screen, so one asked for while a control is pressed waits
+// for the release and its click; this flag queues one such draw however many are asked for.
+let drawAfterPress = false;
+
 function drawManager() {
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
     enumCache = null;
     applyShapeClass(panel);
     if (gestureHeld || dragSectionId !== null) { drawWaitingOnGesture = true; return; }
+    if (pressedInside(panel)) {
+        if (!drawAfterPress) {
+            drawAfterPress = true;
+            afterGesture(() => { drawAfterPress = false; scheduleDraw(); });
+        }
+        return;
+    }
     drawWaitingOnGesture = false;
     rowNodes.clear();
     clearDragState();
