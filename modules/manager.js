@@ -9,7 +9,7 @@ import {
 } from './store.js';
 import {
     getState, getRoot, adoptFor, saveAndComposeFor, refreshAssets, KEEP_DESCRIPTION_KINDS, logFor,
-    ambiguousNow,
+    ambiguousNow, writeSetting,
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import {
@@ -29,8 +29,8 @@ import {
 import {
     closePanel, openPanel, isPanelOpen, notify, askConfirm, askChoice, askText, askName,
     thumbnailUrl, markedText, pagerRow, applyShapeClass, listUi, searchRow, rankByQuery, filterChips,
-    applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, adoptModeRow,
-    scheduleAutoName, cancelAutoName, releaseToasts, reportCommit, personaTileOf,
+    applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, notifyBoundImageApplied, adoptModeRow,
+    scheduleAutoName, cancelAutoName, releaseToasts, reportCommit, personaTileOf, takeDropMark,
 } from './quickbar.js';
 import {
     el, track, runCleanups, blockDrawerClose, makeRowActivatable, checkMark, emptyBlock, bannerOf as sharedBanner,
@@ -208,7 +208,9 @@ function openManager(tab) {
        dropHost's close, for a non-dialog SillyTavern popup, is not one. */
     host.addEventListener('close', () => {
         if (document.getElementById(HOST_ID) !== host) return;
-        if (host.dataset.pmDropped === '1') return;
+        // A close quickbar.js dropHost made for a popup: its mark is taken off here, once per
+        // drop, so the next close is read for what it is.
+        if (takeDropMark(host)) return;
         // Working copies the draft store does not keep: reopen and ask first.
         if (hasWorkingCopies()) {
             showHost(host);
@@ -239,10 +241,14 @@ async function confirmOpen(message) {
     return (await askOnce(message)) && !!document.getElementById(HOST_ID);
 }
 
-// Asks, one question per dirty screen, before revise steps or full-text bodies are dropped.
+// Asks, one question per dirty screen, before revise steps or full-text bodies are dropped, and
+// first about a replacement picture picked for this persona and not yet applied (an upload
+// already sent carries on); leaving names what the move is, a switch unless told it closes.
 // Answers whether to go on.
-async function confirmDropWorking() {
+async function confirmDropWorking(leaving = STRINGS.manager.framingConfirmSwitch) {
     if (closeAsked) return false;
+    if (framing?.mode === 'upload' && framing.avatar === targetAvatar && !framingBusy
+        && !(await askOnce(leaving))) return false;
     const revising = reviseDirtyCount();
     if (revising > 0 && !(await askOnce(STRINGS.manager.reviseConfirmLeave(revising)))) return false;
     const fullDirty = fullDirtyCount();
@@ -378,6 +384,40 @@ async function afterAsking(ask, act) {
     if (answer === null || answer === false) return;
     const after = guardWrite(startAvatar);
     if (after) return act(after, answer, startAvatar);
+}
+
+/* Operations that wait on SillyTavern or the server: minting a persona, a rename, an asset upload
+   or delete, an image restore. One runs at a time per kind and persona, from the tap to the end,
+   so a second tap cannot start it twice; its buttons are disabled meanwhile, and once the
+   questions are answered (started) the button that began it says it is running. A tap that still
+   gets through is told so. Minting is one lock for every persona: the new persona is found by
+   diffing the list, which two mints at once would confuse. */
+const busy = new Map();
+
+// The lock kind takes on the screen's persona.
+const busyKey = kind => (kind === 'mint' ? kind : `${kind}:${targetAvatar}`);
+const isBusy = kind => busy.has(busyKey(kind));
+
+async function runBusy(kind, detail, task) {
+    // Taken at the tap: the screen can move to another persona while the run goes on.
+    const key = busyKey(kind);
+    if (busy.has(key)) { notify('info', STRINGS.manager.busyAlready); return undefined; }
+    const entry = { detail, running: false };
+    busy.set(key, entry);
+    scheduleDraw();
+    try {
+        return await task(() => { entry.running = true; scheduleDraw(); });
+    } finally {
+        if (busy.get(key) === entry) busy.delete(key);
+        scheduleDraw();
+    }
+}
+
+// The label of a button that can start kind on the screen's persona: its running label once
+// that run has started.
+function busyLabel(kind, detail, idle, running) {
+    const entry = busy.get(busyKey(kind));
+    return entry?.running && entry.detail === detail ? running : idle;
 }
 
 // An error the screen may now draw differently (a row gone, a refusal), so it redraws too.
@@ -812,9 +852,14 @@ async function loadAssets(avatar) {
     scheduleDraw();
 }
 
-async function uploadAssets(files) {
+function uploadAssets(files) {
+    return runBusy('upload', null, started => uploadAssetsNow(files, started));
+}
+
+async function uploadAssetsNow(files, started) {
     const s = guardTarget();
     if (!s || refusedWrite(s)) return;
+    started();
     const startAvatar = targetAvatar;
     // Claimed once for the whole batch; guardTarget proved the entry exists.
     const key = claimFolderKey(s.root, startAvatar, saveSettings);
@@ -837,7 +882,11 @@ async function uploadAssets(files) {
     await refreshAssetViews(startAvatar);
 }
 
-async function dropAsset(label) {
+function dropAsset(label) {
+    return runBusy('assetDelete', label, started => dropAssetNow(label, started));
+}
+
+async function dropAssetNow(label, started) {
     const s = guardTarget();
     if (!s || refusedWrite(s)) return;
     const startAvatar = targetAvatar;
@@ -852,6 +901,7 @@ async function dropAsset(label) {
     const root = getRoot();
     if (!root) { notify('error', refusalMessage(startAvatar)); return; }
     const key = resolveFolderKey(root, startAvatar);
+    started();
     try {
         await deleteAsset(needContext(), key, label);
         // A backup record naming a deleted file would keep every later overwrite from backing up.
@@ -961,6 +1011,10 @@ function toggleLabelMembership(labelId, avatarId) {
 // The screen state that belongs to one persona, reset for another and on open and close:
 // working copies, folds, search and selections.
 function moveTarget(avatar) {
+    // The framing editor belongs to the persona it opened on: carried over, it would wait
+    // invisibly and come back on the next visit (confirmDropWorking has asked about a picked
+    // picture). An upload in flight finishes either way.
+    if (avatar !== targetAvatar) dropFraming();
     resetFullText();
     resetItemSelect();
     placementOpen = false;
@@ -2247,15 +2301,20 @@ function editLocalName(lang) {
 
 // Applying renames the persona in SillyTavern, by a button, never on a language guess: the
 // roster, the chat lock and other extensions identify a persona by that name.
+// Which scope button of which row began a rename, for its running label.
+const nameBusyKey = (row, toChat) => `${row}:${toChat ? 'chat' : 'list'}`;
+
 async function applyLocalName(lang, toChat) {
     const name = localName(guardTarget()?.persona, lang, '');
     if (!name) { notify('info', STRINGS.manager.localNameNone); return; }
-    await applyNameWithScope(name, toChat, `${STRINGS.common.languageNames[lang] ?? lang}: ${name}`);
+    await runBusy('name', nameBusyKey(lang, toChat),
+        started => applyNameWithScope(name, toChat, `${STRINGS.common.languageNames[lang] ?? lang}: ${name}`, started));
 }
 
 // The one rename write. toChat false writes only SillyTavern's personas map; true also carries
-// the name into name1 ({{user}} and new messages). Past chat text is never rewritten.
-async function applyNameWithScope(name, toChat, detail) {
+// the name into name1 ({{user}} and new messages). Past chat text is never rewritten. started
+// marks the rename as running once it is asked and confirmed (runBusy).
+async function applyNameWithScope(name, toChat, detail, started = () => {}) {
     const s = guardTarget();
     if (!s || refusedWrite(s)) return;
     const startAvatar = targetAvatar;
@@ -2291,6 +2350,7 @@ async function applyNameWithScope(name, toChat, detail) {
     const after = guardTarget(startAvatar);
     if (!after) return;
     if (!scopeIsLegal()) return;
+    started();
     const result = await applyPersonaName(startAvatar, name, { toChat });
     if (!result.ok) {
         notify('error', result.reason === 'taken'
@@ -2309,7 +2369,11 @@ async function applyNameWithScope(name, toChat, detail) {
 }
 
 // The same rename with a typed name instead of one from the language list.
-async function renameTargetPersona(toChat) {
+function renameTargetPersona(toChat) {
+    return runBusy('name', nameBusyKey('persona', toChat), started => renameTargetPersonaNow(toChat, started));
+}
+
+async function renameTargetPersonaNow(toChat, started) {
     const s = guardTarget();
     if (!s || refusedWrite(s)) return;
     const startAvatar = targetAvatar;
@@ -2320,7 +2384,7 @@ async function renameTargetPersona(toChat) {
     const name = String(answer).trim();
     if (!name) { notify('info', STRINGS.manager.nothingChanged); return; }
     if (!guardTarget(startAvatar)) return;
-    await applyNameWithScope(name, toChat, name);
+    await applyNameWithScope(name, toChat, name, started);
 }
 
 /* The persona itself: name, picture, and new personas made from it. All write SillyTavern's
@@ -2333,15 +2397,18 @@ function identifiedDirectly() {
     return source === 'precise' || source === 'dom';
 }
 
-function nameScopeButtons(name, writable, reason, onList, onChat) {
+// row names the row for a running rename's label (nameBusyKey); every scope button waits while
+// one rename runs.
+function nameScopeButtons(name, writable, reason, onList, onChat, row) {
     const isActive = (getState()?.avatar ?? null) === targetAvatar;
     const has = !!name;
+    const free = !isBusy('name');
     const listAllowed = !isActive || identifiedDirectly();
-    const list = actionButton(STRINGS.manager.applyToList, onList,
-        writable && has && listAllowed, '',
+    const list = actionButton(busyLabel('name', nameBusyKey(row, false), STRINGS.manager.applyToList, STRINGS.manager.applyBusy), onList,
+        writable && has && listAllowed && free, '',
         listAllowed ? reason : STRINGS.manager.applyListOnlyActive);
-    const chat = actionButton(STRINGS.manager.applyToChat, onChat,
-        writable && has && isActive, '', isActive ? reason : STRINGS.manager.applyChatOnlyActive);
+    const chat = actionButton(busyLabel('name', nameBusyKey(row, true), STRINGS.manager.applyToChat, STRINGS.manager.applyBusy), onChat,
+        writable && has && isActive && free, '', isActive ? reason : STRINGS.manager.applyChatOnlyActive);
     return [list, chat];
 }
 
@@ -2362,7 +2429,7 @@ function personaBox(ctx, s, writable, reason) {
     nameRow.append(el('span', 'pm-manager-picklabel', STRINGS.manager.renamePersona));
     nameRow.append(el('span', 'pm-manager-value', name));
     nameRow.append(scopePair(nameScopeButtons(name, writable, reason,
-        () => renameTargetPersona(false), () => renameTargetPersona(true))));
+        () => renameTargetPersona(false), () => renameTargetPersona(true), 'persona')));
     box.append(nameRow);
 
     // The file input lives in the tree, so it is disabled with everything else.
@@ -2372,6 +2439,8 @@ function personaBox(ctx, s, writable, reason) {
     input.accept = 'image/*';
     input.disabled = !writable;
     input.setAttribute('aria-label', STRINGS.manager.changeImageAria);
+    const minting = isBusy('mint');
+    const restoring = isBusy('restore');
     input.addEventListener('change', () => {
         const file = input.files?.[0] ?? null;
         // Cleared so the same file can be picked again: an unchanged choice fires no change.
@@ -2385,14 +2454,16 @@ function personaBox(ctx, s, writable, reason) {
     imageRow.append(actionButton(STRINGS.manager.imageButton, () => input.click(), writable,
         STRINGS.manager.changeImage, reason));
     const kept = s.persona?.avatarBackup?.label ?? null;
-    imageRow.append(actionButton(STRINGS.manager.imageRestore, () => restoreTargetImage(), writable && !!kept,
-        '', kept ? reason : STRINGS.manager.imageNoBackup));
+    imageRow.append(actionButton(busyLabel('restore', null, STRINGS.manager.imageRestore, STRINGS.manager.imageRestoreBusy),
+        () => restoreTargetImage(), writable && !!kept && !restoring, '', kept ? reason : STRINGS.manager.imageNoBackup));
     box.append(imageRow, input);
     if (framing?.mode === 'upload' && framing.avatar === s.avatar) box.append(framingEditor(writable, reason));
 
     box.append(actionsRow([
-        actionButton(STRINGS.manager.createPersona, () => createTargetPersona(), writable, '', reason),
-        actionButton(STRINGS.manager.duplicatePersona, () => duplicateTargetPersona(), writable, '', reason),
+        actionButton(busyLabel('mint', 'create', STRINGS.manager.createPersona, STRINGS.manager.createPersonaBusy),
+            () => createTargetPersona(), writable && !minting, '', reason),
+        actionButton(busyLabel('mint', 'duplicate', STRINGS.manager.duplicatePersona, STRINGS.manager.duplicatePersonaBusy),
+            () => duplicateTargetPersona(), writable && !minting, '', reason),
         actionButton(STRINGS.manager.copyOpen, () => openCopyPicker(), writable, '', reason),
     ]));
     box.append(noteOf(STRINGS.manager.applyScopeHint));
@@ -2400,17 +2471,14 @@ function personaBox(ctx, s, writable, reason) {
     return box;
 }
 
-// The same setting as the settings drawer's checkbox.
+// The same setting as the settings drawer's checkbox, which follows on writeSetting's event.
 function toggleAutoName() {
     const root = getRoot();
     if (!root || root.readOnly) { notify('error', STRINGS.manager.refusalReadOnly); return; }
-    root.settings.autoLocalName = !root.settings.autoLocalName;
+    if (!writeSetting('autoLocalName', !root.settings.autoLocalName)) return;
     // Acts on the open chat now; off cancels anything already queued.
-    if (root.settings.autoLocalName) scheduleAutoName();
+    if (getRoot()?.settings?.autoLocalName) scheduleAutoName();
     else cancelAutoName();
-    saveSettings();
-    // The settings drawer's checkbox syncs on this event.
-    document.dispatchEvent(new CustomEvent('pm:changed'));
     scheduleDraw();
 }
 
@@ -2449,7 +2517,7 @@ function localNamesBox(ctx, s, writable, reason) {
         if (writable) edit.addEventListener('click', () => editLocalName(lang));
         row.append(edit);
         row.append(scopePair(nameScopeButtons(stored[lang], writable, reason,
-            () => applyLocalName(lang, false), () => applyLocalName(lang, true))));
+            () => applyLocalName(lang, false), () => applyLocalName(lang, true), lang)));
         box.append(row);
     }
     box.append(noteOf(STRINGS.manager.localNameAppliedHint));
@@ -2484,6 +2552,10 @@ function localNamesBox(ctx, s, writable, reason) {
 // Puts back the picture kept before the first bound version overwrote the avatar. The record
 // stays: a later apply must not back up the restored original a second time.
 function restoreTargetImage() {
+    return runBusy('restore', null, started => restoreTargetImageNow(started));
+}
+
+function restoreTargetImageNow(started) {
     let label = null;
     return afterAsking(s => {
         if (refusedWrite(s)) return false;
@@ -2491,6 +2563,7 @@ function restoreTargetImage() {
         if (!label) { notify('info', STRINGS.manager.imageNoBackup); return false; }
         return askConfirm(STRINGS.manager.confirmRestoreImage);
     }, async (_after, _, startAvatar) => {
+        started();
         const root = getRoot();
         const ctx = freshContext();
         if (!root || !ctx) { notify('error', STRINGS.manager.noContext); return; }
@@ -2591,11 +2664,7 @@ async function runBoundImage(avatarId, versionId, force) {
     if (!result || result.skipped) return;
     // The shared writer redraws only the quick panel.
     scheduleDraw();
-    if (result.ok) {
-        if (result.unrecorded) { notify('warning', STRINGS.manager.imageAppliedUnrecorded); return; }
-        if (result.backedUp) notify('info', STRINGS.manager.imageBackupMade);
-        return;
-    }
+    if (result.ok) { notifyBoundImageApplied(result); return; }
     if (result.error === 'listing') notify('warning', STRINGS.manager.imageListingFailed(result.detail));
     else notifyBoundImageFailure(result);
 }
@@ -2935,7 +3004,11 @@ async function readyToMint(noCommandMessage) {
     return { startAvatar: targetAvatar, command };
 }
 
-async function duplicateTargetPersona() {
+function duplicateTargetPersona() {
+    return runBusy('mint', 'duplicate', started => duplicateTargetPersonaNow(started));
+}
+
+async function duplicateTargetPersonaNow(started) {
     const ready = await readyToMint(STRINGS.manager.duplicateNoCommand);
     if (!ready) return;
     const { startAvatar, command } = ready;
@@ -2943,6 +3016,7 @@ async function duplicateTargetPersona() {
     const label = personas[startAvatar] ?? startAvatar;
     if (!(await askConfirm(STRINGS.manager.confirmDuplicatePersona(label)))) return;
     if (!guardTarget(startAvatar)) return;
+    started();
     const destAvatar = await mintPersona(command, label, STRINGS.manager.duplicateManyFound);
     if (!destAvatar) return;
     const after = guardTarget(startAvatar);
@@ -2965,7 +3039,11 @@ async function duplicateTargetPersona() {
 /* New persona: minted by duplicating (no other creation path is known), then renamed first,
    since saveAndComposeFor refuses while two personas share a name, then given a blank default
    composition. The image stays inherited. */
-async function createTargetPersona() {
+function createTargetPersona() {
+    return runBusy('mint', 'create', started => createTargetPersonaNow(started));
+}
+
+async function createTargetPersonaNow(started) {
     const ready = await readyToMint(STRINGS.manager.createNoCommand);
     if (!ready) return;
     const { startAvatar, command } = ready;
@@ -2976,6 +3054,7 @@ async function createTargetPersona() {
     if (taken) { notify('error', STRINGS.manager.createNameTaken(name)); return; }
     if (!(await askConfirm(STRINGS.manager.confirmCreatePersona(name)))) return;
     if (!guardTarget(startAvatar)) return;
+    started();
     const label = freshContext()?.powerUserSettings?.personas?.[startAvatar] ?? startAvatar;
     const destAvatar = await mintPersona(command, label, STRINGS.manager.createManyFound);
     if (!destAvatar) return;
@@ -3703,7 +3782,7 @@ function assetLabels() {
 async function insertIntoSendBox(text) {
     const boxEl = document.getElementById('send_textarea');
     if (!boxEl) { notify('error', STRINGS.manager.sendBoxMissing); return; }
-    if (!(await confirmDropWorking())) return;
+    if (!(await confirmDropWorking(STRINGS.manager.framingConfirmLeave))) return;
     const next = insertAtCursor(boxEl.value, boxEl.selectionStart, boxEl.selectionEnd, text);
     boxEl.value = next.value;
     // Closed directly, not via requestClose: the editor's text is stashed, and the
@@ -3739,7 +3818,8 @@ function assetRow(item, key, writable, reason, styleClass) {
     row.append(head);
     if (open) {
         row.append(expansionOf([], [
-            actionButton(STRINGS.common.remove, () => dropAsset(item.label), writable, '', reason),
+            actionButton(busyLabel('assetDelete', item.label, STRINGS.common.remove, STRINGS.manager.assetDeleteBusy),
+                () => dropAsset(item.label), writable && !isBusy('assetDelete'), '', reason),
         ]));
     }
     return row;
@@ -3781,7 +3861,8 @@ function uploadRow(writable, reason) {
     input.type = 'file';
     input.multiple = true;
     input.accept = 'image/*';
-    input.disabled = !writable;
+    const uploading = isBusy('upload');
+    input.disabled = !writable || uploading;
     input.setAttribute('aria-label', STRINGS.manager.assetUploadAria);
     input.addEventListener('change', () => {
         const files = [...(input.files ?? [])];
@@ -3789,7 +3870,8 @@ function uploadRow(writable, reason) {
         input.value = '';
         if (files.length) uploadAssets(files);
     });
-    row.append(actionsRow([actionButton(STRINGS.manager.assetUpload, () => input.click(), writable, '', reason)]), input);
+    row.append(actionsRow([actionButton(busyLabel('upload', null, STRINGS.manager.assetUpload, STRINGS.manager.assetUploadBusy),
+        () => input.click(), writable && !uploading, '', reason)]), input);
     return row;
 }
 
@@ -3961,11 +4043,9 @@ function pickerViewSelect() {
     const stored = getRoot()?.settings?.pickerViewMode;
     const select = selectOf('pm-manager-select', VIEW_MODES.map(key => [key, STRINGS.quick.viewNames[key]]),
         VIEW_MODES.includes(stored) ? stored : 'list', value => {
-            // Refused on a read-only root rather than written and lost.
-            const root = getRoot();
-            if (!root || root.readOnly) { scheduleDraw(); return; }
-            root.settings.pickerViewMode = value;
-            saveSettings();
+            // Refused on a read-only root rather than written and lost; a refusal redraws the
+            // select back to the stored view.
+            writeSetting('pickerViewMode', value);
             scheduleDraw();
         });
     select.setAttribute('aria-label', STRINGS.quick.viewCaption);

@@ -150,6 +150,29 @@ async function tour(width, label, light) {
     expect(`${label} the asset macro follows a persona switch the moment it returns`, switchCheck.macro === 'Walk, 포즈 1.5', switchCheck.macro);
 
     /* Quick panel */
+    // With no persona this panel can name, 관리 시작 is disabled and says why (0.3.16 let it be
+    // tapped to no effect).
+    await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        for (const n of document.querySelectorAll('#user_avatar_block [data-avatar-id]')) n.classList.remove('selected');
+        window.__setName1('Nobody');
+        await c.eventSource.emit(c.event_types.PERSONA_CHANGED);
+    });
+    await openPanel(page);
+    await ensureOpen(page, 0);
+    const noPersona = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.pm-quickbar-row')].find(node => node.textContent.includes('관리 시작'));
+        return { disabled: !!row?.classList.contains('pm-disabled'), note: !!document.querySelector('.pm-quickbar-note')?.textContent.includes('페르소나 미확인') };
+    });
+    expect(`${label} 관리 시작 is disabled with a reason when no persona is identified`, noPersona.disabled && noPersona.note, noPersona);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        window.__selectAvatar('1700000000000-alice.png');
+        await c.eventSource.emit(c.event_types.PERSONA_CHANGED);
+    });
+    await page.waitForTimeout(100);
     await openPanel(page);
     expect(`${label} panel opens`, await page.evaluate(() => !!document.getElementById('pm-quickbar-panel')));
     await shot('01-panel');
@@ -194,6 +217,46 @@ async function tour(width, label, light) {
     await page.waitForTimeout(200);
     expect(`${label} version saved`, (await ctxEval(page)).extensionSettings['persona-manager'].personas[ALICE].versions.length === 1);
     await shot('02-panel-versions');
+
+    // The auto-name switch in this panel reaches the settings drawer's checkbox at once (0.3.16
+    // saved it without telling the drawer).
+    const drawerToggle = () => page.evaluate(() => document.querySelector('#persona-manager_settings .pm-settings-header')?.click());
+    await drawerToggle();
+    // The switch shows once a language name is registered; this one matches the current name, so
+    // no automatic rename follows.
+    const setNames = names => page.evaluate(([a, n]) => {
+        window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[a].names = n;
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, [ALICE, names]);
+    await setNames({ ko: 'Alice' });
+    await page.waitForTimeout(100);
+    await ensureOpen(page, 1);
+    const autoRow = page.locator('.pm-quickbar-row', { hasText: '대화 언어에 맞춰 자동 적용' }).first();
+    const autoSync = [];
+    for (let i = 0; i < 2; i++) {
+        await autoRow.click();
+        await page.waitForTimeout(150);
+        autoSync.push(await page.evaluate(() => [
+            window.SillyTavern.getContext().extensionSettings['persona-manager'].settings.autoLocalName,
+            document.querySelector('#persona-manager_settings [data-pm-key="autoLocalName"]')?.checked,
+        ]));
+    }
+    await drawerToggle();
+    await setNames({});
+    await page.waitForTimeout(100);
+    expect(`${label} the panel's auto-name switch and the drawer's checkbox agree`,
+        autoSync.every(([stored, shown]) => stored === shown) && autoSync[0][0] !== autoSync[1][0], autoSync);
+
+    // A popup that throws is a cancel with a message, not an unhandled failure.
+    await page.evaluate(() => { window.__popupFail = true; window.__toasts.length = 0; });
+    await page.locator('.pm-quickbar-row', { hasText: '현재 구성을 버전으로 저장' }).first().click();
+    await page.waitForTimeout(250);
+    const popupFailed = await page.evaluate(a => ({
+        toasts: window.__toasts.map(t => t.join(': ')),
+        versions: window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[a].versions.length,
+    }), ALICE);
+    expect(`${label} a failing popup is reported and changes nothing`,
+        popupFailed.versions === 1 && popupFailed.toasts.some(t => t.startsWith('error') && t.includes('확인 창 열기 실패')), popupFailed);
 
     // A label typed and added with a slow click: the blur-released redraw must
     // wait for the gesture.
@@ -340,6 +403,68 @@ async function tour(width, label, light) {
     }
     await shot('07-folds');
 
+    // A persona duplicate runs once however often it is tapped: while SillyTavern is asked, its
+    // button says so and is disabled. The mock makes no persona, so the run ends in a refusal.
+    const duplicateBtn = () => page.locator('.pm-manager-btn', { hasText: /^새 페르소나로 복제/ }).first();
+    const duplicatesBefore = await page.evaluate(() => window.__slash.filter(cmd => cmd.startsWith('/persona-duplicate')).length);
+    await duplicateBtn().click();
+    await page.waitForFunction(() => [...document.querySelectorAll('.pm-manager-btn')].some(btn => btn.textContent === '새 페르소나로 복제 중'), null, { timeout: 3000 }).catch(() => {});
+    const duringMint = await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.pm-manager-btn')].find(node => node.textContent.startsWith('새 페르소나로 복제'));
+        return { label: btn?.textContent, disabled: !!btn?.disabled };
+    });
+    await duplicateBtn().click({ force: true });
+    await page.waitForFunction(() => [...document.querySelectorAll('.pm-manager-btn')].some(btn => btn.textContent === '새 페르소나로 복제' && !btn.disabled), null, { timeout: 5000 }).catch(() => {});
+    const duplicatesAfter = await page.evaluate(() => window.__slash.filter(cmd => cmd.startsWith('/persona-duplicate')).length);
+    expect(`${label} a running duplicate shows it and takes no second tap`,
+        duringMint.label === '새 페르소나로 복제 중' && duringMint.disabled && duplicatesAfter - duplicatesBefore === 1,
+        { duringMint, runs: duplicatesAfter - duplicatesBefore });
+    // Two taps in one task reach the button before it can be disabled: the lock itself turns the
+    // second away.
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    await page.evaluate(() => {
+        const btn = [...document.querySelectorAll('.pm-manager-btn')].find(node => node.textContent === '새 페르소나로 복제');
+        btn?.click();
+        btn?.click();
+    });
+    // Read once the first run has sent its command and ended.
+    await page.waitForFunction(n => window.__slash.filter(cmd => cmd.startsWith('/persona-duplicate')).length > n, duplicatesAfter, { timeout: 4000 }).catch(() => {});
+    await page.waitForFunction(() => [...document.querySelectorAll('.pm-manager-btn')].some(btn => btn.textContent === '새 페르소나로 복제' && !btn.disabled), null, { timeout: 5000 }).catch(() => {});
+    const doubled = await page.evaluate(() => ({
+        runs: window.__slash.filter(cmd => cmd.startsWith('/persona-duplicate')).length,
+        toasts: window.__toasts.map(t => t.join(': ')),
+    }));
+    expect(`${label} a second tap in the same moment is told the duplicate already runs`,
+        doubled.runs - duplicatesAfter === 1 && doubled.toasts.some(t => t === 'info: 같은 작업 진행 중'), { ...doubled, before: duplicatesAfter });
+    // Two runs at once raced their popups and could close the screen; the tour reopens it if so.
+    const openAfterDouble = await page.evaluate(() => !!document.getElementById('pm-manager-panel'));
+    expect(`${label} the manager stays open through a double tap`, openAfterDouble);
+    if (!openAfterDouble) {
+        await openPanel(page);
+        await openManager(page);
+        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first().click();
+        await page.waitForTimeout(100);
+    }
+
+    // A popup that fails while this screen is dropped for it (the mock's popups are divs) leaves
+    // the screen open (0.3.17's first cut closed it: the drop's close event came after the raise).
+    await page.evaluate(() => { window.__popupFail = true; window.__toasts.length = 0; });
+    await page.locator('.pm-manager-btn', { hasText: '+ 항목 추가' }).first().click();
+    await page.waitForTimeout(400);
+    const afterFailedPopup = await page.evaluate(() => ({
+        open: !!document.getElementById('pm-manager-panel'),
+        toasts: window.__toasts.map(t => t.join(': ')),
+    }));
+    expect(`${label} a failed popup leaves the manager open`,
+        afterFailedPopup.open && afterFailedPopup.toasts.some(t => t.includes('확인 창 열기 실패')), afterFailedPopup);
+    // After a lost screen the tour goes on from a fresh one, so the checks below still run.
+    if (!afterFailedPopup.open) {
+        await openPanel(page);
+        await openManager(page);
+        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first().click();
+        await page.waitForTimeout(100);
+    }
+
     /* Image replacement: the picked file is framed first, then written with the
        crop, and every picture of the persona follows at once. */
     const iconBefore = await page.evaluate(() => document.querySelector('#pm-quickbar .pm-quickbar-img')?.getAttribute('src'));
@@ -458,6 +583,48 @@ async function tour(width, label, light) {
     await page.waitForTimeout(250);
     expect(`${label} asset rows exclude the backup`, await page.locator('.pm-manager-assetrow').count() === 2);
 
+    // A replacement picture picked and not applied is asked about before another persona opens,
+    // and does not wait to reappear on the way back (0.3.16 kept it, unseen).
+    await page.locator('.pm-manager-tab').nth(0).click();
+    await page.waitForTimeout(200);
+    const personaFold = page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first();
+    if ((await personaFold.getAttribute('aria-expanded')) !== 'true') {
+        await personaFold.click();
+        await page.waitForTimeout(100);
+    }
+    await page.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 120; canvas.height = 80;
+        canvas.getContext('2d').fillRect(0, 0, 120, 80);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        const input = document.querySelector('input.pm-manager-file[accept="image/*"]:not([multiple])');
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([blob], 'other.png', { type: 'image/png' }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForTimeout(900);
+    const framingOpened = await page.locator('.pm-framing .pm-framing-frame').count() === 1;
+    const switchTo = async index => {
+        await page.locator('.pm-manager-target').click();
+        await page.waitForTimeout(150);
+        await page.locator('.pm-manager-personarow').nth(index).click();
+        await page.waitForTimeout(250);
+    };
+    await page.evaluate(() => { window.__lastPopup = null; });
+    await switchTo(1);
+    const asked = await page.evaluate(() => window.__lastPopup?.message?.textContent ?? String(window.__lastPopup?.message ?? ''));
+    await switchTo(0);
+    // A switch folds the persona box, which alone would hide the editor: it is opened again first.
+    if ((await personaFold.getAttribute('aria-expanded')) !== 'true') {
+        await personaFold.click();
+        await page.waitForTimeout(150);
+    }
+    const framingLeft = await page.locator('.pm-framing').count();
+    expect(`${label} switching persona asks about a picked picture and drops it`,
+        framingOpened && asked.includes('고른 이미지 버리고 다른 페르소나로 이동') && framingLeft === 0,
+        { framingOpened, asked, framingLeft });
+
     await page.locator('.pm-manager-target').click();
     await page.waitForTimeout(150);
     await shot('14-picker');
@@ -479,14 +646,21 @@ async function tour(width, label, light) {
         p.variants[p.sections[0].id][0].text = '검은 머리';
         p.variants[p.sections[1].id][0].text = '조용함';
         p.headingFormat = 'markdown';
+        // v1 shows a picture of its own, so applying it writes the avatar.
+        p.versions[0].avatarAsset = 'Walk';
+        p.versions[0].avatarAssetExact = true;
         // The banner's manual buttons first; the automatic pass is driven below.
         c.extensionSettings['persona-manager'].settings.autoAbsorbOutside = false;
+        window.__toasts.length = 0;
     });
     await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:changed')));
     await openPanel(page);
     await ensureOpen(page, 0);
     await page.locator('.pm-quickbar-row', { hasText: 'v1' }).first().click();
-    await page.waitForTimeout(200);
+    // The picture lands after the tap; the panel, which stays open, says so (0.3.16 said nothing).
+    await page.waitForFunction(() => window.__toasts.some(t => t[0] === 'success' && t[1].startsWith('버전 이미지 적용 완료')), null, { timeout: 4000 }).catch(() => {});
+    const applyToasts = await page.evaluate(() => window.__toasts.map(t => t.join(': ')));
+    expect(`${label} a version's picture says when it is applied`, applyToasts.some(t => t.startsWith('success: 버전 이미지 적용 완료')), applyToasts);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
     const outside = async text => page.evaluate(async t => {
@@ -499,7 +673,16 @@ async function tour(width, label, light) {
         const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas['1700000000000-alice.png'];
         return p.sections.map(s => p.variants[s.id].find(v => v.id === p.activePicks[s.id])?.text ?? '');
     });
+    const iconStatus = () => page.evaluate(() => {
+        const btn = document.getElementById('pm-quickbar');
+        return { status: btn?.dataset.pmStatus ?? null, title: btn?.title ?? '' };
+    });
+    expect(`${label} the icon carries no mark while nothing waits`, (await iconStatus()).status === null, await iconStatus());
     await outside('## 외모\n검은 머리\n\n성격 제목이 지워진 글');
+    await page.waitForTimeout(100);
+    // With the automatic pass off, a waiting outside edit marks the send-row icon.
+    const waiting = await iconStatus();
+    expect(`${label} an outside edit waiting marks the icon and says why`, waiting.status === 'diverged' && waiting.title.includes('외부 수정 대기'), waiting);
     await openPanel(page);
     await page.waitForTimeout(100);
     await page.locator('.pm-quickbar-banner .pm-quickbar-btn', { hasText: '가져오기' }).click();
@@ -517,6 +700,7 @@ async function tour(width, label, light) {
     const split = await liveTexts();
     expect(`${label} absorb gives every item its own part`, split[0] === '검은 머리' && split[1] === '조용하고 다정함', split);
     expect(`${label} a split absorb clears the banner`, await page.locator('.pm-quickbar-banner', { hasText: '외부' }).count() === 0);
+    expect(`${label} a taken-in edit clears the icon's mark`, (await iconStatus()).status === null, await iconStatus());
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
 
@@ -595,6 +779,7 @@ async function tour(width, label, light) {
     await openPanel(page);
     await page.waitForTimeout(100);
     expect(`${label} a refused automatic pass says why on the banner`, await page.locator('.pm-quickbar-banner', { hasText: '자동 반영 불가' }).count() === 1);
+    expect(`${label} a refused automatic pass marks the icon`, (await iconStatus()).status === 'diverged', await iconStatus());
     await shot('15c-auto-refused');
     await page.locator('.pm-quickbar-banner .pm-quickbar-btn', { hasText: '되돌리기' }).click();
     await page.waitForTimeout(200);
@@ -686,6 +871,7 @@ async function tour(width, label, light) {
     });
     await openPanel(page);
     expect(`${label} duplicate names lock editing`, await page.locator('.pm-quickbar-banner', { hasText: '이름이 같은' }).count() === 1);
+    expect(`${label} locked editing marks the icon`, (await iconStatus()).status === 'ambiguous', await iconStatus());
     expect(`${label} switching stays enabled while locked`, await page.locator('[data-pm-avatar]:not(.pm-disabled):not([disabled])').count() === 3);
     await shot('16-ambiguous');
     await page.keyboard.press('Escape');
@@ -699,6 +885,7 @@ async function tour(width, label, light) {
     });
     await openPanel(page);
     expect(`${label} newer schema is read-only`, await page.locator('.pm-quickbar-banner', { hasText: '읽기 전용' }).count() === 1);
+    expect(`${label} read-only data marks the icon`, (await iconStatus()).status === 'readOnly', await iconStatus());
     await shot('17-readonly');
     await page.keyboard.press('Escape');
     await page.evaluate(async () => {
@@ -765,6 +952,53 @@ async function tour(width, label, light) {
         fields.select?.[0] === '0px' && fields.select?.[1] === '0px' && /linear-gradient/.test(fields.select?.[2] ?? '') && !/down-arrow/.test(fields.select?.[2] ?? ''), fields.select);
     expect(`${label} a settings select keeps its share of the row`, fields.share !== null && fields.share < 0.5, fields.share);
     expect(`${label} the settings text box is square`, fields.area === '0px', fields.area);
+
+    // With the kept listing read, the export downloads at once.
+    const exportBtn = page.locator('#persona-manager_settings .pm-manager-btn', { hasText: '정규식으로 내보내기' });
+    const download = page.waitForEvent('download', { timeout: 5000 }).catch(() => null);
+    await exportBtn.click();
+    const file = (await download)?.suggestedFilename() ?? null;
+    expect(`${label} a regex export downloads the folder's scripts`, file === 'persona-manager-regex-persona_1700000000000-alice.json', file);
+    // After a failed listing it lists the folder itself, and a failure is said as one, not as an
+    // empty folder (0.3.16 blamed the folder).
+    // A persona switch lists the folder again (an event for the same persona does not), so the
+    // kept listing fails by switching away and back.
+    const relist = () => page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        for (const id of ['1700000000001-bob.png', '1700000000000-alice.png']) {
+            window.__selectAvatar(id);
+            await c.eventSource.emit(c.event_types.PERSONA_CHANGED, id);
+            await new Promise(resolve => setTimeout(resolve, 150));
+        }
+    });
+    await page.evaluate(() => { window.__spriteFail = true; });
+    await relist();
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    await exportBtn.click();
+    await page.waitForTimeout(400);
+    const regexToasts = await page.evaluate(() => { window.__spriteFail = false; return window.__toasts.map(t => t.join(': ')); });
+    await relist();
+    expect(`${label} a regex export after a failed listing says the listing failed`,
+        regexToasts.some(t => t.startsWith('error') && t.includes('에셋 목록 불러오기 실패')) && !regexToasts.some(t => t.includes('폴더에 그림이 없어')), regexToasts);
+
+    // An import lists the active persona's folder again: the new data can name another folder,
+    // and the asset macros read that listing (0.3.16 kept the old one).
+    const listingsBefore = await page.evaluate(() => window.__fetches.filter(u => u.startsWith('/api/sprites/get')).length);
+    await page.evaluate(() => {
+        const data = JSON.stringify(window.SillyTavern.getContext().extensionSettings['persona-manager']);
+        const input = document.querySelector('#persona-manager_settings input[type="file"]');
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([data], 'backup.json', { type: 'application/json' }));
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForTimeout(600);
+    const imported = await page.evaluate(() => ({
+        toasts: window.__toasts.map(t => t.join(': ')),
+        listings: window.__fetches.filter(u => u.startsWith('/api/sprites/get')).length,
+    }));
+    expect(`${label} an import lists the asset folder again`,
+        imported.listings > listingsBefore && imported.toasts.some(t => t.startsWith('success')), { ...imported, listingsBefore });
     expect(`${label} destroy hook runs`, await page.evaluate(() => { try { globalThis.__personaManagerDestroy(); return true; } catch { return false; } }));
     const leftovers = await page.evaluate(() => [...document.querySelectorAll('[id^="pm-"], [id^="persona-manager"]')].map(n => n.id));
     expect(`${label} teardown leaves no nodes`, leftovers.length === 0, leftovers);

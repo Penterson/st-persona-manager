@@ -1,14 +1,15 @@
 // The settings screen: an inline drawer among the other extensions' settings, toggled by its own
 // handler (see buildPanel). Handlers look everything up when they run.
 import { MODULE_NAME, makeId, pruneEmpty, HEADING_FORMATS, TILE_SHAPES, ADOPT_MODES } from './store.js';
-import { getRoot, getState, readUsageBytes, refresh, autoAbsorbOutside } from './state.js';
+import { getRoot, getState, readUsageBytes, refresh, refreshAssets, autoAbsorbAnnounced, writeSetting } from './state.js';
 import { freshContext, saveSettings, getPrecisePath, avatarBlockReport } from './ctx.js';
 import { addLog, expireOldHistory, enforceGlobalBudget, trimPerVariant } from './history.js';
-import { resolveFolderKey, buildImgHtml, withoutBackups } from './assets.js';
+import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets } from './assets.js';
 import { notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager } from './quickbar.js';
 import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
-import { clampSetting, SETTING_RANGES, TILE_COLUMN_CHOICES, serializeRoot, parseImportedRoot } from './manager-pure.js';
+import { clampSetting, SETTING_RANGES, TILE_COLUMN_CHOICES } from './store.js';
+import { serializeRoot, parseImportedRoot } from './manager-pure.js';
 import { STRINGS } from './strings.js';
 
 // index.js also removes this id on teardown, so the two must agree on it.
@@ -62,17 +63,14 @@ function toggleField(key, labelText, hint) {
     input.type = 'checkbox';
     input.dataset.pmKey = key;
     input.addEventListener('change', () => {
-        const root = getRoot();
-        if (!root || root.readOnly) { syncFields(); return; }
-        root.settings[key] = input.checked;
+        if (!writeSetting(key, input.checked)) { syncFields(); return; }
         // Auto naming acts on the chat already on screen instead of waiting for a message.
         if (key === 'autoLocalName') {
             if (input.checked) scheduleAutoName();
             else cancelAutoName();
         }
-        save();
         // A pending outside edit is taken in as soon as the switch goes on.
-        if (key === 'autoAbsorbOutside' && input.checked && autoAbsorbOutside()?.ok) {
+        if (key === 'autoAbsorbOutside' && input.checked && autoAbsorbAnnounced()) {
             document.dispatchEvent(new CustomEvent('pm:changed'));
         }
         syncFields();
@@ -102,10 +100,10 @@ function numberField(key, labelText, hint) {
             syncFields();
             return;
         }
-        // Re-read after the await: an import can replace the whole root meanwhile.
+        // Re-read after the await: an import can replace the whole root meanwhile. Stored
+        // quietly: the save below follows the trim.
         const after = getRoot();
-        if (!after || after.readOnly) { syncFields(); return; }
-        after.settings[key] = value;
+        if (!after || after.readOnly || !writeSetting(key, value, { quiet: true })) { syncFields(); return; }
         let dropped = 0;
         if (destructive) {
             const now = Date.now();
@@ -133,10 +131,7 @@ function numberField(key, labelText, hint) {
 // stored one.
 function selectField(key, choices, labelText, hint, parse = value => value) {
     const select = selectOf('pm-settings-select', choices, undefined, value => {
-        const root = getRoot();
-        if (!root || root.readOnly || !choices.some(([choice]) => String(choice) === value)) { syncFields(); return; }
-        root.settings[key] = parse(value);
-        save();
+        if (choices.some(([choice]) => String(choice) === value)) writeSetting(key, parse(value));
         syncFields();
     });
     select.dataset.pmKey = key;
@@ -154,10 +149,7 @@ function templateField() {
     area.setAttribute('aria-label', STRINGS.settings.assetTemplate);
     // On change, not input, so ST is not asked to save on every keystroke.
     area.addEventListener('change', () => {
-        const root = getRoot();
-        if (!root || root.readOnly) { syncFields(); return; }
-        root.settings.assetPromptTemplate = area.value;
-        save();
+        if (!writeSetting('assetPromptTemplate', area.value)) syncFields();
     });
     box.append(area);
     box.append(el('div', 'pm-settings-hint', STRINGS.settings.assetTemplateHint));
@@ -302,7 +294,7 @@ function regexScripts(folderKey, files, style, makeIdFn) {
     });
 }
 
-function doExportRegex() {
+async function doExportRegex() {
     const root = getRoot();
     if (!root) { notify('error', STRINGS.settings.noRoot); return; }
     const s = getState();
@@ -310,9 +302,24 @@ function doExportRegex() {
     if (!avatar) { notify('error', STRINGS.settings.noActivePersona); return; }
     // resolveFolderKey only reads, so no entry is created for an unadopted persona.
     const key = resolveFolderKey(root, avatar);
-    const files = withoutBackups([...(s.assetPaths ?? new Map())].map(([label, path]) => ({ label, path })));
+    /* The kept listing serves when it read the folder, so the usual export downloads at once,
+       while the tap still allows a download. After a failed or empty listing the folder is
+       listed here, apart from the shared listing: a failure is said as one, not as an empty
+       folder, and a persona switch meanwhile cannot empty this export. */
+    let paths = !s.assetError && s.assetPaths?.size ? s.assetPaths : null;
+    if (!paths) {
+        const ctx = freshContext();
+        if (!ctx) { notify('error', STRINGS.settings.noRoot); return; }
+        try {
+            paths = new Map((await listAssets(ctx, key)).map(asset => [asset.label, asset.path]));
+        } catch (e) {
+            notify('error', STRINGS.manager.assetListFailed(String(e?.message ?? e)));
+            return;
+        }
+    }
+    const files = withoutBackups([...paths].map(([label, path]) => ({ label, path })));
     if (!files.length) { notify('warning', STRINGS.settings.regexNoFiles(key)); return; }
-    const scripts = regexScripts(key, files, root.settings?.assetStyle ?? 'plain', freshContext()?.uuidv4);
+    const scripts = regexScripts(key, files, (getRoot() ?? root).settings?.assetStyle ?? 'plain', freshContext()?.uuidv4);
     if (!downloadJson(`persona-manager-regex-${key}.json`, JSON.stringify(scripts, null, 2))) return;
     notify('info', STRINGS.settings.regexExported(key, scripts.length));
 }
@@ -347,12 +354,14 @@ async function doImportSettings(file) {
     if (!after || after.readOnly) { notify('error', STRINGS.settings.importNotApplied); return; }
     ctx.extensionSettings[MODULE_NAME] = parsed.root;
     ctx.saveSettingsDebounced?.();
-    // Every cache described the old tree.
+    // Every cache described the old tree, the asset listing (and so the asset macros) included:
+    // the new root can name another folder for the active persona.
     refresh();
     invalidateManagerCaches();
     save();
     refreshSettings();
     notify('success', STRINGS.settings.importDone);
+    void refreshAssets().then(() => document.dispatchEvent(new CustomEvent('pm:changed')));
 }
 
 /* Refresh */

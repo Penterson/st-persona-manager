@@ -100,6 +100,22 @@
     opacity: 0.6;
 }
 
+/* A mark on the icon while the panel would open with a warning (quickbar.js attentionOf): an
+   accent square edged in the text colour, so it shows on any picture and theme. The reason is
+   in the icon's tooltip and accessible name. */
+.pm-quickbar[data-pm-status]::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 8px;
+    height: 8px;
+    box-sizing: border-box;
+    background: var(--SmartThemeQuoteColor);
+    border: 1px solid var(--SmartThemeBodyColor);
+    pointer-events: none;
+}
+
 /* Outside the token roots, so it reads the theme variable directly. */
 .pm-quickbar:focus-visible {
     outline: 2px solid var(--SmartThemeQuoteColor);

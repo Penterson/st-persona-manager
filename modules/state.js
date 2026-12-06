@@ -1,7 +1,7 @@
 // Which persona is active and what its data is; everything the UI needs goes through here.
 import {
     MODULE_NAME, migrate, getPersona, ensurePersona, liveVariant, findSection, usageBytes, textSignature, makeId, ADOPT_MODES,
-    appendSection,
+    appendSection, DEFAULT_SETTINGS, normalizeSetting,
 } from './store.js';
 import {
     resolveAvatar, findDuplicateNames, loadPreciseApi, freshContext, selectedAvatarFromDom,
@@ -34,6 +34,7 @@ export function resetState() {
     // destroy() leaves no module state, or a re-enable serves the previous session's data.
     preciseApi = null;
     cache = null;
+    autoRefusal = null;
     clearSearchCaches();
 }
 
@@ -176,13 +177,29 @@ export function logFor(avatarId, kind, detail) {
     provider()?.saveSettingsDebounced?.();
 }
 
-// How the next 관리 시작 takes in a description, chosen beside the button or in the drawer.
-export function setAdoptMode(mode) {
+/* The one way a setting changes. Refused on a read-only root and for a key the defaults do not
+   name; held to the values the screens offer (store.js normalizeSetting); saved, and announced
+   on pm:changed, so both screens and the settings drawer follow at once. quiet stores a mere
+   preference (a fold, the group filter a draw falls back from) without a save of its own: a
+   save posts every extension's settings, and the value rides along with the next one. Answers
+   whether the stored value changed. */
+export function writeSetting(key, value, { quiet = false } = {}) {
     const root = getRoot();
-    if (!root || root.readOnly || !ADOPT_MODES.includes(mode)) return false;
-    root.settings.adoptSplitMode = mode;
+    if (!root || root.readOnly || !Object.hasOwn(DEFAULT_SETTINGS, key)) return false;
+    const next = normalizeSetting(key, value);
+    if (Object.is(root.settings[key], next)) return false;
+    root.settings[key] = next;
+    if (quiet) return true;
     provider()?.saveSettingsDebounced?.();
+    if (typeof document !== 'undefined') document.dispatchEvent(new CustomEvent('pm:changed'));
     return true;
+}
+
+// How the next 관리 시작 takes in a description, chosen beside the button or in the drawer. An
+// unknown mode is refused rather than turned into the default.
+export function setAdoptMode(mode) {
+    if (!ADOPT_MODES.includes(mode)) return false;
+    return writeSetting('adoptSplitMode', mode);
 }
 
 export function adopt() {
@@ -337,6 +354,28 @@ export function applyAbsorb(root, persona, plan, now, force = false) {
     return changed;
 }
 
+/* The outside edit the automatic pass last refused: the persona and the refused text's signature.
+   The send-row icon marks it (quickbar.js), as nothing else shows the refusal before the panel
+   opens. It holds only while that text is still the one in SillyTavern's box: a revert or a new
+   edit ends it before the next pass runs. */
+let autoRefusal = null;
+const refusalKey = refusal => (refusal ? `${refusal.avatar}\u0000${refusal.sig}` : '');
+
+export function autoAbsorbRefused(avatar) {
+    if (!avatar || autoRefusal?.avatar !== avatar) return false;
+    const text = provider()?.powerUserSettings?.persona_descriptions?.[avatar]?.description ?? '';
+    return textSignature(text) === autoRefusal.sig;
+}
+
+// The automatic pass, answering whether the screens must hear of it: an edit taken in, or a
+// refusal begun, changed or ended. The same refusal again (every save echo runs the pass while it
+// waits) changes nothing on screen, so it is not announced.
+export function autoAbsorbAnnounced() {
+    const before = refusalKey(autoRefusal);
+    const result = autoAbsorbOutside();
+    return !!result?.ok || refusalKey(autoRefusal) !== before;
+}
+
 /* An edit in SillyTavern's own persona box, taken into the active persona's items as it happens
    (settings.autoAbsorbOutside). The typed text becomes the new baseline, so nothing is written
    back into the box mid-typing, and unforced snapshots keep one history entry per merge window.
@@ -349,10 +388,11 @@ export function autoAbsorbOutside() {
     const active = resolveActive(ctx);
     if (active.ambiguous || !active.avatar) return null;
     const persona = getPersona(root, active.avatar);
-    if (!persona || !hasDiverged(ctx, active.avatar, persona)) return null;
+    if (!persona || !hasDiverged(ctx, active.avatar, persona)) { autoRefusal = null; return null; }
     const text = ctx.powerUserSettings?.persona_descriptions?.[active.avatar]?.description ?? '';
     const plan = planAbsorb(persona, text);
-    if (!plan.ok) return plan;
+    if (!plan.ok) { autoRefusal = { avatar: active.avatar, sig: textSignature(text) }; return plan; }
+    autoRefusal = null;
     const now = Date.now();
     const changed = applyAbsorb(root, persona, plan, now);
     if (changed.length) addLog(persona, 'diverge-auto', changed.join(', '), now);

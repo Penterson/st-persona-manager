@@ -1,6 +1,7 @@
 // Data model, defaults, migration and size accounting. Pure: no DOM, no getContext.
 import { STRINGS } from './strings.js';
 import { validCrop } from './framing.js';
+import { SORT_KEYS } from './roster.js';
 
 export const MODULE_NAME = 'persona-manager';
 /* Bumped whenever an older build would damage the data (older builds treat a newer root as
@@ -185,6 +186,9 @@ export function migrate(root) {
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
         if (!Object.hasOwn(root.settings, k)) root.settings[k] = v;
     }
+    // On every read, so a value stored by an older build or by hand is fixed before a screen
+    // shows it (and saved with the next save).
+    normalizeSettings(root.settings);
     return root;
 }
 
@@ -197,6 +201,90 @@ export const ADOPT_MODES = Object.freeze(['whole', 'own', 'defaults']);
 export const TILE_SHAPES = Object.freeze(['circle', 'rounded', 'square']);
 // The persona list's views (rosterViewMode, pickerViewMode).
 export const VIEW_MODES = Object.freeze(['list', 'tiles', 'tilesNamed']);
+
+/* Setting values. Every stored setting is held to what the screens offer, on each read (migrate)
+   and on each write (state.js writeSetting), so a hand-edited import, an older build or a stray
+   value cannot leave the drawer showing a blank select or a cap that removes all history.
+   From 0.3.17 on this also resets, and saves, a value a newer build allows and this one does not
+   (a new sort key, a wider range): a change that must survive older builds bumps SCHEMA_VERSION,
+   whose newer roots older builds only read. */
+
+// Shared by the settings screen and clampSetting, so the two cannot disagree.
+export const SETTING_RANGES = Object.freeze({
+    historyPerVariant: Object.freeze({ min: 0, max: 50, step: 1 }),
+    historyMaxBytes: Object.freeze({ min: 65536, max: 2097152, step: 1024 }),
+    historyMaxDays: Object.freeze({ min: 0, max: 3650, step: 1 }),
+    historyCoalesceMinutes: Object.freeze({ min: 1, max: 30, step: 1 }),
+    // 0 means everything on one page.
+    rosterTileRows: Object.freeze({ min: 0, max: 20, step: 1 }),
+    pageSizeRoster: Object.freeze({ min: 0, max: 200, step: 1 }),
+    pageSizeAssets: Object.freeze({ min: 0, max: 200, step: 1 }),
+    pageSizeVersions: Object.freeze({ min: 0, max: 200, step: 1 }),
+    // Not on the drawer but clamped all the same: 0 or less would empty the recent list on
+    // every switch, and a string would skip roster.js's trim.
+    lastUsedCap: Object.freeze({ min: 10, max: 500, step: 1 }),
+    // The stored size past which the drawer warns; not on the drawer either.
+    warnBytes: Object.freeze({ min: 65536, max: 67108864, step: 1024 }),
+});
+
+// The drawer's fixed column choices (0 is auto).
+export const TILE_COLUMN_CHOICES = Object.freeze([0, 2, 3, 4, 5, 6]);
+
+// Settings limited to a fixed set, with the choices the drawer and screens offer.
+const SETTING_CHOICES = Object.freeze({
+    assetStyle: Object.freeze(['plain', 'bordered', 'polaroid']),
+    rosterTileShape: TILE_SHAPES,
+    defaultHeadingFormat: HEADING_FORMATS,
+    adoptSplitMode: ADOPT_MODES,
+    sortBy: SORT_KEYS,
+    rosterViewMode: VIEW_MODES,
+    pickerViewMode: VIEW_MODES,
+});
+
+// Android number inputs accept any paste, and NaN would serialise as null, which readers take
+// as no cap at all. Unparseable values become the shipped default instead.
+export function clampSetting(key, value) {
+    const range = SETTING_RANGES[key];
+    if (!range) return value;
+    // Number('') is 0, which would turn history off for a user clearing the box to retype,
+    // so an empty field is no value.
+    const raw = typeof value === 'string' ? value.trim() : value;
+    if (raw === '' || raw === null || raw === undefined) return DEFAULT_SETTINGS[key];
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return DEFAULT_SETTINGS[key];
+    return Math.min(range.max, Math.max(range.min, Math.round(n)));
+}
+
+// The value a setting takes: clamped numbers, offered choices, true booleans, text for the
+// template, a group id or null for the filter. A key the defaults do not name passes as given.
+export function normalizeSetting(key, value) {
+    if (!Object.hasOwn(DEFAULT_SETTINGS, key)) return value;
+    const fallback = DEFAULT_SETTINGS[key];
+    if (Object.hasOwn(SETTING_RANGES, key)) return clampSetting(key, value);
+    if (key === 'rosterTileColumns') {
+        const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+        return TILE_COLUMN_CHOICES.includes(n) ? n : fallback;
+    }
+    if (Object.hasOwn(SETTING_CHOICES, key)) return SETTING_CHOICES[key].includes(value) ? value : fallback;
+    if (typeof fallback === 'boolean') return typeof value === 'boolean' ? value : fallback;
+    if (key === 'assetPromptTemplate') return typeof value === 'string' ? value : fallback;
+    if (key === 'activeLabelId') return typeof value === 'string' && value !== '' ? value : null;
+    return value;
+}
+
+// Holds every stored setting the defaults name to its allowed values; answers how many changed.
+export function normalizeSettings(settings) {
+    if (!settings || typeof settings !== 'object') return 0;
+    let changed = 0;
+    for (const key of Object.keys(DEFAULT_SETTINGS)) {
+        if (!Object.hasOwn(settings, key)) continue;
+        const next = normalizeSetting(key, settings[key]);
+        if (Object.is(next, settings[key])) continue;
+        settings[key] = next;
+        changed++;
+    }
+    return changed;
+}
 
 export function makeDefaultPersona(makeIdFn, headingFormat) {
     const p = {

@@ -3,6 +3,7 @@
 import { MODULE_NAME, getPersona, findVersion, TILE_SHAPES, VIEW_MODES, makeId, ADOPT_MODES } from './store.js';
 import {
     getState, saveAndCompose, adopt, setAdoptMode, getPreciseApi, getRoot, adoptFor, refresh, KEEP_DESCRIPTION_KINDS, applyAbsorb, logFor,
+    writeSetting, autoAbsorbRefused,
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import { compose, planAbsorb } from './compose.js';
@@ -232,11 +233,27 @@ function paintButton(ctx, btn) {
         img.hidden = true;
         if (fallback) fallback.hidden = false;
     }
+    const status = attentionOf(s);
     const title = describeSelection(s?.persona ?? null);
     label.textContent = title;
-    // The send row's 28px slot hides the label, so the text rides on the tooltip and name.
-    btn.title = title;
-    btn.setAttribute('aria-label', STRINGS.quick.iconAria(title));
+    // The send row's 28px slot hides the label, so the text rides on the tooltip and name, with
+    // the reason for the mark (style.css draws it from data-pm-status).
+    const spoken = status ? `${title} (${STRINGS.quick.statusNames[status]})` : title;
+    btn.title = spoken;
+    btn.setAttribute('aria-label', STRINGS.quick.iconAria(spoken));
+    if (status) btn.dataset.pmStatus = status;
+    else delete btn.dataset.pmStatus;
+}
+
+// What the panel would open with a warning about: writes refused (a newer build's data, or two
+// personas sharing the active name), or an outside edit waiting, with the automatic pass off or
+// refused. An edit the pass is about to take in is not marked.
+function attentionOf(s) {
+    if (!s) return null;
+    if (s.readOnly) return 'readOnly';
+    if (s.ambiguous) return 'ambiguous';
+    if (s.diverged && (s.settings?.autoAbsorbOutside === false || autoAbsorbRefused(s.avatar))) return 'diverged';
+    return null;
 }
 
 function syncButton() {
@@ -569,14 +586,29 @@ function dropHost(host) {
     releaseToasts();
     if (!host || !host.isConnected || typeof host.close !== 'function') return false;
     // Marked, so the manager's close listener can tell this close from one that
-    // means the screen is gone (manager.js); raiseHost takes the mark off.
-    host.dataset.pmDropped = '1';
-    try { host.close(); return true; } catch { delete host.dataset.pmDropped; return false; }
+    // means the screen is gone (manager.js). That listener takes the mark off (takeDropMark):
+    // the close event is queued as a task of its own, so a popup that fails at once raises the
+    // host again before the event arrives, and a mark taken off in raiseHost would be gone by
+    // then. A count, since a second drop can come before the first drop's event.
+    markDropped(host, 1);
+    try { host.close(); return true; } catch { markDropped(host, -1); return false; }
+}
+
+function markDropped(host, step) {
+    const next = (Number(host.dataset.pmDropped) || 0) + step;
+    if (next > 0) host.dataset.pmDropped = String(next);
+    else delete host.dataset.pmDropped;
+}
+
+// For the manager's close listener: whether this close is one dropHost made, taking its mark.
+export function takeDropMark(host) {
+    if (!((Number(host?.dataset?.pmDropped) || 0) > 0)) return false;
+    markDropped(host, -1);
+    return true;
 }
 
 function raiseHost(host) {
     // Only if still in the document: the screen may have closed during the popup.
-    if (host) delete host.dataset.pmDropped;
     if (!host || !host.isConnected || host.open || typeof host.showModal !== 'function') return;
     showHost(host);
 }
@@ -635,6 +667,10 @@ async function runPopup(start) {
     // Dialogs already open (another extension's) must not count as the popup.
     const before = new Set(openDialogs(false));
     const pending = start();
+    // A popup that fails while the probe below runs is still answered by the await after it;
+    // this marks it, and keeps the rejection from being reported as unhandled meanwhile.
+    let failed = false;
+    Promise.resolve(pending).catch(() => { failed = true; });
     // Published before the first await, so a caller one turn behind waits for this
     // measurement instead of starting a second one.
     let measured;
@@ -647,7 +683,10 @@ async function runPopup(start) {
             for (const dialog of openDialogs(false)) during.add(dialog);
             if (turn < POPUP_PROBE_TURNS) await new Promise(resolve => schedulerTurn(resolve));
         }
-        popupNeedsDrop = !popupVerdict({ before, during, openAtEnd: new Set(openDialogs(false)) });
+        // A failed popup drew nothing, which says nothing about the build: the next popup
+        // measures again.
+        if (failed) probePromise = null;
+        else popupNeedsDrop = !popupVerdict({ before, during, openAtEnd: new Set(openDialogs(false)) });
     } finally {
         // Released even if the probe throws, or later popups would wait forever.
         measured();
@@ -674,11 +713,23 @@ function popupContent(message) {
     return box;
 }
 
+// A popup that throws (a SillyTavern build whose popup fails) is answered as a cancel and said,
+// so the caller stops before writing instead of failing halfway.
+async function popupAnswer(start) {
+    try {
+        return await runPopup(start);
+    } catch (e) {
+        console.warn(`[${MODULE_NAME}] popup failed`, e);
+        notify('error', STRINGS.common.popupFailed);
+        return undefined;
+    }
+}
+
 export async function askConfirm(message) {
     // POPUP_TYPE's member names are not guaranteed, so they are checked at runtime.
     const ctx = freshContext();
     if (typeof ctx?.callGenericPopup === 'function' && ctx.POPUP_TYPE?.CONFIRM !== undefined) {
-        return !!(await runPopup(() => ctx.callGenericPopup(popupContent(message), ctx.POPUP_TYPE.CONFIRM)));
+        return !!(await popupAnswer(() => ctx.callGenericPopup(popupContent(message), ctx.POPUP_TYPE.CONFIRM)));
     }
     if (typeof globalThis.confirm !== 'function') { fallbackBlocked(); return false; }
     const answer = globalThis.confirm(message);
@@ -717,7 +768,7 @@ export async function askChoice(message, options) {
 export async function askText(message, initial) {
     const ctx = freshContext();
     if (typeof ctx?.callGenericPopup === 'function' && ctx.POPUP_TYPE?.INPUT !== undefined) {
-        const value = await runPopup(() => ctx.callGenericPopup(popupContent(message), ctx.POPUP_TYPE.INPUT, initial ?? ''));
+        const value = await popupAnswer(() => ctx.callGenericPopup(popupContent(message), ctx.POPUP_TYPE.INPUT, initial ?? ''));
         return typeof value === 'string' ? value : null;
     }
     if (typeof globalThis.prompt !== 'function') { fallbackBlocked(); return null; }
@@ -826,12 +877,19 @@ export function notifyBoundImageFailure(result) {
     else notify('error', STRINGS.manager.imageApplyFailed(result.detail ?? result.error));
 }
 
-// The panel's half: this screen closes on apply, so only failures get a message.
+// A finished runBoundImageWrite, told the same way from both screens: the tap only moves a
+// tick, and the picture lands seconds later.
+export function notifyBoundImageApplied(result) {
+    if (result.unrecorded) notify('warning', STRINGS.manager.imageAppliedUnrecorded);
+    else notify('success', result.backedUp ? STRINGS.manager.imageAppliedWithBackup : STRINGS.manager.imageApplied);
+}
+
+// The panel's half; the panel stays open on apply, so success is said as well as failure.
 async function runBoundImageFromPanel(avatarId, versionId) {
     const result = await runBoundImageWrite(avatarId, versionId, false, null);
     if (!result || result.skipped) return;
     if (!result.ok) notifyBoundImageFailure(result);
-    else if (result.unrecorded) notify('warning', STRINGS.manager.imageAppliedUnrecorded);
+    else notifyBoundImageApplied(result);
 }
 
 function saveAsVersion() {
@@ -872,13 +930,10 @@ function absorbRefusal(reason) {
 
 /* Label and settings writes are not tied to the panel's persona, so they check only
    rosterWritable. A new order or group filter starts from the first page. */
-function setRosterSetting(key, value, fallback, firstPage) {
-    const s = getState();
-    if (!rosterWritable(s)) return;
-    if ((s.root.settings[key] ?? fallback) === value) return;
-    s.root.settings[key] = value;
+function setRosterSetting(key, value, firstPage) {
+    if (!rosterWritable(getState())) return;
+    if (!writeSetting(key, value)) return;
     if (firstPage) roster.page = 1;
-    saveSettings();
     scheduleDraw();
 }
 
@@ -1024,7 +1079,18 @@ async function renameThroughSillyTavern(avatar, from, to, toChat, quiet) {
         : { ok: false, reason: 'switch-failed' };
 }
 
-export async function applyPersonaName(avatar, name, { closeOnDone = true, toChat = true, quiet = false } = {}) {
+/* Renames run one after another, whichever screen or rule asks (the manager, this panel, the
+   automatic language rule): two at once would each put back the name they started from when
+   SillyTavern's switch for the other one won, undoing it. Each run reads the names afresh. */
+let renameQueue = Promise.resolve();
+
+export function applyPersonaName(avatar, name, options) {
+    const run = renameQueue.then(() => applyPersonaNameNow(avatar, name, options));
+    renameQueue = run.catch(() => {});
+    return run;
+}
+
+async function applyPersonaNameNow(avatar, name, { closeOnDone = true, toChat = true, quiet = false } = {}) {
     const ctx = freshContext();
     const personas = ctx?.powerUserSettings?.personas;
     if (!personas || !Object.hasOwn(personas, avatar)) return { ok: false, reason: 'unknown' };
@@ -1132,20 +1198,25 @@ function adoptHere() {
 }
 
 // 관리 시작 and, beside it, how that start takes the description in (settings.adoptSplitMode).
+// Without a persona this panel can name (none selected, or two sharing its name) a start would
+// do nothing, so the row is disabled; the ambiguous case has its banner, the other its note.
 function adoptRows(box, s, writable) {
-    box.append(rowOf(STRINGS.quick.adoptRow, writable ? () => { adoptHere(); scheduleDraw(); } : null));
-    box.append(adoptModeRow(s, writable, ['pm-row pm-quickbar-adoptmode', 'pm-quickbar-adoptlabel', 'pm-quickbar-sort'],
-        () => document.dispatchEvent(new CustomEvent('pm:changed'))));
+    const startable = writable && !!s.avatar && !s.ambiguous;
+    box.append(rowOf(STRINGS.quick.adoptRow, startable ? () => { adoptHere(); scheduleDraw(); } : null));
+    if (writable && !s.avatar && !s.ambiguous) box.append(el('div', 'pm-quickbar-note', STRINGS.quick.adoptNeedsPersona));
+    // The stored mode is announced by setAdoptMode itself.
+    box.append(adoptModeRow(s, writable, ['pm-row pm-quickbar-adoptmode', 'pm-quickbar-adoptlabel', 'pm-quickbar-sort']));
     return box;
 }
 
-// The adopt-mode label and select, in each screen's classes; onSet runs once a pick is stored.
+// The adopt-mode label and select, in each screen's classes; onSet, if given, runs once a pick
+// is stored.
 export function adoptModeRow(s, writable, [rowClass, labelClass, selectClass], onSet) {
     const row = el('div', rowClass);
     row.append(el('span', labelClass, STRINGS.common.adoptModeLabel));
     const current = ADOPT_MODES.includes(s?.settings?.adoptSplitMode) ? s.settings.adoptSplitMode : ADOPT_MODES[0];
     const select = selectOf(selectClass, ADOPT_MODES.map(mode => [mode, STRINGS.settings.adoptModeNames[mode]]), current, mode => {
-        if (setAdoptMode(mode)) onSet();
+        if (setAdoptMode(mode)) onSet?.();
     });
     select.disabled = !writable;
     select.setAttribute('aria-label', STRINGS.common.adoptModeAria);
@@ -1218,7 +1289,7 @@ function foldState(key, group) {
             const s = getState();
             const next = !isOpen(s);
             if (rosterWritable(s)) {
-                s.root.settings[key] = next;
+                writeSetting(key, next, { quiet: true });
                 override = null;
             } else {
                 override = next;
@@ -1424,10 +1495,10 @@ function dropVersionFromPanel(versionId) {
 function toggleAutoName() {
     const s = getState();
     if (!rosterWritable(s)) { notify('error', STRINGS.quick.namesNeedWritable); return; }
-    s.root.settings.autoLocalName = !s.root.settings.autoLocalName;
-    saveSettings();
+    // Announced, so the settings drawer's checkbox follows.
+    if (!writeSetting('autoLocalName', !s.root.settings.autoLocalName)) return;
     // On acts on the current chat right away; off cancels whatever was queued.
-    if (s.root.settings.autoLocalName) scheduleAutoName();
+    if (getRoot()?.settings?.autoLocalName) scheduleAutoName();
     else cancelAutoName();
     scheduleDraw();
 }
@@ -1520,11 +1591,11 @@ function chipButton(label, active, onClick, writable) {
 function chipsRow(view, writable) {
     if (!view.chips.length) return null;
     const row = el('div', 'pm-quickbar-chips');
-    row.append(chipButton(STRINGS.quick.chipAll, view.activeLabelId == null, () => setRosterSetting('activeLabelId', null, null, true), writable));
+    row.append(chipButton(STRINGS.quick.chipAll, view.activeLabelId == null, () => setRosterSetting('activeLabelId', null, true), writable));
     // A group with no living members is shown but not tappable: the view would fall
     // back to everyone, so the tap would only cost two saves.
     for (const label of view.chips) {
-        row.append(chipButton(label.name ?? '', label.id === view.activeLabelId, () => setRosterSetting('activeLabelId', label.id, null, true),
+        row.append(chipButton(label.name ?? '', label.id === view.activeLabelId, () => setRosterSetting('activeLabelId', label.id, true),
             writable && label.members.length > 0));
     }
     return row;
@@ -1967,9 +2038,9 @@ function rosterGroup(ctx, s, writable) {
 
     // A dead group filter falls back to everyone; stored only when writable.
     const storedActiveLabelId = s.root?.settings?.activeLabelId ?? null;
-    // No save of its own, as with folds.
-    if (writable && s.root?.settings && view.activeLabelId !== storedActiveLabelId) {
-        s.root.settings.activeLabelId = view.activeLabelId;
+    // Quiet, as with folds: no save of its own, and no announcement from inside a draw.
+    if (writable && view.activeLabelId !== storedActiveLabelId) {
+        writeSetting('activeLabelId', view.activeLabelId, { quiet: true });
     }
 
     const box = el('div', 'pm-quickbar-group');
@@ -1981,10 +2052,10 @@ function rosterGroup(ctx, s, writable) {
     const controls = el('div', 'pm-quickbar-rosterhead-controls');
     const { sortBy, rosterViewMode } = s.root?.settings ?? {};
     controls.append(rosterSelect(SORT_KEYS.map(key => [key, sortLabel(key)]), SORT_KEYS.includes(sortBy) ? sortBy : 'name',
-        STRINGS.quick.sortCaption, writable, value => setRosterSetting('sortBy', value, undefined, true)));
+        STRINGS.quick.sortCaption, writable, value => setRosterSetting('sortBy', value, true)));
     controls.append(rosterSelect(VIEW_MODES.map(key => [key, STRINGS.quick.viewNames[key]]),
         VIEW_MODES.includes(rosterViewMode) ? rosterViewMode : 'list', STRINGS.quick.viewCaption, writable,
-        value => setRosterSetting('rosterViewMode', value, 'list', false)));
+        value => setRosterSetting('rosterViewMode', value, false)));
     controls.append(searchToggleButton());
     controls.append(selectToggleButton(writable));
     controls.append(editToggleButton(writable));

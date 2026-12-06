@@ -1,10 +1,8 @@
 // Pure logic behind the manager screen; the DOM half is manager.js.
 import { addLog } from './history.js';
 import {
-    DEFAULT_SETTINGS, DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, findVersion, liveVariant, migrate,
-    HEADING_FORMATS, TILE_SHAPES, VIEW_MODES, pickInEveryVersion,
+    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, findVersion, liveVariant, migrate, pickInEveryVersion,
 } from './store.js';
-import { SORT_KEYS } from './roster.js';
 import { STRINGS } from './strings.js';
 import { validCrop, writtenKey } from './framing.js';
 import { findAsset, groupLabelOf, selectedNames, exactSelection } from './assets.js';
@@ -345,40 +343,9 @@ export function missingSignature(missing) {
     return JSON.stringify([...(missing ?? [])].map(name => String(name ?? '')).sort());
 }
 
-/* Settings ranges */
-
-// Shared by the settings screen and clampSetting, so the two cannot disagree.
-export const SETTING_RANGES = Object.freeze({
-    historyPerVariant: Object.freeze({ min: 0, max: 50, step: 1 }),
-    historyMaxBytes: Object.freeze({ min: 65536, max: 2097152, step: 1024 }),
-    historyMaxDays: Object.freeze({ min: 0, max: 3650, step: 1 }),
-    historyCoalesceMinutes: Object.freeze({ min: 1, max: 30, step: 1 }),
-    // 0 means everything on one page.
-    rosterTileRows: Object.freeze({ min: 0, max: 20, step: 1 }),
-    pageSizeRoster: Object.freeze({ min: 0, max: 200, step: 1 }),
-    pageSizeAssets: Object.freeze({ min: 0, max: 200, step: 1 }),
-    pageSizeVersions: Object.freeze({ min: 0, max: 200, step: 1 }),
-    // Not on the drawer but clamped for imports: 0 or less would empty the recent list on
-    // every switch, and a string would skip roster.js's trim.
-    lastUsedCap: Object.freeze({ min: 10, max: 500, step: 1 }),
-});
-
-// The drawer's fixed column choices (0 is auto); imports are held to the same list.
-export const TILE_COLUMN_CHOICES = Object.freeze([0, 2, 3, 4, 5, 6]);
-
-// Android number inputs accept any paste, and NaN would serialise as null, which readers take
-// as no cap at all. Unparseable values become the shipped default instead.
-export function clampSetting(key, value) {
-    const range = SETTING_RANGES[key];
-    if (!range) return value;
-    // Number('') is 0, which would turn history off for a user clearing the box to retype,
-    // so an empty field is no value.
-    const raw = typeof value === 'string' ? value.trim() : value;
-    if (raw === '' || raw === null || raw === undefined) return DEFAULT_SETTINGS[key];
-    const n = Number(raw);
-    if (!Number.isFinite(n)) return DEFAULT_SETTINGS[key];
-    return Math.min(range.max, Math.max(range.min, Math.round(n)));
-}
+/* Settings ranges live in store.js, which holds every stored setting to them; re-exported here
+   for the settings screen and older imports. */
+export { SETTING_RANGES, TILE_COLUMN_CHOICES, clampSetting } from './store.js';
 
 /* Settings export and import */
 
@@ -386,16 +353,6 @@ export function clampSetting(key, value) {
 export function serializeRoot(root) {
     return JSON.stringify(root ?? {}, null, 2);
 }
-
-// Settings limited to a fixed set, with the choices the drawer and screens offer.
-const SETTING_CHOICES = Object.freeze({
-    assetStyle: ['plain', 'bordered', 'polaroid'],
-    rosterTileShape: TILE_SHAPES,
-    defaultHeadingFormat: HEADING_FORMATS,
-    sortBy: SORT_KEYS,
-    rosterViewMode: VIEW_MODES,
-    pickerViewMode: VIEW_MODES,
-});
 
 // The only gate before an imported file replaces everything stored. Writes nothing: returns
 // { ok: true, root } to install, or { ok: false, message } with the sentence to show.
@@ -448,27 +405,10 @@ export function parseImportedRoot(text) {
         .filter(entry => !entry || typeof entry !== 'object' || Array.isArray(entry)).length;
     if (malformed) return { ok: false, message: STRINGS.settings.importBadPersonas(malformed) };
 
-    // migrate backfills containers and defaults for older or hand-trimmed files.
+    // migrate backfills containers and defaults for older or hand-trimmed files, and holds every
+    // setting to the values the drawer offers (store.js normalizeSettings): historyMaxBytes 0
+    // would make the budget evict every snapshot, and a stray choice would show a blank select.
     const root = migrate(parsed);
-    // Imported numbers get the drawer's clamp (migrate keeps whatever is present):
-    // historyMaxBytes 0 would make the budget evict every snapshot.
-    if (root.settings && typeof root.settings === 'object') {
-        for (const key of Object.keys(SETTING_RANGES)) {
-            if (Object.hasOwn(root.settings, key)) root.settings[key] = clampSetting(key, root.settings[key]);
-        }
-        if (!TILE_COLUMN_CHOICES.includes(Number(root.settings.rosterTileColumns))) {
-            root.settings.rosterTileColumns = DEFAULT_SETTINGS.rosterTileColumns;
-        } else {
-            root.settings.rosterTileColumns = Number(root.settings.rosterTileColumns);
-        }
-        // Choices and switches too, or the drawer would show a blank select or a misleading box.
-        for (const [key, allowed] of Object.entries(SETTING_CHOICES)) {
-            if (Object.hasOwn(root.settings, key) && !allowed.includes(root.settings[key])) root.settings[key] = DEFAULT_SETTINGS[key];
-        }
-        for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-            if (typeof value === 'boolean' && typeof root.settings[key] !== 'boolean') root.settings[key] = value;
-        }
-    }
     // Non-object groups and versions would crash the first draw, so they are dropped.
     root.labels = root.labels.filter(label => label && typeof label === 'object' && !Array.isArray(label));
     for (const persona of Object.values(root.personas)) {

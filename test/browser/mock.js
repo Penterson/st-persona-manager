@@ -62,6 +62,8 @@
         unregisterMacro(name) { delete macros[name]; },
         POPUP_TYPE: { CONFIRM: 1, INPUT: 2 },
         async callGenericPopup(message, type, initial) {
+            // A popup that throws once on request, as a broken SillyTavern build would.
+            if (window.__popupFail) { window.__popupFail = false; throw new Error('popup broken'); }
             window.__lastPopup = { message, type, initial };
             const next = popupAnswers.length ? popupAnswers.shift() : (type === 1 ? true : (initial ?? ''));
             await new Promise(r => setTimeout(r, 5));
@@ -109,6 +111,8 @@
         if (u.startsWith('/api/sprites/get')) {
             // A slow server, on request, to check that no SillyTavern event waits for this.
             if (window.__spriteDelay) await new Promise(r => setTimeout(r, window.__spriteDelay));
+            // A failing one, to check a failed listing is not reported as an empty folder.
+            if (window.__spriteFail) return new Response('listing down', { status: 500 });
             const name = decodeURIComponent(u.split('name=')[1] ?? '');
             // What current SillyTavern answers (src/endpoints/sprites.js): the label is
             // the file name lowercased and cut at the first dash or dot, the path is

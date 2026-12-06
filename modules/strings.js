@@ -89,6 +89,8 @@ export const STRINGS = deepFreeze({
         // show a combination the prompt does not contain.
         deletedChoiceOption: '(삭제된 선택지)',
         popupBlocked: '현재 브라우저에서 확인 창 차단 또는 취소. 변경 사항 없음',
+        // SillyTavern's popup threw: answered as a cancel, so nothing is written.
+        popupFailed: '확인 창 열기 실패. 변경 사항 없음',
         noRegisterMacro: '현재 빌드에 매크로 등록 기능이 없어 에셋 매크로 사용 불가. 나머지 기능은 정상 동작',
         copySuffix: name => `${name} 복사본`,
         // The one separator for every single-line list.
@@ -142,6 +144,14 @@ export const STRINGS = deepFreeze({
         headPersona: '페르소나',
         unknownName: '(미확인)',
         adoptRow: '현재 페르소나 관리 시작',
+        // Under a disabled 관리 시작: SillyTavern has no persona this panel can name.
+        adoptNeedsPersona: '사용 중인 페르소나 미확인. SillyTavern에서 페르소나 선택 후 다시 시도',
+        // The send-row icon's mark, said in its tooltip and accessible name.
+        statusNames: {
+            diverged: '외부 수정 대기',
+            readOnly: '읽기 전용',
+            ambiguous: '이름 중복으로 편집 잠금',
+        },
         noVersions: '저장된 버전 없음',
         // Per-language names in the quick panel. It always shows the persona being played,
         // so there is no list-only scope to choose.
@@ -475,6 +485,10 @@ export const STRINGS = deepFreeze({
         // SillyTavern, so they cannot be split). Neither rewrites past messages.
         applyToList: '목록',
         applyToChat: '채팅',
+        applyBusy: '적용 중',
+        // A second tap on an operation already running (a mint, a rename, an upload, a delete, a
+        // restore).
+        busyAlready: '같은 작업 진행 중',
         applyScopeHint: '[목록]은 페르소나 목록 이름만. [채팅]은 {{user}}와 새 메시지 이름까지. 지난 메시지는 어느 쪽도 변경 없음',
         applyListOnlyActive: '활성 페르소나는 목록 이름과 채팅 이름이 같아야 대상 판별 가능',
         applyChatOnlyActive: '활성 페르소나가 아니라 채팅 반영 불가. 먼저 전환 필요',
@@ -509,6 +523,7 @@ export const STRINGS = deepFreeze({
         changeImageHandedOver: 'SillyTavern 자르기 창에서 계속 진행',
         confirmChangeImage: name => `"${name}" 이미지 교체 (기존 파일 덮어쓰기)`,
         duplicatePersona: '새 페르소나로 복제',
+        duplicatePersonaBusy: '새 페르소나로 복제 중',
         confirmDuplicatePersona: name => `"${name}" 복제 (새 페르소나 생성, 관리자 구성 포함)`,
         duplicateNoCommand: '현재 빌드에 페르소나 복제 커맨드 없음',
         duplicateNotFound: '새 페르소나 확인 불가. SillyTavern 페르소나 목록 확인 필요',
@@ -517,6 +532,7 @@ export const STRINGS = deepFreeze({
         // New persona: rides the duplicate command, so the refusals above apply too. The
         // confirm names the surprises: a blank composition and the current persona's image.
         createPersona: '새 페르소나 생성',
+        createPersonaBusy: '새 페르소나 생성 중',
         createNamePrompt: '새 페르소나 이름',
         createNameTaken: name => `이미 있는 이름: "${name}"`,
         confirmCreatePersona: name => `"${name}" 새 페르소나 생성 (빈 구성, 현재 페르소나 이미지 복사)`,
@@ -566,9 +582,11 @@ export const STRINGS = deepFreeze({
         framingWhole: '원본 그대로 적용',
         framingUploading: '올리는 중',
         framingConfirmLeave: '고른 이미지 버리고 닫기',
-        // Replacing the picture first backs up the old avatar into the asset folder, so
-        // the change to the folder is announced.
-        imageBackupMade: '기존 이미지를 에셋으로 보관 완료',
+        framingConfirmSwitch: '고른 이미지 버리고 다른 페르소나로 이동',
+        // A version's picture written to the avatar; the upload can take seconds after the tap.
+        // The first write backs up the old avatar into the asset folder, which is announced.
+        imageApplied: '버전 이미지 적용 완료',
+        imageAppliedWithBackup: '버전 이미지 적용 완료. 기존 이미지는 에셋으로 보관',
         imageBackupFailed: detail => `기존 이미지 보관 실패로 교체 취소: ${detail}`,
         imageListingFailed: detail => `에셋 목록 읽기 실패: ${detail}`,
         imageAssetMissing: label => `지정된 에셋 없음: ${label}`,
@@ -577,6 +595,7 @@ export const STRINGS = deepFreeze({
         imageAppliedUnrecorded: '이미지 교체 완료. 기록 저장 실패',
         // Restores the automatic backup, findable without knowing it was taken.
         imageRestore: '원본 되돌리기',
+        imageRestoreBusy: '원본 되돌리는 중',
         imageNoBackup: '보관된 원본 없음',
         confirmRestoreImage: '보관된 원본 이미지로 되돌리기',
         imageRestored: '원본 이미지 복원 완료',
@@ -641,6 +660,8 @@ export const STRINGS = deepFreeze({
         assetRetry: '다시 시도',
         assetRefresh: '목록 새로고침',
         assetUpload: '이미지 업로드',
+        assetUploadBusy: '이미지 업로드 중',
+        assetDeleteBusy: '삭제 중',
         assetUploadAria: '올릴 이미지 파일',
         assetNone: '등록된 이미지 없음',
         assetUploadFailed: (name, error) => `${name} 올리기 실패: ${error}`,

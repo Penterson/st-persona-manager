@@ -1,6 +1,6 @@
 // Entry point. Wires events and exposes a destroy hook.
 import { MODULE_NAME } from './modules/store.js';
-import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbOutside } from './modules/state.js';
+import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced } from './modules/state.js';
 import { freshContext } from './modules/ctx.js';
 import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
@@ -189,7 +189,9 @@ const greetingSync = debounced(() => syncGreeting(), 120);
 /* SillyTavern's persona box saves and emits PERSONA_UPDATED on every keystroke
    (onPersonaDescriptionInput), so an edit there is taken in after a pause, not per key. */
 const absorb = debounced(() => {
-    if (autoAbsorbOutside()?.ok) document.dispatchEvent(new CustomEvent('pm:changed'));
+    // A refusal begun or ended is announced too: the panel's banner says why and the send-row
+    // icon is marked.
+    if (autoAbsorbAnnounced()) document.dispatchEvent(new CustomEvent('pm:changed'));
 }, 700);
 
 function absorbIfDiverged() {
