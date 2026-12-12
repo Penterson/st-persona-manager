@@ -479,6 +479,47 @@
     padding: 4px 12px 8px;
 }
 
+/* The folded version group's line: it scrolls sideways without a bar, like the group chips. */
+.pm-quickbar-vchips {
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+}
+
+.pm-quickbar-vchips::-webkit-scrollbar {
+    display: none;
+}
+
+/* Items with more than one choice, two to a line: the item's name, then its select. */
+.pm-quickbar-picks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 8px;
+    padding: 2px 12px 8px;
+}
+
+.pm-quickbar-pickcell {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.pm-quickbar-pickname {
+    flex: 0 1 auto;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.85em;
+    color: var(--pm-muted);
+}
+
+.pm-quickbar-pickcell > .pm-quickbar-sort {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+}
+
 .pm-quickbar-chip {
     position: relative;
     flex: 0 0 auto;
@@ -1590,14 +1631,15 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 /* Group edit's hint and its way out, under the roster controls. */
 .pm-quickbar-modeline {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 4px 8px;
     padding: 0 12px 6px;
 }
 
+/* The hint takes the first line; the two buttons follow on the next. */
 .pm-quickbar-modeline > .pm-quickbar-note {
-    flex: 1 1 auto;
+    flex: 1 1 100%;
     min-width: 0;
     padding: 0;
 }
@@ -3087,6 +3129,20 @@ input[type="range"].pm-framing-zoom {
     padding: 6px 9px;
 }
 
+/* A screen without a tab (history, groups): its name, and the way back at the right end. */
+.pm-manager-screenhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px var(--pm-gutter) 2px;
+}
+
+/* The body editor inside its item's row: the row has the gutter already. */
+.pm-manager-section > .pm-manager-editorscreen {
+    padding: 0;
+}
+
 .pm-manager-editorfoot {
     padding: 6px 0;
 }
@@ -3130,7 +3186,8 @@ input[type="range"].pm-framing-zoom {
 .pm-manager-version .pm-manager-picks,
 .pm-manager-version .pm-manager-assetsel,
 .pm-manager-version .pm-tag-chips,
-.pm-manager-version .pm-manager-tagshead {
+.pm-manager-version .pm-manager-tagshead,
+.pm-manager-version > .pm-manager-vpart {
     padding-left: 0;
     padding-right: 0;
 }

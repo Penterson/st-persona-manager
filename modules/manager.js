@@ -76,6 +76,10 @@ const HOST_ID = 'pm-manager-host';
 const PANEL_ID = 'pm-manager-panel';
 
 const TAB_KEYS = Object.freeze(['compose', 'versions', 'history', 'assets', 'labels']);
+/* The tab row. History belongs to one choice and is reached from its body editor ([이력 (N)]);
+   groups sort the persona list and are reached from the quick panel's group assignment
+   ([그룹 관리]). Both are still screens here, named by the band, with no tab lit. */
+const TAB_ROW = Object.freeze(['compose', 'versions', 'assets']);
 
 const LOG_ROWS = 50;
 
@@ -93,12 +97,12 @@ let closeAsked = false;
 let lastScreen = null;
 const scrollByScreen = new Map();
 
-// The screen a draw shows, for scroll restore: the picker, or a persona's tab with the body
-// editor, the revise screen or the full text open over it.
+// The screen a draw shows, for scroll restore: the picker, or a persona's tab with the revise
+// screen or the full text open over it. The body editor opens inside its item's row, so it is
+// the tab's own scroll.
 function screenKey() {
     if (pickerOpen) return 'picker';
-    const over = openVariant ? ['editor', openVariant.sectionId, openVariant.variantId]
-        : reviseActive ? ['revise'] : fullTexts ? ['fulltext'] : [];
+    const over = reviseActive ? ['revise'] : fullTexts ? ['fulltext'] : [];
     return JSON.stringify([targetAvatar, managerTab, ...over]);
 }
 const drawTask = frameTask(() => drawManager());
@@ -352,6 +356,7 @@ function closeManager() {
     pickerMode = 'target';
     focusSearch = null;
     focusSection = null;
+    focusEditor = false;
     clearListFrames();
     enumCache = null;
     // A stale frame would make the schedulers skip every later draw.
@@ -1306,6 +1311,7 @@ function closeRows() {
     expandedRow = null;
     menuRow = null;
     compareVersion = null;
+    versionParts.clear();
 }
 
 // The version whose open row shows its text against the description in use ([현재와 비교]).
@@ -1487,6 +1493,8 @@ function redrawRows(keys) {
     if (active && isTextEntry(active) && entries.some(entry => entry.node.contains(active))) return false;
     // Outer rows first: an item holds its choices and rebuilds them with itself.
     entries.sort((a, b) => (a.node.contains(b.node) ? -1 : b.node.contains(a.node) ? 1 : 0));
+    // The open editor's row may be among them: its typing is carried over (keepingEditorTyping).
+    const typed = editorDirty ? fieldSnapshot(document.getElementById(PANEL_ID)?.querySelector('.pm-manager-editor-text')) : null;
     let refocus = null;
     for (const entry of entries) {
         if (!entry.node.isConnected) continue;
@@ -1499,6 +1507,10 @@ function redrawRows(keys) {
     }
     // The tapped button went with its row; the keyboard user lands on the new one.
     refocus?.querySelector('.pm-manager-rowname')?.focus?.({ preventScroll: true });
+    if (typed) {
+        restoreField(document.getElementById(PANEL_ID)?.querySelector('.pm-manager-editor-text'), typed);
+        refreshSizeLines();
+    }
     return true;
 }
 
@@ -1655,8 +1667,9 @@ function variantEditor(section, variant, writable, reason) {
     save.classList.toggle('pm-manager-primary', editorDirty);
     const buttons = [save];
     const snapshots = historyCount(variant.id);
-    // Only with something to show; typing goes into the draft store on the way (openHistoryFor).
-    if (snapshots > 0) buttons.push(actionButton(STRINGS.manager.historyOpen(snapshots), () => openHistoryFor(variant.id), true));
+    /* Always there, at (0) too: with no history tab this is the way to the history screen, which
+       also holds the change log. Typing goes into the draft store on the way (openHistoryFor). */
+    buttons.push(actionButton(STRINGS.manager.historyOpen(snapshots), () => openHistoryFor(variant.id), true));
     if (restored) {
         buttons.push(actionButton(STRINGS.manager.editorDiscard, () => {
             takeDraft(targetAvatar, sectionId, variant.id);
@@ -1684,9 +1697,31 @@ function openEditor(sectionId, variantId) {
     stashDraft();
     openVariant = { sectionId, variantId };
     editorDirty = false;
-    // The editor replaces the list, drawers and all.
     closeRows();
+    focusEditor = true;
     scheduleDraw();
+}
+
+// Set when an editor opens: the draw that shows it brings its item to the top of the list's view.
+let focusEditor = false;
+
+function takeEditorFocus(panel) {
+    focusEditor = false;
+    // No focus on the field: that would raise the keyboard before the user asked for it.
+    try { panel.querySelector('[data-pm-editing]')?.scrollIntoView({ block: 'start' }); } catch { /* best effort */ }
+}
+
+/* A rebuild of part of the tab (a row, the searched list) makes the open editor's field anew from
+   the stored body; what was typed in it is carried over, as a full draw does. */
+function keepingEditorTyping(rebuild) {
+    const panel = document.getElementById(PANEL_ID);
+    const typed = editorDirty ? fieldSnapshot(panel?.querySelector('.pm-manager-editor-text')) : null;
+    const result = rebuild();
+    if (typed) {
+        restoreField(panel?.querySelector('.pm-manager-editor-text'), typed);
+        refreshSizeLines();
+    }
+    return result;
 }
 
 // One choice: its name and the open-body action; the rest waits behind the row tap.
@@ -1796,8 +1831,14 @@ function sectionBlock(persona, section, index, writable, reason) {
     if (active) editBtn.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
     pick.append(editBtn);
     box.append(pick);
-    // The setting 본문 미리보기 줄 표시.
-    if (getRoot()?.settings?.showItemPreview !== false) {
+    /* The body being edited opens here, under its item's own line, with the list around it: it
+       used to replace the whole tab, and the way back was a button of its own. */
+    const editing = openVariant?.sectionId === section.id ? findVariant(persona, section.id, openVariant.variantId) : null;
+    if (editing) {
+        box.dataset.pmEditing = '1';
+        box.append(variantEditor(section, editing, writable, reason));
+    } else if (getRoot()?.settings?.showItemPreview !== false) {
+        // The setting 본문 미리보기 줄 표시.
         const preview = el('div', `pm-manager-preview${active ? '' : ' pm-disabled'}`,
             active ? (previewText(active.text, 60) || STRINGS.manager.previewEmpty) : STRINGS.manager.editNeedsPick);
         if (active) {
@@ -1876,7 +1917,7 @@ function redrawManagerListNow(key) {
     if (key === 'versions') fillVersionList(container, s, writable, reason);
     else if (key === 'assets') fillAssetList(container, s, writable, reason);
     else if (key === 'compose') {
-        fillComposeList(container, s, writable, reason);
+        keepingEditorTyping(() => fillComposeList(container, s, writable, reason));
         // The select row above the list counts what the search shows.
         const row = panel.querySelector('[data-pm-item-select]');
         if (row && s.persona) row.replaceWith(itemSelectActions(s.persona, writable, reason));
@@ -1963,7 +2004,8 @@ function fillComposeList(container, s, writable, reason) {
 
     const query = listQuery('compose').trim();
     let sections = persona.sections ?? [];
-    if (query) sections = sections.filter(section => sectionMatchesQuery(persona, section, query));
+    // The item being edited stays whatever the search says: its field holds unsaved typing.
+    if (query) sections = sections.filter(section => section.id === openVariant?.sectionId || sectionMatchesQuery(persona, section, query));
     if (!sections.length) { container.append(emptyBlock(STRINGS.common.searchNoHits)); return; }
     for (const section of sections) {
         // Index in the full list, which the move arrows reorder.
@@ -2200,6 +2242,10 @@ function openFullText() {
     const blocks = buildReplaceBlocks(s.persona, true);
     // Only when the persona has no items at all.
     if (!blocks.length) { notify('info', STRINGS.manager.fullTextNoSections); return; }
+    // The top row stays in reach while a body is open in the list: its typing is kept as a draft.
+    stashDraft();
+    openVariant = null;
+    editorDirty = false;
     resetFullText();
     fullActive = true;
     fullBlocks = blocks;
@@ -3551,12 +3597,8 @@ function composeTab(s, writable, reason) {
 
     if (fullActive) { box.append(fullTextScreen(s, writable, reason)); return box; }
 
-    if (openVariant) {
-        const body = openBody(persona);
-        if (body) {
-            box.append(variantEditor(body.section, body.variant, writable, reason));
-            return box;
-        }
+    // The body editor opens inside its item's row (sectionBlock); a body that is gone closes it.
+    if (openVariant && !openBody(persona)) {
         openVariant = null;
         editorDirty = false;
     }
@@ -3724,12 +3766,9 @@ function versionRow(persona, version, writable, reason) {
         picks.append(line);
     }
     if (!picks.childElementCount) picks.append(noteOf(STRINGS.manager.noItemsInVersion));
-    box.append(picks);
-    box.append(versionImageBlock(version, writable, reason));
-    box.append(versionAssetBlock(version, writable));
-    box.append(el('div', 'pm-manager-tagshead', STRINGS.manager.personaTagsHead));
-    box.append(tagChipsRow(version.tags ?? [], writable, reason, version.name ?? '',
-        p => findVersion(p, version.id)));
+    /* The buttons used on a version sit right under its name; its picture, assets and tags, set
+       once and rarely again, are a line each until opened; the delete stays last, apart. The row
+       used to run about 700px with the buttons at its end. */
     // Reads only, so it stays on for a read-only root.
     const comparing = compareVersion === version.id;
     const compareButton = actionButton(STRINGS.manager.compareOpen, () => toggleCompare(version.id), true);
@@ -3742,12 +3781,48 @@ function versionRow(persona, version, writable, reason) {
         actionButton(STRINGS.manager.moveUp, () => shiftVersion(version.id, -1), writable && !atTop, '', atTop ? '' : reason),
         actionButton(STRINGS.manager.moveDown, () => shiftVersion(version.id, 1), writable && !atEnd, '', atEnd ? '' : reason),
         compareButton,
-    ], [
-        actionButton(STRINGS.common.remove, () => dropVersion(version.id, version.name ?? ''), writable, '', reason),
     ]);
-    // Right under its button, above the delete block.
-    if (comparing) drawer.insertBefore(versionCompareBlock(persona, version), drawer.querySelector('.pm-manager-danger'));
+    // Right under its button.
+    if (comparing) drawer.append(versionCompareBlock(persona, version));
     box.append(drawer);
+    box.append(picks);
+
+    const imageState = versionImageState(version, assetLabels(), listingReady(targetAvatar));
+    // A picture being placed keeps its block open.
+    const placing = framing?.mode === 'version' && framing.avatar === targetAvatar && framing.versionId === version.id;
+    box.append(versionPart(version, 'image', STRINGS.manager.versionImageHead,
+        imageState.state === 'none' ? STRINGS.manager.versionImageNone : imageState.label,
+        () => versionImageBlock(version, writable, reason), placing));
+    const selection = Array.isArray(version.assetSelection) ? version.assetSelection : null;
+    box.append(versionPart(version, 'assets', STRINGS.manager.tabs.assets,
+        selection ? STRINGS.quick.foldCount(selection.length) : STRINGS.quick.chipAll,
+        () => versionAssetBlock(version, writable)));
+    const tags = version.tags ?? [];
+    box.append(versionPart(version, 'tags', STRINGS.manager.personaTagsHead,
+        tags.length ? tags.join(', ') : STRINGS.common.none,
+        () => tagChipsRow(tags, writable, reason, version.name ?? '', p => findVersion(p, version.id))));
+
+    box.append(expansionOf(null, [
+        actionButton(STRINGS.common.remove, () => dropVersion(version.id, version.name ?? ''), writable, '', reason),
+    ]));
+    return box;
+}
+
+// The parts of open version rows that are unfolded, as "versionId:part"; shut with the rows.
+const versionParts = new Set();
+
+// One part of an open version row: a line naming it and what it holds, its controls under it once
+// opened (forced open while something in it is under way).
+function versionPart(version, part, title, summary, build, forced = false) {
+    const key = `${version.id}:${part}`;
+    const open = forced || versionParts.has(key);
+    const box = foldBox('pm-manager-fold pm-manager-vpart', title, summary, open, () => {
+        if (versionParts.has(key)) versionParts.delete(key);
+        else versionParts.add(key);
+        if (!redrawRows([rowKey('version', version.id)])) scheduleDraw();
+    });
+    box.dataset.pmVersionPart = part;
+    if (open) box.append(build());
     return box;
 }
 
@@ -4974,7 +5049,7 @@ function headerRow(ctx) {
 function tabsRow(current) {
     const row = el('div', 'pm-manager-tabs');
     row.setAttribute('role', 'tablist');
-    for (const key of TAB_KEYS) {
+    for (const key of TAB_ROW) {
         const active = key === current;
         const btn = el('button', `pm-manager-tab${active ? ' pm-manager-tab-active' : ''}`, STRINGS.manager.tabs[key]);
         btn.type = 'button';
@@ -4994,6 +5069,19 @@ function tabsRow(current) {
         });
         row.append(btn);
     }
+    return row;
+}
+
+/* History and groups have no tab, and a phone hides the band: one line names the screen and
+   holds the way back to the tab row's first tab. */
+function screenHead() {
+    const row = el('div', 'pm-manager-screenhead');
+    row.append(el('span', 'pm-manager-name', STRINGS.manager.tabs[managerTab]));
+    row.append(actionButton(STRINGS.manager.backToEdit, () => {
+        managerTab = 'compose';
+        closeRows();
+        scheduleDraw();
+    }, true));
     return row;
 }
 
@@ -5150,7 +5238,7 @@ function drawManager() {
     if (!s.persona && managerTab === 'labels') {
         // No heading: the tab strip and the band already name the tab.
         const group = el('div', 'pm-manager-group');
-        group.append(labelsTab(s));
+        group.append(screenHead(), labelsTab(s));
         body.append(group);
         if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
         // Returns before the tail too.
@@ -5180,6 +5268,7 @@ function drawManager() {
     if (undo && !overTab) body.append(undoBox(undo, writable, reason));
 
     const group = el('div', 'pm-manager-group');
+    if (!TAB_ROW.includes(managerTab)) group.append(screenHead());
     if (managerTab === 'versions') group.append(versionsTab(s, writable, reason));
     else if (managerTab === 'history') group.append(historyTab(s, writable, reason));
     else if (managerTab === 'assets') group.append(assetsTab(s, writable, reason));
@@ -5202,6 +5291,7 @@ function drawManager() {
     // Last, so it moves the finished panel rather than one still being built.
     if (focusSearch) takeSearchFocus();
     if (focusSection) takeSectionFocus(panel);
+    if (focusEditor) takeEditorFocus(panel);
 }
 
 /* Lifecycle */

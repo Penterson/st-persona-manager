@@ -111,6 +111,14 @@ async function adopt(page) {
     }
 }
 
+// A screen of the open manager: a tab of its row, or history and groups, which have no tab
+// (0.4.5) and are asked for the way the quick panel asks.
+async function showScreen(page, name) {
+    const word = { compose: '편집', versions: '버전', assets: '에셋' }[name];
+    if (word) await page.locator('.pm-manager-tab', { hasText: new RegExp(`^${word}$`) }).click();
+    else await page.evaluate(tab => document.dispatchEvent(new CustomEvent('pm:open-manager', { detail: { tab } })), name);
+}
+
 // The current block's [편집] is the panel's one way into the manager (0.4.4); another tab is
 // one more tap on the manager's own tab row.
 async function openManager(page, tab = '편집') {
@@ -469,7 +477,7 @@ async function tour(width, label, light) {
     });
     expect(`${label} group edit shows its hint and its own way out`,
         modeLine.hint === '그룹 지정 중: 페르소나 누르기 → 그룹 체크' && modeLine.end === '그룹 지정 종료' && modeLine.inside && modeLine.toggle === '그룹 지정', modeLine);
-    await page.locator('.pm-quickbar-modeline .pm-quickbar-btn').click();
+    await page.locator('.pm-quickbar-modeline .pm-quickbar-btn', { hasText: '그룹 지정 종료' }).click();
     await page.waitForTimeout(100);
     expect(`${label} [그룹 지정 종료] ends group edit`,
         await page.locator('.pm-quickbar-modeline').count() === 0 && await groupToggle.count() === 0 && await page.locator('.pm-quickbar-labeleditor').count() === 0);
@@ -674,9 +682,9 @@ async function tour(width, label, light) {
         primary: document.querySelector('[data-pm-save]')?.classList.contains('pm-manager-primary'),
         foot: [...document.querySelectorAll('.pm-manager-editorfoot .pm-manager-btn')].map(n => n.textContent),
     }));
-    expect(`${label} an untouched editor shows no unsaved mark and offers 저장, 목록으로`,
+    expect(`${label} an untouched editor shows no unsaved mark and offers 저장, 접기`,
         !cleanEditor.line.includes('저장 전 변경 있음') && cleanEditor.primary === false
-        && JSON.stringify(cleanEditor.foot) === '["저장","목록으로"]', cleanEditor);
+        && JSON.stringify(cleanEditor.foot.filter(word => !word.startsWith('이력'))) === '["저장","접기"]', cleanEditor);
     await page.locator('.pm-manager-editor-text').pressSequentially('가');
     const dirtyEditor = await page.evaluate(() => ({
         line: document.querySelector('.pm-size-editor')?.textContent ?? '',
@@ -742,7 +750,7 @@ async function tour(width, label, light) {
     await page.fill('.pm-manager-editor-text', '새 본문입니다.');
     await page.locator('.pm-manager-editor-text').press('Control+s');
     await page.waitForTimeout(150);
-    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '목록으로' }).click();
+    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '접기' }).click();
     await page.waitForTimeout(100);
 
     for (const t of ['항목 정리', '항목 제목', '태그']) {
@@ -974,11 +982,11 @@ async function tour(width, label, light) {
         await page.waitForTimeout(150);
         expect(`${label} second undo restores the first item clear`, JSON.stringify(await boxes()) === JSON.stringify(filled), await boxes());
     }
-    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '목록으로' }).click();
+    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '접기' }).click();
     await page.waitForTimeout(100);
 
     for (const [i, name] of ['versions', 'history', 'assets', 'labels'].entries()) {
-        await page.locator('.pm-manager-tab').nth(i + 1).click();
+        await showScreen(page, name);
         await page.waitForTimeout(250);
         if (name === 'versions') { await page.locator('.pm-manager-version .pm-manager-rowname').first().click(); await page.waitForTimeout(150); }
         if (name === 'history') {
@@ -1095,7 +1103,7 @@ async function tour(width, label, light) {
         document.dispatchEvent(new CustomEvent('pm:changed'));
     }, [ALICE, comboBefore]);
     await page.waitForTimeout(150);
-    await page.locator('.pm-manager-tab').nth(3).click();
+    await page.locator('.pm-manager-tab', { hasText: /^에셋$/ }).click();
     await page.waitForTimeout(250);
     expect(`${label} asset rows exclude the backup`, await page.locator('.pm-manager-assetrow').count() === 2);
 
@@ -3065,12 +3073,301 @@ async function release043() {
     await browser.close();
 }
 
+// 0.4.5 on a phone: the quick panel's item selects and folded version line, the edit tab's
+// in-place editor, the three tabs with the ways into history and groups, and the version row.
+async function redesign045() {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    const shot = name => page.screenshot({ path: path.join(OUT, `phone-045-${name}.png`) });
+    const described = () => page.evaluate(() => window.SillyTavern.getContext().powerUserSettings.persona_description);
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+
+    /* Quick panel: an item with a second choice gets a select; the folded version group shows
+       its versions on one line. */
+    await openPanel(page, { tools: false });
+    await adopt(page);
+    await page.evaluate(() => window.__popupAnswers.push('평상시'));
+    await page.locator('.pm-quickbar-row', { hasText: '현재 구성을 버전으로 저장' }).first().click();
+    await page.waitForTimeout(300);
+    const noPicks = await page.locator('.pm-quickbar-picks').count();
+    // A second choice for the first item, and a version that uses it.
+    await page.evaluate(alice => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        const section = p.sections[0];
+        const first = p.variants[section.id][0];
+        p.variants[section.id].push({ ...first, id: 'other-body', label: '붉은 머리', text: first.text.replace('검은 머리', '붉은 머리') });
+        const base = p.versions[0];
+        p.versions.push({ ...base, id: 'other-version', name: '변장', picks: { ...base.picks, [section.id]: 'other-body' } });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(250);
+    const picks = await page.evaluate(() => {
+        const panel = document.getElementById('pm-quickbar-panel').getBoundingClientRect();
+        const grid = document.querySelector('.pm-quickbar-picks');
+        const cells = [...(grid?.querySelectorAll('.pm-quickbar-pickcell') ?? [])];
+        const select = cells[0]?.querySelector('select');
+        const box = select?.getBoundingClientRect();
+        const groups = [...document.querySelectorAll('#pm-quickbar-panel .pm-quickbar-group > .pm-quickbar-head .pm-quickbar-headlabel, #pm-quickbar-panel .pm-quickbar-group > .pm-quickbar-head:not(:has(.pm-quickbar-headlabel))')].map(n => n.textContent);
+        return {
+            groups,
+            cells: cells.length, name: cells[0]?.querySelector('.pm-quickbar-pickname')?.textContent,
+            options: select ? [...select.options].map(o => o.text) : null,
+            aria: select?.getAttribute('aria-label'),
+            height: box ? Math.round(box.height) : null,
+            left: grid ? Math.round(grid.querySelector('.pm-quickbar-pickcell').getBoundingClientRect().left - panel.left) : null,
+            inside: !!box && box.right <= panel.right - 12 + 0.5,
+        };
+    });
+    expect('an item gets a select in the panel only once it has a second choice',
+        noPicks === 0 && picks.cells === 1 && JSON.stringify(picks.options) === '["기본","붉은 머리"]'
+        && picks.aria?.endsWith('활성 선택지') && picks.height === 36 && picks.left === 13 && picks.inside, { noPicks, picks });
+    expect('the panel keeps 버전 and 언어별 이름 around the new group, in that order',
+        JSON.stringify(picks.groups) === '["현재","버전","항목 선택지","언어별 이름","페르소나"]', picks.groups);
+    await page.selectOption('.pm-quickbar-picks select', 'other-body');
+    await page.waitForTimeout(250);
+    const picked = await page.evaluate(alice => {
+        const c = window.SillyTavern.getContext();
+        const p = c.extensionSettings['persona-manager'].personas[alice];
+        return {
+            text: c.powerUserSettings.persona_description, pick: p.activePicks[p.sections[0].id],
+            log: (p.log ?? []).at(-1)?.kind, shown: document.querySelector('.pm-quickbar-picks select')?.value,
+            current: document.querySelector('.pm-quickbar-current')?.textContent,
+        };
+    }, ALICE);
+    expect('the panel\'s select changes the item\'s choice and the description',
+        picked.text.includes('붉은 머리') && picked.pick === 'other-body' && picked.log === 'pick' && picked.shown === 'other-body', picked);
+    await shot('panel-picks');
+    // Folded, the version group is one line of versions; a tap applies one.
+    await page.locator('.pm-quickbar-foldhead').first().click();
+    await page.waitForTimeout(150);
+    const line = await page.evaluate(() => {
+        const panel = document.getElementById('pm-quickbar-panel').getBoundingClientRect();
+        const row = document.querySelector('.pm-quickbar-vchips');
+        const chips = [...(row?.querySelectorAll('.pm-quickbar-chip') ?? [])];
+        return {
+            names: chips.map(chip => [chip.textContent, chip.getAttribute('aria-pressed')]),
+            oneLine: new Set(chips.map(chip => Math.round(chip.getBoundingClientRect().top))).size === 1,
+            left: chips[0] ? Math.round(chips[0].getBoundingClientRect().left - panel.left) : null,
+            rows: document.querySelectorAll('.pm-quickbar-vrow').length,
+        };
+    });
+    await shot('panel-version-line');
+    await page.locator('.pm-quickbar-vchips .pm-quickbar-chip', { hasText: '평상시' }).click();
+    await page.waitForTimeout(300);
+    const applied = await page.evaluate(() => ({
+        text: window.SillyTavern.getContext().powerUserSettings.persona_description,
+        names: [...document.querySelectorAll('.pm-quickbar-vchips .pm-quickbar-chip')].map(chip => [chip.textContent, chip.getAttribute('aria-pressed')]),
+        select: document.querySelector('.pm-quickbar-picks select')?.value,
+        open: !!document.getElementById('pm-quickbar-panel'),
+    }));
+    // The choice moved off 평상시, so no version is marked as the one in use.
+    expect('the folded version group shows its versions on one line, on the gutter',
+        JSON.stringify(line.names) === '[["평상시","false"],["변장","false"]]' && line.oneLine && line.left === 13 && line.rows === 0, line);
+    expect('a tap on the line applies that version',
+        applied.text.includes('검은 머리') && JSON.stringify(applied.names) === '[["평상시","true"],["변장","false"]]'
+        && applied.select !== 'other-body' && applied.open, applied);
+    await page.locator('.pm-quickbar-foldhead').first().click();
+    await page.waitForTimeout(150);
+    expect('unfolded, the version group is its rows with their tools again',
+        await page.locator('.pm-quickbar-vrow').count() === 2 && await page.locator('.pm-quickbar-vchips').count() === 0
+        && await page.locator('.pm-quickbar-row', { hasText: '현재 구성을 버전으로 저장' }).count() === 1);
+
+    /* Edit tab: a body opens inside its item's row, the list and the top row staying around it. */
+    await page.locator('.pm-quickbar-manage').click();
+    await page.waitForTimeout(250);
+    await page.evaluate(() => window.__popupAnswers.push('둘째'));
+    await page.locator('.pm-manager-btn', { hasText: '+ 항목 추가' }).first().click();
+    await page.waitForTimeout(300);
+    const before = await page.evaluate(() => ({
+        sections: document.querySelectorAll('.pm-manager-section').length,
+        top: [...document.querySelectorAll('.pm-manager-tabbody > .pm-manager-actions .pm-manager-btn')].map(b => b.textContent),
+    }));
+    const firstItem = page.locator('.pm-manager-section').first();
+    await firstItem.locator('.pm-manager-itempick .pm-manager-btn', { hasText: '편집' }).click();
+    await page.waitForTimeout(250);
+    const inPlace = await page.evaluate(() => {
+        const panel = document.getElementById('pm-manager-panel');
+        const scroll = panel.querySelector('.pm-scroll').getBoundingClientRect();
+        const sections = [...panel.querySelectorAll('.pm-manager-section')];
+        const open = panel.querySelector('.pm-manager-section[data-pm-editing]');
+        const field = open?.querySelector('.pm-manager-editor-text');
+        const box = field?.getBoundingClientRect();
+        return {
+            sections: sections.length, openIndex: sections.indexOf(open),
+            top: [...panel.querySelectorAll('.pm-manager-tabbody > .pm-manager-actions .pm-manager-btn')].map(b => b.textContent),
+            foot: [...(open?.querySelectorAll('.pm-manager-editorfoot .pm-manager-btn') ?? [])].map(b => b.textContent),
+            preview: open?.querySelectorAll('.pm-manager-preview').length,
+            otherPreview: sections[1]?.querySelectorAll('.pm-manager-preview').length,
+            fieldLeft: box ? Math.round(box.left - scroll.left) : null, fieldRight: box ? Math.round(scroll.right - box.right) : null,
+            atTop: open ? Math.round(open.getBoundingClientRect().top - scroll.top) : null,
+            // A list too short to scroll further leaves the row where it is.
+            maxed: (() => { const node = panel.querySelector('.pm-scroll'); return node.scrollTop >= node.scrollHeight - node.clientHeight - 1; })(),
+            focused: document.activeElement === field,
+            value: field?.value,
+        };
+    });
+    await shot('edit-in-place');
+    expect('[편집] opens the body inside its item\'s row, with the top row and the other items still there',
+        inPlace.sections === before.sections && before.sections === 2 && inPlace.openIndex === 0
+        && JSON.stringify(inPlace.top) === JSON.stringify(before.top) && inPlace.preview === 0 && inPlace.otherPreview === 1, { before, inPlace });
+    expect('the open body sits on the gutter, at the top of the list\'s view, with 저장, 이력 (0) and 접기 under it and no keyboard raised',
+        inPlace.fieldLeft === 12 && inPlace.fieldRight === 12 && inPlace.atTop >= 0 && (inPlace.atTop <= 8 || inPlace.maxed)
+        && JSON.stringify(inPlace.foot) === '["저장","이력 (0)","접기"]' && !inPlace.focused && inPlace.value.includes('검은 머리'), inPlace);
+    // Typing survives what is rebuilt around it: another item's drawer, and a search that does not match.
+    await page.locator('.pm-manager-editor-text').fill('검은 머리, 큰 키, 안경');
+    await page.locator('.pm-manager-section').nth(1).locator('.pm-manager-more').first().click();
+    await page.waitForTimeout(200);
+    const afterDrawer = await page.locator('.pm-manager-editor-text').inputValue();
+    await page.locator('.pm-manager-section').nth(1).locator('.pm-manager-more').first().click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-tabbody > .pm-manager-actions .pm-manager-btn', { hasText: /^검색$/ }).click();
+    await page.waitForTimeout(200);
+    await page.locator('.pm-manager-panel .pm-search-input').fill('없는낱말');
+    await page.waitForTimeout(400);
+    const afterSearch = await page.evaluate(() => ({
+        sections: document.querySelectorAll('.pm-manager-section').length,
+        value: document.querySelector('.pm-manager-editor-text')?.value ?? null,
+        mark: document.querySelector('.pm-size-editor')?.textContent ?? '',
+    }));
+    await page.locator('.pm-manager-tabbody > .pm-manager-actions .pm-manager-btn', { hasText: '검색 닫기' }).click();
+    await page.waitForTimeout(250);
+    expect('typing in the open body survives another item\'s drawer and a search that hides the other items',
+        afterDrawer === '검은 머리, 큰 키, 안경' && afterSearch.sections === 1 && afterSearch.value === '검은 머리, 큰 키, 안경'
+        && afterSearch.mark.includes('저장 전 변경 있음'), { afterDrawer, afterSearch });
+    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '저장' }).click();
+    await page.waitForTimeout(300);
+    const saved = await described();
+    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '접기' }).click();
+    await page.waitForTimeout(250);
+    const folded = await page.evaluate(() => ({
+        editors: document.querySelectorAll('.pm-manager-editor-text').length,
+        sections: document.querySelectorAll('.pm-manager-section').length,
+        preview: document.querySelector('.pm-manager-section .pm-manager-preview')?.textContent ?? '',
+    }));
+    expect('저장 writes the body and 접기 folds it back into its row',
+        saved.includes('안경') && folded.editors === 0 && folded.sections === 2 && folded.preview.includes('안경'), { saved, folded });
+
+    /* Three tabs. History opens from a body's [이력 (N)], with no tab lit and the band naming it. */
+    const tabRow = await page.evaluate(() => [...document.querySelectorAll('.pm-manager-tab')].map(tab => tab.textContent));
+    expect('the tab row is 편집, 버전, 에셋', JSON.stringify(tabRow) === '["편집","버전","에셋"]', tabRow);
+    await firstItem.locator('.pm-manager-itempick .pm-manager-btn', { hasText: '편집' }).click();
+    await page.waitForTimeout(250);
+    const historyButton = page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: /^이력 \(\d+\)$/ });
+    const historyOffered = await historyButton.count();
+    await historyButton.click();
+    await page.waitForTimeout(250);
+    const historyScreen = await page.evaluate(() => ({
+        band: document.querySelector('.pm-manager-sticky .pm-band-word')?.textContent,
+        lit: document.querySelectorAll('.pm-manager-tab-active').length,
+        detail: document.querySelectorAll('.pm-manager-historydetail').length,
+        tabs: document.querySelectorAll('.pm-manager-tab').length,
+        head: [...(document.querySelector('.pm-manager-screenhead')?.children ?? [])].map(node => node.textContent),
+        headHeight: Math.round(document.querySelector('.pm-manager-screenhead .pm-manager-btn')?.getBoundingClientRect().height ?? 0),
+    }));
+    await shot('history-screen');
+    await page.locator('.pm-manager-screenhead .pm-manager-btn').click();
+    await page.waitForTimeout(200);
+    expect('[이력 (N)] under an open body shows that choice\'s history, with no tab lit and a line naming the screen',
+        historyOffered === 1 && historyScreen.band === '이력' && historyScreen.lit === 0 && historyScreen.detail === 1 && historyScreen.tabs === 3
+        && JSON.stringify(historyScreen.head) === '["이력","편집 탭으로 이동"]' && historyScreen.headHeight === 36, historyScreen);
+    expect('[편집 탭으로 이동] leaves the history screen', await page.locator('.pm-manager-tab-active', { hasText: '편집' }).count() === 1
+        && await page.locator('.pm-manager-section').count() === 2);
+
+    /* Version row: its buttons right under the name, picture, assets and tags a line each, delete last. */
+    await page.locator('.pm-manager-tab', { hasText: /^버전$/ }).click();
+    await page.waitForTimeout(250);
+    const vrow = page.locator('.pm-manager-version', { hasText: '평상시' }).first();
+    await vrow.locator('.pm-manager-rowname').first().click();
+    await page.waitForTimeout(200);
+    const rowShape = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.pm-manager-version')].find(node => node.textContent.includes('평상시'));
+        const head = row.querySelector('.pm-manager-rowhead').getBoundingClientRect();
+        const first = row.querySelector('.pm-manager-expand .pm-manager-btn').getBoundingClientRect();
+        const parts = [...row.querySelectorAll('.pm-manager-vpart')];
+        const panel = document.getElementById('pm-manager-panel').getBoundingClientRect();
+        return {
+            order: [...row.children].map(node => (node.classList.contains('pm-manager-rowhead') ? 'head'
+                : node.classList.contains('pm-manager-vpart') ? `part:${node.dataset.pmVersionPart}`
+                    : node.classList.contains('pm-manager-picks') ? 'picks'
+                        : node.querySelector('.pm-manager-danger') ? 'delete' : 'buttons')),
+            buttons: [...row.querySelector('.pm-manager-expand').querySelectorAll('.pm-manager-btn')].map(b => b.textContent),
+            gap: Math.round(first.top - head.bottom),
+            parts: parts.map(part => [part.querySelector('.pm-manager-name')?.textContent, part.querySelector('.pm-manager-rowsummary')?.textContent,
+                part.querySelector('.pm-manager-rowname')?.getAttribute('aria-expanded')]),
+            partLeft: parts.map(part => Math.round(part.querySelector('.pm-manager-rowname').getBoundingClientRect().left - panel.left)),
+            height: Math.round(row.getBoundingClientRect().height),
+            images: row.querySelectorAll('.pm-manager-assetsel').length,
+        };
+    });
+    await shot('version-row');
+    expect('an open version row runs name, buttons, choices, three folded parts, delete',
+        JSON.stringify(rowShape.order) === '["head","buttons","picks","part:image","part:assets","part:tags","delete"]'
+        && JSON.stringify(rowShape.buttons) === '["이름 변경","복제","덮어쓰기","위로 이동","아래로 이동","현재와 비교"]'
+        && rowShape.gap >= 0 && rowShape.gap <= 12, rowShape);
+    expect('picture, assets and tags are one line each with what they hold, on the row\'s edge, and the row is short',
+        JSON.stringify(rowShape.parts) === '[["페르소나 이미지","지정 없음","false"],["에셋","전체","false"],["태그","없음","false"]]'
+        && rowShape.partLeft.every(left => left === 13) && rowShape.images === 0 && rowShape.height < 420, rowShape);
+    await vrow.locator('.pm-manager-vpart[data-pm-version-part="tags"] .pm-manager-rowname').click();
+    await page.waitForTimeout(200);
+    const tagsOpen = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('.pm-manager-version')].find(node => node.textContent.includes('평상시'));
+        return {
+            open: [...row.querySelectorAll('.pm-manager-vpart')].map(part => part.querySelector('.pm-manager-rowname')?.getAttribute('aria-expanded')),
+            add: [...row.querySelectorAll('.pm-manager-vpart[data-pm-version-part="tags"] .pm-manager-btn')].map(b => b.textContent),
+        };
+    });
+    expect('a part opens on its own, with its controls under it',
+        JSON.stringify(tagsOpen.open) === '["false","false","true"]' && tagsOpen.add.includes('+ 태그'), tagsOpen);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+
+    /* Groups: the manager's group screen is reached from the panel's group assignment. */
+    await openPanel(page);
+    await page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: '그룹 지정' }).click();
+    await page.waitForTimeout(150);
+    const modeLine = await page.evaluate(() => {
+        const panel = document.getElementById('pm-quickbar-panel').getBoundingClientRect();
+        const line = document.querySelector('.pm-quickbar-modeline');
+        const buttons = [...line.querySelectorAll('.pm-quickbar-btn')];
+        return {
+            buttons: buttons.map(b => b.textContent),
+            inside: buttons.every(b => { const r = b.getBoundingClientRect(); return r.left >= panel.left + 12 - 0.5 && r.right <= panel.right - 12 + 0.5; }),
+            oneLine: new Set(buttons.map(b => Math.round(b.getBoundingClientRect().top))).size === 1,
+        };
+    });
+    await shot('panel-group-mode');
+    await page.locator('.pm-quickbar-modeline .pm-quickbar-btn', { hasText: '그룹 관리' }).click();
+    await page.waitForTimeout(300);
+    const groupScreen = await page.evaluate(() => ({
+        manager: !!document.getElementById('pm-manager-panel'), panel: !!document.getElementById('pm-quickbar-panel'),
+        band: document.querySelector('.pm-manager-sticky .pm-band-word')?.textContent,
+        lit: document.querySelectorAll('.pm-manager-tab-active').length,
+        create: document.querySelectorAll('#pm-manager-panel .pm-quickbar-newlabel-input').length,
+        head: [...(document.querySelector('.pm-manager-screenhead')?.children ?? [])].map(node => node.textContent),
+    }));
+    await shot('group-screen');
+    expect('group assignment offers 그룹 지정 종료 and 그룹 관리 on one line inside the panel',
+        JSON.stringify(modeLine.buttons) === '["그룹 지정 종료","그룹 관리"]' && modeLine.inside && modeLine.oneLine, modeLine);
+    expect('[그룹 관리] opens the manager\'s group screen, with no tab lit and a line naming the screen',
+        groupScreen.manager && !groupScreen.panel && groupScreen.band === '그룹' && groupScreen.lit === 0 && groupScreen.create === 1
+        && JSON.stringify(groupScreen.head) === '["그룹","편집 탭으로 이동"]', groupScreen);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(200);
+    expect('0.4.5 scenes raise no console or page errors', errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
     await tour(1280, 'desktop', true);
     await pinchZoom();
     await release043();
+    await redesign045();
 } finally {
     server.close();
 }

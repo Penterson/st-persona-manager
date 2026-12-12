@@ -11,7 +11,7 @@ import { compose, planAbsorb } from './compose.js';
 import { addLog } from './history.js';
 import { toggleMember, SORT_KEYS, livingLabels } from './roster.js';
 import {
-    pickPersonaCommand, quoteArg, COMMAND_PARSER_FLAGS, commandSafeKey, commandSafeText, describeSelection, waitFor, schedulerTurn, divergedActions,
+    pickPersonaCommand, pickApplicable, quoteArg, COMMAND_PARSER_FLAGS, commandSafeKey, commandSafeText, describeSelection, waitFor, schedulerTurn, divergedActions,
     buildRosterView, sortLabel, versionApplicable, versionAlreadyApplied, NAME_LANGUAGES,
     popupVerdict, shouldSelfCorrect, POPUP_STUCK_MS, POPUP_STUCK_CHECKS, rosterVersionLine,
     pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable, chatIsOpen, switchPlan, switchLanded,
@@ -1616,10 +1616,27 @@ function versionGroup(s, writable) {
     const count = (s.persona?.versions ?? []).length;
     box.append(foldHead(STRINGS.quick.headVersion, open, () => versionFold.toggle(),
         count ? STRINGS.quick.foldCount(count) : STRINGS.common.none));
-    if (!open) return box;
     // An unmanaged persona has the 관리 시작 group in this place (drawPanel).
     if (!s.persona) return box;
     const versions = s.persona.versions ?? [];
+    /* Folded: the versions on one line, a tap applying one, so the most used action needs no
+       unfolding. The rows, with their tools and the save row, are the unfolded group. */
+    if (!open) {
+        const named = versions.filter(version => version && typeof version === 'object');
+        if (!named.length) return box;
+        const line = el('div', 'pm-quickbar-chips pm-quickbar-vchips');
+        for (const version of named) {
+            // Filled only while the combination in use is this version's: once a choice moved
+            // off it, a tap puts the version back.
+            const applied = versionAlreadyApplied(s.persona, version.id);
+            const chip = chipButton(version.name ?? '', applied, () => applyVersion(version.id), writable);
+            chip.dataset.pmVersion = version.id;
+            chip.setAttribute('aria-pressed', applied ? 'true' : 'false');
+            line.append(chip);
+        }
+        box.append(line);
+        return box;
+    }
     // A deleted version's way back comes first: it is gone at the next save.
     const gone = peekUndo(s.avatar);
     if (gone?.kind === 'version') {
@@ -1650,6 +1667,44 @@ function versionGroup(s, writable) {
     });
     box.append(rowOf(STRINGS.quick.saveCurrentAsVersion, writable ? () => saveAsVersion() : null));
     return box;
+}
+
+/* Items with more than one choice, each with its choice in a select: changing a single item's
+   choice took a trip into the manager's edit tab. An item with one choice has nothing to pick,
+   so a persona without such items gets no group at all. */
+function itemPicksGroup(s, writable) {
+    const persona = s.persona;
+    const items = (persona?.sections ?? []).filter(section => section && (persona.variants?.[section.id] ?? []).length > 1);
+    if (!items.length) return null;
+    const box = groupOf('pm-quickbar', STRINGS.quick.headItems);
+    const grid = el('div', 'pm-quickbar-picks');
+    for (const section of items) {
+        const variants = persona.variants[section.id];
+        const picked = persona.activePicks?.[section.id] ?? '';
+        const options = variants.map(variant => [variant.id, variant.label ?? '']);
+        // A pick naming a deleted choice is shown as such, as in the manager.
+        if (!variants.some(variant => variant.id === picked)) options.unshift([picked, STRINGS.common.deletedChoiceOption]);
+        const select = rosterSelect(options, picked, STRINGS.manager.activeChoiceAria(section.name ?? ''), writable,
+            value => pickFromPanel(section.id, value));
+        select.dataset.pmPickSection = section.id;
+        const cell = el('label', 'pm-quickbar-pickcell');
+        cell.append(el('span', 'pm-quickbar-pickname', section.name ?? ''), select);
+        grid.append(cell);
+    }
+    box.append(grid);
+    return box;
+}
+
+function pickFromPanel(sectionId, variantId) {
+    const s = guardAvatar();
+    if (!s?.persona) return;
+    // A native picker left open across a redraw can answer for a persona no longer shown.
+    if (!pickApplicable(s.persona, sectionId, variantId)) { scheduleDraw(); return; }
+    if (s.persona.activePicks?.[sectionId] === variantId) return;
+    s.persona.activePicks = { ...(s.persona.activePicks ?? {}), [sectionId]: variantId };
+    const section = (s.persona.sections ?? []).find(item => item.id === sectionId);
+    const variant = (s.persona.variants?.[sectionId] ?? []).find(item => item.id === variantId);
+    commit('pick', `${section?.name ?? ''}: ${variant?.label ?? ''}`);
 }
 
 /* Version tools: [⋯] opens a row's tools in place, one row at a time, on the persona it was
@@ -2252,6 +2307,10 @@ function modeLine() {
         expandedAvatar = null;
         scheduleDraw();
     }));
+    // Renaming, deleting and reordering groups is the manager's group screen (no tab of its own).
+    line.append(button('pm-quickbar-btn', STRINGS.quick.groupManage, () => {
+        if (!requestManager('labels')) notify('info', STRINGS.quick.managerMissing);
+    }));
     return line;
 }
 
@@ -2633,7 +2692,9 @@ function drawPanel() {
     // positions are read first.
     const oldScroll = panel.querySelector('.pm-scroll');
     const scrollTop = oldScroll?.scrollTop ?? 0;
-    const chipsLeft = panel.querySelector('.pm-quickbar-chips')?.scrollLeft ?? 0;
+    const GROUP_CHIPS = '.pm-quickbar-chips:not(.pm-quickbar-vchips)';
+    const chipsLeft = panel.querySelector(GROUP_CHIPS)?.scrollLeft ?? 0;
+    const versionsLeft = panel.querySelector('.pm-quickbar-vchips')?.scrollLeft ?? 0;
     // Typed text too: a tap on Add blurs the field, and the released redraw can rebuild it empty
     // before the click submits it.
     const typed = typedGroupName(panel);
@@ -2655,13 +2716,16 @@ function drawPanel() {
         // An unmanaged persona has one step, 관리 시작, where the version and name groups go.
         groupNodes.clear();
         const middle = s.persona
-            ? [['version', () => versionGroup(s, writable)], ['names', () => namesGroup(s, writable)]]
+            ? [['version', () => versionGroup(s, writable)], ['picks', () => itemPicksGroup(s, writable)],
+                ['names', () => namesGroup(s, writable)]]
             : [['adopt', () => adoptGroup(s, writable)]];
         for (const [name, build] of [
             ['current', () => currentGroup(ctx, s)], ...middle, ['roster', () => rosterGroup(ctx, s, writable)],
         ]) {
             try {
                 const node = build();
+                // A group with nothing to show (no item has a second choice) is left out.
+                if (!node) continue;
                 scroll.append(node);
                 if (name === 'version') groupNodes.set(name, { node, build: () => versionGroup(...liveGroupArgs()) });
                 if (name === 'names') groupNodes.set(name, { node, build: () => namesGroup(...liveGroupArgs()) });
@@ -2673,8 +2737,10 @@ function drawPanel() {
     if (scrollTop && scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
     // Whatever was not claimed belongs to rows that are gone.
     thumbPool.clear();
-    const chips = panel.querySelector('.pm-quickbar-chips');
+    const chips = panel.querySelector(GROUP_CHIPS);
     if (chips) chips.scrollLeft = chipsLeft;
+    const versionLine = panel.querySelector('.pm-quickbar-vchips');
+    if (versionLine && versionsLeft) versionLine.scrollLeft = versionsLeft;
     // Focus is not restored: it would reopen the keyboard the user just closed.
     restoreField(panel.querySelector('.pm-quickbar-newlabel-input'), typed);
     // The one focus this panel takes: the user just asked for the search keyboard.

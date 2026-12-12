@@ -182,6 +182,7 @@ export const STRINGS = deepFreeze({
         headCurrent: '현재',
         currentTokens: tokens => `토큰 ${num(tokens)}`,
         headVersion: '버전',
+        headItems: '항목 선택지',
         headPersona: '페르소나',
         headAdopt: '관리 시작',
         unknownName: '(미확인)',
@@ -213,6 +214,7 @@ export const STRINGS = deepFreeze({
         groupEditToggle: '그룹 지정',
         editModeHint: '그룹 지정 중: 페르소나 누르기 → 그룹 체크',
         editModeEnd: '그룹 지정 종료',
+        groupManage: '그룹 관리',
         // Multi-select has its own button, not a long press: on a phone a long press on
         // portraits starts a text selection or an image save.
         selectToggle: '선택',
@@ -468,7 +470,7 @@ export const STRINGS = deepFreeze({
         editorDiscardTitle: '저장된 내용으로 되돌리기',
         editorCloseTitle: '편집기 닫기 (내용은 임시 보관)',
         // Worded unlike the header's close button, since both are on screen at once.
-        editorBackToList: '목록으로',
+        editorBackToList: '접기',
         editorOpen: '편집',
         editorOpenAria: (item, choice) => `${item} · ${choice} 본문 편집`,
         editNeedsPick: '활성 선택지 미지정',
@@ -694,6 +696,7 @@ export const STRINGS = deepFreeze({
         confirmDropVersion: name => `버전 "${name}" 삭제 (태그와 이미지 지정 포함). 직후 [삭제 취소] 가능`,
         overwrite: '덮어쓰기',
         overwriteTitle: '현재 구성을 해당 버전에 덮어쓰기',
+        backToEdit: '편집 탭으로 이동',
         compareOpen: '현재와 비교',
         compareNote: '적용 때 바뀌는 글. 취소선은 현재 설명문에서 빠지는 글, 밑줄은 새로 들어오는 글',
         compareSame: '현재 설명문과 차이 없음',
