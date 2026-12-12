@@ -512,7 +512,6 @@ function buildPanel() {
     content.append(toggleField('showQuickBar', STRINGS.settings.showQuickBar, STRINGS.settings.showQuickBarHint));
     content.append(toggleField('showToasts', STRINGS.settings.showToasts, STRINGS.settings.showToastsHint));
     content.append(toggleField('quickCloseOnSwitch', STRINGS.settings.quickCloseOnSwitch, STRINGS.settings.quickCloseOnSwitchHint));
-    content.append(toggleField('showQuickFooter', STRINGS.settings.showQuickFooter, STRINGS.settings.showQuickFooterHint));
     content.append(toggleField('showItemPreview', STRINGS.settings.showItemPreview, STRINGS.settings.showItemPreviewHint));
     content.append(toggleField('rosterShowVersionCount', STRINGS.settings.rosterShowVersionCount, STRINGS.settings.rosterShowVersionCountHint));
     content.append(toggleField('rosterShowVersionNames', STRINGS.settings.rosterShowVersionNames, STRINGS.settings.rosterShowVersionNamesHint));

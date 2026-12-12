@@ -55,8 +55,8 @@ test('the persona in use is 사용 중 everywhere; 활성 names only an item\'s 
     assert.ok(STRINGS.manager.ambiguous.includes('사용 중인 페르소나 판별 불가'));
 });
 
-test('the three display switches default to today\'s behaviour and hold only booleans', () => {
-    for (const key of ['quickCloseOnSwitch', 'showQuickFooter', 'showItemPreview']) {
+test('the display switches default to today\'s behaviour and hold only booleans', () => {
+    for (const key of ['quickCloseOnSwitch', 'showItemPreview']) {
         assert.equal(DEFAULT_SETTINGS[key], true, key);
         assert.equal(normalizeSetting(key, false), false, key);
         assert.equal(normalizeSetting(key, 'false'), true, key);
@@ -65,4 +65,7 @@ test('the three display switches default to today\'s behaviour and hold only boo
         assert.equal(typeof STRINGS.settings[key], 'string', key);
         assert.equal(typeof STRINGS.settings[`${key}Hint`], 'string', key);
     }
+    // 0.4.4 took the shortcut row out, and its switch with it; a stored value is left alone.
+    assert.equal(Object.hasOwn(DEFAULT_SETTINGS, 'showQuickFooter'), false);
+    assert.equal(migrate({ settings: { showQuickFooter: false } }).settings.showQuickFooter, false);
 });

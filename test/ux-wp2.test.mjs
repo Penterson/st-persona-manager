@@ -154,9 +154,9 @@ test('the quick panel strings: lock notice by name, a result line per adopt mode
     assert.equal(Object.keys(STRINGS.common.adoptModeResults).length, ADOPT_MODES.length);
     assert.equal(STRINGS.common.restorePrevious('V1'), '직전 구성 복원: V1');
     assert.equal(STRINGS.quick.foldCount(3), '3개');
-    assert.equal(STRINGS.quick.footerAria(STRINGS.quick.footerGroups), '관리자 화면: 그룹');
-    // The roster toggle and the footer shortcut no longer share one word.
-    assert.notEqual(STRINGS.quick.groupEditToggle, STRINGS.quick.footerGroups);
+    // The panel's one way into the manager says where it goes; the roster toggle is not the tab's word.
+    assert.equal(STRINGS.quick.openManagerAria, '관리자 화면 열기');
+    assert.notEqual(STRINGS.quick.groupEditToggle, STRINGS.manager.tabs.labels);
     // The two banner buttons name their direction, and the refusals name the button as it reads now.
     assert.notEqual(STRINGS.quick.divergeRevert, STRINGS.quick.divergeAbsorb);
     for (const key of ['absorbNoMatch', 'absorbNoTitles', 'absorbDoubled']) {

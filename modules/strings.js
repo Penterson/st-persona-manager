@@ -209,8 +209,7 @@ export const STRINGS = deepFreeze({
         // [⋯] beside a version row: the screen reader hears which version's tools.
         versionToolsAria: name => `버전 "${name}" 관리`,
         chipAll: '전체',
-        // Opens the group checkboxes; not called edit, which is the manager's tab name, nor the bare
-        // word the footer shortcut carries.
+        // Opens the group checkboxes; not called edit, which is the manager's tab name.
         groupEditToggle: '그룹 지정',
         editModeHint: '그룹 지정 중: 페르소나 누르기 → 그룹 체크',
         editModeEnd: '그룹 지정 종료',
@@ -244,13 +243,10 @@ export const STRINGS = deepFreeze({
         newGroupPlaceholder: '새 그룹',
         sortCaption: '정렬:',
         rosterUnavailable: '페르소나 목록 불러오기 실패',
-        footerAssets: '에셋',
-        footerCompose: '편집',
-        footerVersions: '버전',
-        footerHistory: '이력',
-        footerGroups: '그룹',
-        footerSearch: '검색',
-        footerAria: tab => `관리자 화면: ${tab}`,
+        // The current block's way into the manager, and the list's [⋯].
+        openManager: '편집',
+        openManagerAria: '관리자 화면 열기',
+        rosterToolsAria: '목록 도구: 정렬, 보기, 선택, 그룹 지정',
         // A closed fold's summary, and the row being switched to.
         foldCount: n => `${n}개`,
         foldAuto: '자동',
@@ -863,8 +859,6 @@ export const STRINGS = deepFreeze({
         showToastsHint: '끄면 완료와 안내 알림 숨김. 오류와 경고는 계속 표시',
         quickCloseOnSwitch: '전환 후 패널 닫기',
         quickCloseOnSwitchHint: '끄면 빠른 패널에서 페르소나를 전환한 뒤에도 패널 유지',
-        showQuickFooter: '바로가기 줄 표시',
-        showQuickFooterHint: '끄면 빠른 패널 아래의 관리자 바로가기 여섯 칸 숨김. 관리자는 설정의 [관리자 열기]로 진입',
         showItemPreview: '본문 미리보기 줄 표시',
         showItemPreviewHint: '끄면 편집 탭 항목마다 있는 본문 한 줄 미리보기 숨김',
         showQuickBar: '입력창 아이콘 표시',

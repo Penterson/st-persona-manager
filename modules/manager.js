@@ -32,7 +32,7 @@ import {
     describeSelection, selectionSaved, rememberCombo, peekCombo, clearCombo, restoreCombo,
 } from './quickbar-pure.js';
 import {
-    closePanel, openPanel, isPanelOpen, notify, askConfirm, askChoice, askText, askName,
+    closePanel, notify, askConfirm, askChoice, askText, askName,
     thumbnailUrl, markedText, pagerRow, applyShapeClass, listUi, searchRow, rankByQuery, filterChips,
     applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, notifyBoundImageApplied, adoptModeRow,
     scheduleAutoName, cancelAutoName, releaseToasts, reportCommit, personaTileOf, takeDropMark, deletePersonas,
@@ -179,8 +179,6 @@ function listQuery(key) {
 function resetLists() {
     for (const ui of Object.values(lists)) Object.assign(ui, listUi());
 }
-// Whether the quick panel was open when this screen opened; only then is it reopened on close.
-let fromQuickPanel = false;
 
 // Every redraw goes through here: at most one per frame, held while a field has focus.
 function scheduleDraw() {
@@ -211,7 +209,6 @@ function openManager(tab) {
         return;
     }
     // Two modal dialogs would leave the user tapping the wrong one, so the panel closes.
-    fromQuickPanel = isPanelOpen();
     closePanel();
 
     managerTab = wanted;
@@ -328,11 +325,9 @@ async function requestClose() {
     if (kept) notify('info', STRINGS.manager.draftKept);
 }
 
-// Steps back to the quick panel when that is where the user came from, unless the panel is
-// off or there is no persona.
-function closeManager(reopenPanel = true) {
-    const returnToPanel = reopenPanel && fromQuickPanel;
-    fromQuickPanel = false;
+// Closes to the chat. It used to step back to the quick panel it was opened from, which then
+// took a second tap to close.
+function closeManager() {
     runCleanups(screenCleanups);
     // Before the host goes, which may hold SillyTavern's toast container.
     releaseToasts();
@@ -363,12 +358,6 @@ function closeManager(reopenPanel = true) {
     drawTask.cancel();
     stickyTask.cancel();
     panelFit.cancel();
-
-    // Last, after full teardown: openPanel opens a modal dialog of its own.
-    if (!returnToPanel) return;
-    const s = getState();
-    if (!s || s.settings?.showQuickBar === false || !s.avatar) return;
-    openPanel();
 }
 
 /* Target and guards */
@@ -5258,8 +5247,7 @@ export function mountManager() {
 }
 
 export function unmountManager() {
-    // Teardown: no quick panel reopen.
-    closeManager(false);
+    closeManager();
     runCleanups(cleanups);
     clearDrafts();
     clearUndo();

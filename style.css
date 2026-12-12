@@ -407,8 +407,22 @@
     padding-top: 6px;
 }
 
-/* Five controls on one line; 4px gaps fit them on a 411px phone. The box clips, so the 3px top
-   padding keeps the buttons' upward reach. */
+/* Search and [⋯] at the right end of the heading line. */
+.pm-quickbar-rosterhead-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+}
+
+.pm-quickbar-rosterhead-tools > .pm-quickbar-btn {
+    font-size: var(--mainFontSize, 15px);
+    letter-spacing: 0;
+    text-transform: none;
+}
+
+/* Behind [⋯]: sort, view, select and group assignment on one line; 4px gaps fit them on a 411px
+   phone. The box clips, so the 3px top padding keeps the buttons' upward reach. */
 .pm-quickbar-rosterhead-controls {
     display: flex;
     align-items: center;
@@ -2135,46 +2149,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     .pm-dragging { opacity: 0.7; }
 }
 
-/* Six shortcuts into the manager's tabs, pinned to the bottom in one row of six equal cells; the
-   footer is a size container for the font cap below. */
-.pm-quickbar-footer {
-    container-type: inline-size;
-    display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 0;
-    border-top: var(--pm-rule-strong);
-    position: sticky;
-    bottom: 0;
-    z-index: 2;
-    background-color: var(--pm-on-mass);
-}
-
-.pm-quickbar-footer .pm-quickbar-btn {
-    border: none;
-    border-left: var(--pm-rule);
-    min-height: 36px;
-    padding: 2px;
-    font-weight: 500;
-    /* Six cells of two letters plus 5px of padding and rule each always fit, so no label breaks
-       inside a word: only a large font on a narrow phone (20px at 280px wide) is scaled down. */
-    font-size: min(1em, calc(100cqi / 12 - 3px));
-}
-
-/* No reach: the cells tile the row. */
-.pm-quickbar-footer .pm-quickbar-btn::before {
-    content: none;
-}
-
-.pm-quickbar-footer .pm-quickbar-btn:first-child { border-left: none; }
-
-.pm-quickbar-footer .pm-quickbar-btn:last-child {
-    min-width: 0;
-    white-space: normal;
-}
-
 /* While typing on a touch screen (pm-typing, set by quickbar.js and manager.js) the keyboard
-   leaves little height: the shortcuts and the section band step aside for the text. */
-.pm-quickbar-panel.pm-typing .pm-quickbar-footer,
+   leaves little height: the section band steps aside for the text. */
 .pm-manager-panel.pm-typing .pm-band {
     display: none;
 }
@@ -2561,8 +2537,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     scroll-padding-bottom: 72px;
 }
 
-/* No doubled rule above the footer, nor under the last group when the footer is switched off. */
-.pm-quickbar-group:has(+ .pm-quickbar-footer),
+/* The last group ends on the panel's own edge. */
 .pm-quickbar-group:last-child {
     border-bottom: none;
 }

@@ -353,10 +353,10 @@ function resetPanelState() {
     selectMode = false;
     selectedAvatars = [];
     expandedAvatar = null;
+    rosterToolsOpen = false;
     lastMissing = null;
 }
 
-// Exported so closing the manager steps back to this panel.
 export function openPanel() {
     if (document.getElementById(PANEL_ID)) return;
     // A new panel element has none of the old one's inline geometry.
@@ -1492,6 +1492,12 @@ function currentGroup(ctx, s) {
         () => { void copyAndSay(storedDescription(getState()?.avatar ?? null)); }, !!s.avatar);
     copy.setAttribute('aria-label', STRINGS.common.copyDescriptionAria);
     row.append(asIcon(copy));
+    // The one way from the panel into the manager: its edit tab, on the persona in use.
+    const manage = button('pm-quickbar-btn pm-quickbar-manage', STRINGS.quick.openManager, () => {
+        if (!requestManager('compose')) notify('info', STRINGS.quick.managerMissing);
+    });
+    manage.setAttribute('aria-label', STRINGS.quick.openManagerAria);
+    row.append(manage);
     box.append(row);
     if (s.persona) {
         // A section that fell out of the prompt has to be visible here.
@@ -2351,6 +2357,26 @@ function personaTile(ctx, entry, s, named) {
     return tile;
 }
 
+// The list's [⋯]: its sort, view, select and group-assignment row, shut again with the panel.
+let rosterToolsOpen = false;
+
+// Shutting the row also ends a mode that is on, whose toggle would go out of reach with it.
+function rosterToolsButton(shown) {
+    const btn = button('pm-quickbar-btn pm-quickbar-rostermore', '⋯', () => {
+        rosterToolsOpen = !shown;
+        if (shown) {
+            editMode = false;
+            expandedAvatar = null;
+            selectMode = false;
+            selectedAvatars = [];
+        }
+        scheduleDraw();
+    });
+    btn.setAttribute('aria-label', STRINGS.quick.rosterToolsAria);
+    btn.setAttribute('aria-expanded', shown ? 'true' : 'false');
+    return btn;
+}
+
 // Set when the roster's search opens, cleared by the draw that focuses the field.
 let focusRosterSearch = false;
 
@@ -2525,22 +2551,29 @@ function rosterGroup(ctx, s, writable) {
     }
 
     const box = el('div', 'pm-quickbar-group');
-    // The five controls get their own line: beside the heading they do not fit.
+    /* The heading line carries what the list is used with every time: search, and [⋯] for the
+       rest (sort, view, select, group assignment), which sat above the list at all times. */
     const head = el('div', 'pm-quickbar-head pm-quickbar-rosterhead');
     // Its own class lets the label refuse to shrink (it wrapped mid-word on phones).
     head.append(el('span', 'pm-quickbar-headlabel', STRINGS.quick.headPersona));
+    // A mode that is on keeps its toggle in reach.
+    const toolsShown = rosterToolsOpen || selectMode || editMode;
+    const headTools = el('div', 'pm-quickbar-rosterhead-tools');
+    headTools.append(searchToggleButton(), rosterToolsButton(toolsShown));
+    head.append(headTools);
     box.append(head);
-    const controls = el('div', 'pm-quickbar-rosterhead-controls');
-    const { sortBy, rosterViewMode } = s.root?.settings ?? {};
-    controls.append(rosterSelect(SORT_KEYS.map(key => [key, sortLabel(key)]), SORT_KEYS.includes(sortBy) ? sortBy : 'name',
-        STRINGS.quick.sortCaption, writable, value => setRosterSetting('sortBy', value, true)));
-    controls.append(rosterSelect(VIEW_MODES.map(key => [key, STRINGS.quick.viewNames[key]]),
-        VIEW_MODES.includes(rosterViewMode) ? rosterViewMode : 'list', STRINGS.quick.viewCaption, writable,
-        value => setRosterSetting('rosterViewMode', value, false)));
-    controls.append(searchToggleButton());
-    controls.append(selectToggleButton(writable));
-    controls.append(editToggleButton(writable));
-    box.append(controls);
+    if (toolsShown) {
+        const controls = el('div', 'pm-quickbar-rosterhead-controls');
+        const { sortBy, rosterViewMode } = s.root?.settings ?? {};
+        controls.append(rosterSelect(SORT_KEYS.map(key => [key, sortLabel(key)]), SORT_KEYS.includes(sortBy) ? sortBy : 'name',
+            STRINGS.quick.sortCaption, writable, value => setRosterSetting('sortBy', value, true)));
+        controls.append(rosterSelect(VIEW_MODES.map(key => [key, STRINGS.quick.viewNames[key]]),
+            VIEW_MODES.includes(rosterViewMode) ? rosterViewMode : 'list', STRINGS.quick.viewCaption, writable,
+            value => setRosterSetting('rosterViewMode', value, false)));
+        controls.append(selectToggleButton(writable));
+        controls.append(editToggleButton(writable));
+        box.append(controls);
+    }
     if (editMode) box.append(modeLine());
     // The bulk bar is built after the list, which works out what select-all covers.
     const bulkSlot = selectMode ? el('div') : null;
@@ -2570,29 +2603,6 @@ function rosterGroup(ctx, s, writable) {
     box.append(container);
     fillRosterList(container, view);
     if (bulkSlot) bulkSlot.replaceWith(bulkBar(writable));
-    return box;
-}
-
-function footer() {
-    const box = el('div', 'pm-quickbar-footer');
-    // One shortcut per manager tab; search opens compose with its search row open. Search, the
-    // long label, stays last: style.css sizes the last cell to its label.
-    const SHORTCUTS = [
-        [STRINGS.quick.footerCompose, 'compose', false],
-        [STRINGS.quick.footerVersions, 'versions', false],
-        [STRINGS.quick.footerHistory, 'history', false],
-        [STRINGS.quick.footerAssets, 'assets', false],
-        [STRINGS.quick.footerGroups, 'labels', false],
-        [STRINGS.quick.footerSearch, 'compose', true],
-    ];
-    for (const [label, tab, search] of SHORTCUTS) {
-        const btn = button('pm-quickbar-btn', label, () => {
-            if (!requestManager(tab, search)) notify('info', STRINGS.quick.managerMissing);
-        });
-        // The bare tab word says nothing about leaving this panel.
-        btn.setAttribute('aria-label', STRINGS.quick.footerAria(label));
-        box.append(btn);
-    }
     return box;
 }
 
@@ -2649,8 +2659,6 @@ function drawPanel() {
             : [['adopt', () => adoptGroup(s, writable)]];
         for (const [name, build] of [
             ['current', () => currentGroup(ctx, s)], ...middle, ['roster', () => rosterGroup(ctx, s, writable)],
-            // The setting 바로가기 줄 표시.
-            ...(s.settings?.showQuickFooter === false ? [] : [['footer', () => footer()]]),
         ]) {
             try {
                 const node = build();

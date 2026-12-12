@@ -73,9 +73,15 @@ async function showFolds(page) {
     await page.waitForTimeout(120);
 }
 
-async function openPanel(page) {
+// The list's sort, view, select and group-assignment row sits behind [⋯] (0.4.4) and shuts with
+// the panel; the tour opens it with the panel, as its checks reach for those controls.
+async function openPanel(page, { tools = true } = {}) {
     await page.click('#pm-quickbar');
     await page.waitForTimeout(150);
+    if (tools && !(await page.locator('.pm-quickbar-rosterhead-controls').count()) && await page.locator('.pm-quickbar-rostermore').count()) {
+        await page.locator('.pm-quickbar-rostermore').click();
+        await page.waitForTimeout(100);
+    }
 }
 
 // Opens a fold head if it is closed. The open state is a stored setting, so a
@@ -105,9 +111,17 @@ async function adopt(page) {
     }
 }
 
+// The current block's [편집] is the panel's one way into the manager (0.4.4); another tab is
+// one more tap on the manager's own tab row.
 async function openManager(page, tab = '편집') {
-    await page.locator('.pm-quickbar-footer .pm-quickbar-btn', { hasText: tab }).click();
+    // A closed manager leaves no panel behind, so a scene that goes back in opens the panel first.
+    if (!(await page.locator('#pm-quickbar-panel').count())) await openPanel(page);
+    await page.locator('.pm-quickbar-manage').click();
     await page.waitForTimeout(250);
+    if (tab !== '편집') {
+        await page.locator('.pm-manager-tab', { hasText: tab }).click();
+        await page.waitForTimeout(200);
+    }
 }
 
 // A press that takes a human amount of time. Playwright's click is faster than
@@ -461,11 +475,11 @@ async function tour(width, label, light) {
         await page.locator('.pm-quickbar-modeline').count() === 0 && await groupToggle.count() === 0 && await page.locator('.pm-quickbar-labeleditor').count() === 0);
     await shot('03-panel-group');
 
-    await pressDuringRedraw(page, page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: '검색' }).first());
+    await pressDuringRedraw(page, page.locator('.pm-quickbar-rosterhead-tools .pm-quickbar-btn', { hasText: '검색' }).first());
     expect(`${label} a button pressed while the panel redraws still works`, await page.locator('.pm-search-input').count() === 1);
     // After a lost tap the tour goes on, so the checks below still run.
     if (!(await page.locator('.pm-search-input').count())) {
-        await page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: '검색' }).first().click();
+        await page.locator('.pm-quickbar-rosterhead-tools .pm-quickbar-btn', { hasText: '검색' }).first().click();
         await page.waitForTimeout(100);
     }
     await page.fill('.pm-search-input', 'bob');
@@ -480,8 +494,7 @@ async function tour(width, label, light) {
         const settle = () => new Promise(resolve => setTimeout(resolve, 150));
         const read = () => {
             const panel = document.getElementById('pm-quickbar-panel');
-            const foot = panel.querySelector('.pm-quickbar-footer');
-            return { typing: panel.classList.contains('pm-typing'), max: panel.style.maxHeight, footer: getComputedStyle(foot).display };
+            return { typing: panel.classList.contains('pm-typing'), max: panel.style.maxHeight };
         };
         document.querySelector('.pm-search-input').focus();
         Object.defineProperty(vv, 'height', { configurable: true, get: () => Math.round(full * 0.55) });
@@ -495,12 +508,12 @@ async function tour(width, label, light) {
         return { full, up, down };
     });
     if (width < 600) {
-        expect(`${label} the keyboard up gives the panel the visible height and drops the footer`,
-            room.up.typing && room.up.footer === 'none' && room.up.max === `${Math.round(room.full * 0.55) - 24}px`, room);
-        expect(`${label} the keyboard put away brings the footer back while the field keeps focus`,
-            !room.down.typing && room.down.footer !== 'none' && room.down.focused && room.down.max === `${Math.round(room.full * 0.7)}px`, room);
+        expect(`${label} the keyboard up gives the panel the visible height`,
+            room.up.typing && room.up.max === `${Math.round(room.full * 0.55) - 24}px`, room);
+        expect(`${label} the keyboard put away brings the usual height back while the field keeps focus`,
+            !room.down.typing && room.down.focused && room.down.max === `${Math.round(room.full * 0.7)}px`, room);
     } else {
-        expect(`${label} a mouse screen keeps its layout while typing`, !room.up.typing && room.up.footer !== 'none', room);
+        expect(`${label} a mouse screen keeps its layout while typing`, !room.up.typing, room);
     }
     await page.selectOption('.pm-quickbar-rosterhead-controls select >> nth=1', 'tilesNamed');
     await page.waitForTimeout(150);
@@ -1209,7 +1222,8 @@ async function tour(width, label, light) {
     await page.waitForTimeout(200);
     await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
     await page.waitForTimeout(200);
-    expect(`${label} closing the manager returns to the panel`, await page.evaluate(() => !!document.getElementById('pm-quickbar-panel')));
+    expect(`${label} closing the manager goes back to the chat, not to the panel`,
+        await page.evaluate(() => !document.getElementById('pm-quickbar-panel') && !document.getElementById('pm-manager-panel')));
     await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
     expect(`${label} escape closes the panel`, await page.evaluate(() => !document.getElementById('pm-quickbar-panel')));
@@ -2532,45 +2546,6 @@ async function tour(width, label, light) {
     await browser.close();
 }
 
-// The quick panel footer: at the usual size every label keeps one line, and
-// at a large font on a narrow phone the row stays inside the panel with no label past two lines
-// (a label broken inside a word runs to four).
-async function footerFit() {
-    const browser = await chromium.launch(LAUNCH);
-    const measure = async (width, font) => {
-        const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: true, isMobile: true });
-        await page.goto(`http://127.0.0.1:${PORT}/host.html`);
-        await page.evaluate(size => document.documentElement.style.setProperty('--mainFontSize', `${size}px`), font);
-        await page.waitForTimeout(400);
-        await openPanel(page);
-        const result = await page.evaluate(() => {
-            const panel = document.getElementById('pm-quickbar-panel').getBoundingClientRect();
-            const nodes = [...document.querySelectorAll('.pm-quickbar-footer .pm-quickbar-btn')];
-            const cells = nodes.map(cell => cell.getBoundingClientRect());
-            // Lines of each label, from its text's line boxes: grid rows stretch every cell to
-            // one height, so cell heights cannot tell.
-            const lines = nodes.map(cell => {
-                const range = document.createRange();
-                range.selectNodeContents(cell);
-                return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
-            });
-            // Both edges: 0.3.15 aligned the cells to the end, so an overflow cut off the first one.
-            const inside = Math.round(cells[0].left) >= Math.round(panel.left) && Math.round(cells.at(-1).right) <= Math.round(panel.right);
-            return { inside, lines, panel: [Math.round(panel.left), Math.round(panel.right)], cells: [Math.round(cells[0].left), Math.round(cells.at(-1).right)] };
-        });
-        await page.close();
-        return result;
-    };
-    const usual = await measure(411, 15);
-    expect('footer labels keep one line at the usual size', usual.inside && usual.lines.every(n => n === 1), usual);
-    for (const [width, font] of [[320, 20], [320, 24], [280, 20]]) {
-        const large = await measure(width, font);
-        expect(`footer stays inside the panel within two lines at ${font}px type on a ${width}px phone`,
-            large.inside && large.lines.every(n => n <= 2), large);
-    }
-    await browser.close();
-}
-
 // Pinch zoom on a phone. SillyTavern's viewport meta turns zoom off; a browser set to force zoom
 // ignores that, as host.html?zoomable stands for. Zoomed, the manager keeps its geometry (it
 // shrank to the zoomed view and followed every pan, so taps missed), a tap lands on the control
@@ -2601,7 +2576,7 @@ async function pinchZoom() {
         const pause = () => new Promise(resolve => setTimeout(resolve, 250));
         document.getElementById('pm-quickbar').click();
         await pause();
-        [...document.querySelectorAll('.pm-quickbar-footer .pm-quickbar-btn')].find(btn => btn.textContent.includes('편집'))?.click();
+        document.querySelector('.pm-quickbar-manage')?.click();
         await pause();
     });
     const closeScreens = async () => {
@@ -2795,9 +2770,9 @@ async function release043() {
         };
     });
     expect('a failing token counter leaves the current line without a count', failedTokens === 0, failedTokens);
-    expect('the current block shows the description\'s token count between the name and [설명문 복사]',
+    expect('the current block shows the description\'s token count between the name and [설명문 복사], [편집] last',
         tokenLine.text === `토큰 ${tokenLine.expected}` && tokenLine.inside
-        && JSON.stringify(tokenLine.kids) === '["pm-quickbar-current","pm-quickbar-tokens","pm-quickbar-btn"]', tokenLine);
+        && JSON.stringify(tokenLine.kids) === '["pm-quickbar-current","pm-quickbar-tokens","pm-quickbar-btn","pm-quickbar-btn"]', tokenLine);
     expect('the quick panel never calls the blocking token counter', tokenLine.sync === 0 && tokenLine.asyncCalls === 2, tokenLine);
     await shot('panel-tokens');
     await page.evaluate(() => {
@@ -2833,7 +2808,7 @@ async function release043() {
     await page.evaluate(() => document.getElementById('persona-manager_settings')?.scrollIntoView());
     await shot('settings');
     const rows = await page.evaluate(() => {
-        const keys = ['showToasts', 'quickCloseOnSwitch', 'showQuickFooter', 'showItemPreview', 'rosterShowVersionCount'];
+        const keys = ['showToasts', 'quickCloseOnSwitch', 'showItemPreview', 'rosterShowVersionCount'];
         return keys.map(key => {
             const input = document.querySelector(`#persona-manager_settings input[data-pm-key="${key}"]`);
             const row = input?.closest('.pm-settings-label');
@@ -2842,10 +2817,11 @@ async function release043() {
             return input ? { key, checked: input.checked, left: Math.round(rowBox.left), right: Math.round(box.right), size: Math.round(box.width), text: row.textContent } : { key };
         });
     });
-    expect('the three new switches are on, in the display section between 알림 표시 and the list switches',
-        rows.every(row => row.size === 24) && rows.slice(0, 4).every(row => row.checked)
+    expect('the two display switches are on, between 알림 표시 and the list switches, and the shortcut switch is gone',
+        rows.every(row => row.size === 24) && rows.slice(0, 3).every(row => row.checked)
         && rows.every(row => row.left === rows[0].left && row.right === rows[0].right)
-        && rows[1].text.startsWith('전환 후 패널 닫기') && rows[2].text.startsWith('바로가기 줄 표시') && rows[3].text.startsWith('본문 미리보기 줄 표시'), rows);
+        && rows[1].text.startsWith('전환 후 패널 닫기') && rows[2].text.startsWith('본문 미리보기 줄 표시')
+        && await page.locator('#persona-manager_settings input[data-pm-key="showQuickFooter"]').count() === 0, rows);
 
     /* + 항목 추가 sits in the top row and the new item lands at the end of the list: it is brought
        into view with focus on its name. */
@@ -2997,22 +2973,94 @@ async function release043() {
     const closes = await page.evaluate(() => ({ open: !!document.getElementById('pm-quickbar-panel'), name1: window.SillyTavern.getContext().name1 }));
     expect('the switch tapped with the panel closed still lands', !closes.open && closes.name1 === 'Alice', closes);
 
-    /* 바로가기 줄 표시 off: the six cells are not drawn and the list ends on the panel's edge. */
-    await openPanel(page);
-    const footerOn = await page.locator('.pm-quickbar-footer .pm-quickbar-btn').count();
-    await toggle('showQuickFooter');
-    await page.waitForTimeout(200);
-    const noFooter = await page.evaluate(() => {
+    /* 0.4.4, the panel's layout: no shortcut row; the current block's [편집] is the way into the
+       manager; the list's heading line carries 검색 and [⋯], and sort, view, select and group
+       assignment wait behind [⋯]. */
+    const shot44 = name => page.screenshot({ path: path.join(OUT, `phone-044-${name}.png`) });
+    await openPanel(page, { tools: false });
+    const layout = await page.evaluate(() => {
         const panel = document.getElementById('pm-quickbar-panel');
-        const last = panel.querySelector('.pm-scroll').lastElementChild;
-        return { cells: panel.querySelectorAll('.pm-quickbar-footer').length, rule: getComputedStyle(last).borderBottomWidth };
+        const box = panel.getBoundingClientRect();
+        const row = panel.querySelector('.pm-quickbar-currentrow');
+        const manage = row.querySelector('.pm-quickbar-manage');
+        const m = manage.getBoundingClientRect();
+        const copy = row.querySelector('.pm-quickbar-copy').getBoundingClientRect();
+        const head = panel.querySelector('.pm-quickbar-rosterhead');
+        const tools = [...head.querySelectorAll('.pm-quickbar-btn')];
+        const last = tools.at(-1).getBoundingClientRect();
+        const label = head.querySelector('.pm-quickbar-headlabel').getBoundingClientRect();
+        return {
+            footer: panel.querySelectorAll('.pm-quickbar-footer').length,
+            manage: [manage.textContent, manage.getAttribute('aria-label')],
+            manageLast: row.lastElementChild === manage,
+            manageHeight: Math.round(m.height),
+            manageRight: Math.round(box.right - m.right),
+            manageLevel: Math.abs((m.top + m.bottom) / 2 - (copy.top + copy.bottom) / 2) < 1,
+            headTools: tools.map(btn => [btn.textContent, btn.getAttribute('aria-expanded')]),
+            headOneLine: Math.abs((label.top + label.bottom) / 2 - (last.top + last.bottom) / 2) < 6,
+            headRight: Math.round(box.right - last.right),
+            toolHeights: tools.map(btn => Math.round(btn.getBoundingClientRect().height)),
+            controls: panel.querySelectorAll('.pm-quickbar-rosterhead-controls').length,
+            lastRule: getComputedStyle(panel.querySelector('.pm-scroll').lastElementChild).borderBottomWidth,
+        };
     });
-    await shot('no-footer');
-    await toggle('showQuickFooter');
-    await page.waitForTimeout(200);
-    expect('the shortcut row is drawn by default, left out with the switch off, and back with it on',
-        footerOn === 6 && noFooter.cells === 0 && noFooter.rule === '0px'
-        && await page.locator('.pm-quickbar-footer .pm-quickbar-btn').count() === 6, { footerOn, noFooter });
+    await shot44('panel');
+    expect('the panel has no shortcut row, and its last group ends on the panel edge', layout.footer === 0 && layout.lastRule === '0px', layout);
+    expect('[편집] ends the current line, on the gutter, level with [설명문 복사], 36px tall',
+        JSON.stringify(layout.manage) === '["편집","관리자 화면 열기"]' && layout.manageLast && layout.manageRight === 13
+        && layout.manageLevel && layout.manageHeight >= 36 && layout.manageHeight <= 44, layout);
+    expect('the list heading carries 검색 and [⋯] on one line, on the gutter, and the other controls are folded',
+        JSON.stringify(layout.headTools) === '[["검색",null],["⋯","false"]]' && layout.headOneLine && layout.headRight === 13
+        && layout.toolHeights.every(h => h === 36) && layout.controls === 0, layout);
+    const more = page.locator('.pm-quickbar-rostermore');
+    await more.click();
+    await page.waitForTimeout(150);
+    const unfolded = await page.evaluate(() => {
+        const row = document.querySelector('.pm-quickbar-rosterhead-controls');
+        return {
+            kids: row ? [...row.children].map(node => (node.tagName === 'SELECT' ? 'select' : node.textContent)) : null,
+            fits: !!row && row.scrollWidth <= row.clientWidth,
+            expanded: document.querySelector('.pm-quickbar-rostermore')?.getAttribute('aria-expanded'),
+        };
+    });
+    await shot44('panel-tools');
+    expect('[⋯] unfolds sort, view, 선택 and 그룹 지정 on one line',
+        JSON.stringify(unfolded.kids) === '["select","select","선택","그룹 지정"]' && unfolded.fits && unfolded.expanded === 'true', unfolded);
+    // A mode that is on keeps the row; shutting the row ends the mode.
+    await page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: /^선택$/ }).click();
+    await page.waitForTimeout(150);
+    const selecting = await page.locator('.pm-quickbar-bulk').count();
+    await more.click();
+    await page.waitForTimeout(150);
+    const shut = await page.evaluate(() => ({
+        controls: document.querySelectorAll('.pm-quickbar-rosterhead-controls').length,
+        bulk: document.querySelectorAll('.pm-quickbar-bulk').length,
+        picked: document.querySelectorAll('[role="checkbox"][data-pm-avatar]').length,
+    }));
+    expect('shutting [⋯] folds the row and ends select mode', selecting === 1 && shut.controls === 0 && shut.bulk === 0 && shut.picked === 0, { selecting, shut });
+    await more.click();
+    await page.waitForTimeout(100);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await openPanel(page, { tools: false });
+    expect('the unfolded row shuts with the panel', await page.locator('.pm-quickbar-rosterhead-controls').count() === 0);
+    // Into the manager and out again: closing lands on the chat, with no panel to close after it.
+    await page.locator('.pm-quickbar-manage').click();
+    await page.waitForTimeout(250);
+    const inManager = await page.evaluate(() => ({
+        manager: !!document.getElementById('pm-manager-panel'), panel: !!document.getElementById('pm-quickbar-panel'),
+        tab: document.querySelector('.pm-manager-tab-active')?.textContent ?? null,
+    }));
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+    const afterClose = await page.evaluate(() => ({
+        manager: !!document.getElementById('pm-manager-panel'), panel: !!document.getElementById('pm-quickbar-panel'),
+        dialogs: document.querySelectorAll('dialog[open]').length,
+    }));
+    expect('[편집] opens the manager on its edit tab in place of the panel',
+        inManager.manager && !inManager.panel && inManager.tab === '편집', inManager);
+    expect('closing the manager lands on the chat, with no panel left to close',
+        !afterClose.manager && !afterClose.panel && afterClose.dialogs === 0, afterClose);
     expect('0.4.3 scenes raise no console or page errors', errors.length === 0, errors);
     await browser.close();
 }
@@ -3021,7 +3069,6 @@ await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
     await tour(1280, 'desktop', true);
-    await footerFit();
     await pinchZoom();
     await release043();
 } finally {
