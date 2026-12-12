@@ -106,7 +106,8 @@
             await eventSource.emit(event_types.PERSONA_DELETED, { avatarId: key, name });
             return;
         }
-        if (command === 'persona-set' && args.mode === undefined) {
+        // mode=temp is setNameCallback's setUserName(name): the name alone, no lookup.
+        if (command === 'persona-set' && (args.mode === undefined || args.mode === 'temp')) {
             name1 = String(value ?? '').trim();
             return;
         }
@@ -164,9 +165,22 @@
         await eventSource.emit(event_types.USER_MESSAGE_RENDERED, index);
         return { index, force_avatar: chat[index]?.force_avatar };
     };
+    /* What SillyTavern 1.19.1 does when greeting `id` of message 0 is shown: mes takes the swipe
+       with its macros resolved (the swipes keep the card's raw text), the message is drawn, then
+       MESSAGE_SWIPED is announced. */
+    window.__showGreeting = async id => {
+        const first = chat[0];
+        first.swipe_id = id;
+        first.mes = String(first.swipes[id]).replace(/\{\{user\}\}|<USER>/gi, name1).replace(/\{\{char\}\}|<BOT>/gi, 'Char');
+        const node = document.querySelector('#chat [mesid="0"] .mes_text');
+        if (node) node.textContent = first.mes;
+        await eventSource.emit(event_types.MESSAGE_SWIPED, 0);
+    };
+    // The home screen on request (window.__homeScreen): no character, the neutral assistant's name.
     const ctxOf = () => ({
-        eventSource, event_types, powerUserSettings, extensionSettings, chat, name1, name2: 'Char',
-        characters, characterId: 0, chatId: 'Char - 2026-12-06',
+        eventSource, event_types, powerUserSettings, extensionSettings, chat, name1,
+        name2: window.__homeScreen ? 'Assistant' : 'Char',
+        characters, characterId: window.__homeScreen ? undefined : 0, chatId: 'Char - 2026-12-06',
         chatMetadata,
         // Saved at once here; SillyTavern's saves the whole chat a moment later.
         saveMetadataDebounced() { window.__metadataSaves++; saveChatFile(); },
@@ -234,6 +248,27 @@
         const show = kind => msg => { log.push([kind, msg]); const t = document.createElement('div'); t.className = 'toast'; t.textContent = `${kind}: ${msg}`; document.getElementById('toast-container')?.append(t); setTimeout(() => t.remove(), 3000); };
         return { info: show('info'), success: show('success'), warning: show('warning'), error: show('error') };
     })();
+    // The async clipboard, stubbed: the last text written is kept. __clipboardOff() takes it away,
+    // as on an insecure origin, and counts document.execCommand('copy') calls instead.
+    const stubClipboard = value => Object.defineProperty(navigator, 'clipboard', { configurable: true, value });
+    stubClipboard({ writeText: async text => { window.__copied = String(text); } });
+    window.__copied = null;
+    window.__execCopies = [];
+    window.__clipboardOff = () => {
+        stubClipboard(undefined);
+        const real = document.execCommand.bind(document);
+        document.execCommand = command => {
+            const field = document.activeElement;
+            const result = real(command);
+            window.__execCopies.push({
+                command, result, tag: field?.tagName ?? null, text: field?.value ?? null,
+                inHost: !!field?.closest?.('dialog[open]'),
+                selected: field ? field.selectionEnd - field.selectionStart : 0,
+            });
+            return result;
+        };
+        return () => { document.execCommand = real; stubClipboard({ writeText: async text => { window.__copied = String(text); } }); };
+    };
     // Intercept network calls the extension makes.
     const realFetch = window.fetch.bind(window);
     window.__fetches = [];

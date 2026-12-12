@@ -328,6 +328,29 @@ export function getPersona(root, avatarId) {
     return root?.personas?.[avatarId] ?? null;
 }
 
+/* What an imported file cannot know about the server, taken from the live root for personas in
+   both: the avatar backup's record and the picture folder's key. A persona the file leaves out
+   gets nothing. Answers how many records were filled. */
+export function carryServerFacts(imported, live) {
+    let carried = 0;
+    for (const [avatarId, persona] of Object.entries(imported?.personas ?? {})) {
+        if (!persona || typeof persona !== 'object') continue;
+        const kept = Object.hasOwn(live?.personas ?? {}, avatarId) ? live.personas[avatarId] : null;
+        if (!kept || typeof kept !== 'object') continue;
+        let filled = false;
+        if (!persona.avatarBackup && kept.avatarBackup) {
+            persona.avatarBackup = structuredClone(kept.avatarBackup);
+            filled = true;
+        }
+        if (!persona.assetFolderKey && kept.assetFolderKey) {
+            persona.assetFolderKey = kept.assetFolderKey;
+            filled = true;
+        }
+        if (filled) carried += 1;
+    }
+    return carried;
+}
+
 export function findVersion(persona, versionId) {
     const versions = persona?.versions;
     return Array.isArray(versions) ? versions.find(entry => entry?.id === versionId) ?? null : null;

@@ -117,6 +117,13 @@ export function keepChatKey(chatMetadata, avatar, key) {
     return true;
 }
 
+/* Whether a pick has to wait for the folder's listing: with files chosen and none listed (the
+   listing is in flight or failed) every file drops out of the candidates, and a pick would
+   overwrite the chat's kept picture and the shuffle deck. */
+export function cycleAwaitsListing(rawCycle, listed) {
+    return !listed && normalizeCycle(rawCycle).files.length > 0;
+}
+
 /* The picture a message sent as the persona should show, or null to leave SillyTavern's stamp.
    Answers { url, deck } with deck set when the shuffle's state moved, and chatKey set when the
    chat's picture was picked anew. */

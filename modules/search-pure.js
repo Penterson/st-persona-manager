@@ -145,7 +145,8 @@ export function scoreOf(text, term) {
         if (isSubsequence(tc, qc)) return S_CHO_GAP;
     }
     if (isSubsequence(t, qn)) return S_GAP;
-    const limit = qn.length >= 5 ? 2 : (qn.length >= 2 ? 1 : 0);
+    // No typo tier under three characters: one edit there is half the query.
+    const limit = qn.length >= 5 ? 2 : (qn.length >= 3 ? 1 : 0);
     if (limit > 0 && qn.length <= t.length + limit) {
         const d = approxDistance(t, qn);
         if (d <= limit) return S_TYPO - d * 5;

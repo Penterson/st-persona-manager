@@ -93,6 +93,123 @@ export function runCleanups(list) {
     }
 }
 
+/* Clipboard */
+
+/* Copies text; answers a promise of whether it landed. Call it straight from the tap handler, with
+   no await before it: the fallback needs the gesture. On an insecure origin (a phone opening
+   SillyTavern over a LAN http address) navigator.clipboard does not exist, so the textarea path is
+   the main one there. host is the open pm dialog: under showModal body is inert and a field on it
+   cannot take the selection. env stands in for the globals in tests. */
+export function copyText(text, host, env = globalThis) {
+    const value = String(text ?? '');
+    const viaField = () => {
+        try { return copyViaField(value, host, env.document); } catch { return false; }
+    };
+    try {
+        const clip = env.isSecureContext ? env.navigator?.clipboard : null;
+        if (clip && typeof clip.writeText === 'function') {
+            return Promise.resolve(clip.writeText(value)).then(() => true, viaField);
+        }
+    } catch { /* falls through to the field */ }
+    return Promise.resolve(viaField());
+}
+
+function copyViaField(value, host, doc) {
+    if (!doc || typeof doc.execCommand !== 'function') return false;
+    const parent = host?.isConnected ? host : doc.body;
+    if (!parent) return false;
+    const field = doc.createElement('textarea');
+    field.value = value;
+    // Read-only and inputmode none: the selection is taken without raising the keyboard.
+    field.readOnly = true;
+    field.setAttribute('inputmode', 'none');
+    field.setAttribute('aria-hidden', 'true');
+    field.tabIndex = -1;
+    // 16px, or the browser zooms into a focused field.
+    field.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;';
+    const before = doc.activeElement;
+    parent.append(field);
+    try {
+        field.focus({ preventScroll: true });
+        field.select();
+        field.setSelectionRange(0, value.length);
+        return doc.execCommand('copy') === true;
+    } finally {
+        field.remove();
+        try { before?.focus?.({ preventScroll: true }); } catch { /* focus is best effort */ }
+    }
+}
+
+/* The panel ground. style.css takes the theme's blur tint at full alpha as the ground and the body
+   colour as the ink. A translucent light tint over a dark page (or the reverse) then gives a ground
+   the ink cannot be read on, so that case is composited here and set inline. */
+
+const GROUND_CONTRAST = 4.5;
+
+// An rgb()/rgba()/color(srgb)/hex colour as { r, g, b, a } (channels 0..255), or null.
+export function parseColor(text) {
+    const source = String(text ?? '').trim().toLowerCase();
+    const hex = /^#([0-9a-f]{3,8})$/.exec(source)?.[1];
+    if (hex && [3, 4, 6, 8].includes(hex.length)) {
+        const wide = hex.length <= 4 ? [...hex].map(digit => digit + digit).join('') : hex;
+        const at = index => parseInt(wide.slice(index * 2, index * 2 + 2), 16);
+        return { r: at(0), g: at(1), b: at(2), a: wide.length === 8 ? at(3) / 255 : 1 };
+    }
+    const fn = /^(rgba?|color)\(([^()]*)\)$/.exec(source);
+    if (!fn) return null;
+    const unit = fn[1] === 'color';
+    const parts = fn[2].replace(/[,/]/g, ' ').split(/\s+/).filter(Boolean);
+    if (unit && parts.shift() !== 'srgb') return null;
+    if (parts.length !== 3 && parts.length !== 4) return null;
+    const number = (part, percentOf) => (part.endsWith('%') ? parseFloat(part) / 100 * percentOf : parseFloat(part));
+    const [r, g, b] = parts.slice(0, 3).map(part => number(part, 255) * (unit && !part.endsWith('%') ? 255 : 1));
+    const a = parts.length === 4 ? number(parts[3], 1) : 1;
+    if (![r, g, b, a].every(Number.isFinite)) return null;
+    const clamp = (value, max) => Math.min(max, Math.max(0, value));
+    return { r: clamp(r, 255), g: clamp(g, 255), b: clamp(b, 255), a: clamp(a, 1) };
+}
+
+function luminance({ r, g, b }) {
+    const linear = value => {
+        const c = value / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+}
+
+// WCAG contrast ratio of two opaque colours.
+export function contrastOf(one, other) {
+    const [low, high] = [luminance(one), luminance(other)].sort((x, y) => x - y);
+    return (high + 0.05) / (low + 0.05);
+}
+
+/* The opaque ground for a tint and an ink (CSS colour texts), or null to keep style.css's own: an
+   opaque tint, one whose colour at full alpha already reads against the ink (every stock theme),
+   or a colour that does not parse. Otherwise the tint over black or white, whichever the ink reads
+   on, and that base itself when even the mix falls short. */
+export function opaqueGround(tintText, inkText) {
+    const tint = parseColor(tintText);
+    const ink = parseColor(inkText);
+    if (!tint || !ink || tint.a >= 1) return null;
+    if (contrastOf(tint, ink) >= GROUND_CONTRAST) return null;
+    const black = { r: 0, g: 0, b: 0 };
+    const white = { r: 255, g: 255, b: 255 };
+    const base = contrastOf(black, ink) >= contrastOf(white, ink) ? black : white;
+    const over = channel => Math.round(tint[channel] * tint.a + base[channel] * (1 - tint.a));
+    const mixed = { r: over('r'), g: over('g'), b: over('b') };
+    const ground = contrastOf(mixed, ink) >= GROUND_CONTRAST ? mixed : base;
+    return `rgb(${ground.r}, ${ground.g}, ${ground.b})`;
+}
+
+// Sets (or clears) the composited ground on a .pm-panel or .pm-settings node already in the page.
+export function applyGround(node) {
+    if (!node?.style || typeof getComputedStyle !== 'function') return;
+    const theme = getComputedStyle(node);
+    const ground = opaqueGround(theme.getPropertyValue('--SmartThemeBlurTintColor'), theme.getPropertyValue('--SmartThemeBodyColor'));
+    if (ground) node.style.setProperty('--pm-on-mass', ground);
+    else node.style.removeProperty('--pm-on-mass');
+}
+
 /* Modal hosts. Every screen rides a top-layer <dialog>: some themes transform an ancestor,
    which breaks position: fixed, and the top layer ignores ancestor transforms. */
 
@@ -112,6 +229,8 @@ export function openHost(id, className, children, onCancel, cleanups) {
     host.addEventListener('cancel', e => { e.preventDefault(); onCancel(); });
     host.append(...children);
     document.body.append(host);
+    // Per open, so a theme change is picked up.
+    for (const child of children) if (child?.classList?.contains('pm-panel')) applyGround(child);
     const modal = showHost(host);
     // Focus starts neutral, not on the first control.
     try { host.focus(); } catch { /* focus is best effort */ }

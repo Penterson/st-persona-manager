@@ -203,6 +203,33 @@
     color: var(--SmartThemeQuoteColor);
 }
 
+/* The current persona's line with [설명문 복사] at its right; the name gives way, the button never. */
+.pm-quickbar-currentrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px 8px;
+}
+
+.pm-quickbar-currentrow > .pm-quickbar-current {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pm-quickbar-currentrow > .pm-quickbar-btn {
+    flex: none;
+    min-height: 44px;
+}
+
+/* The header's buttons keep their width; the persona picker beside them shrinks. */
+.pm-manager-header > .pm-manager-btn {
+    flex: none;
+}
+
 .pm-quickbar-note,
 .pm-manager-note {
     padding: 4px 12px 8px;
@@ -319,6 +346,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 6px;
+    padding-top: 6px;
 }
 
 /* Five controls on one line; 4px gaps fit them on a 411px phone. The box clips, so the 3px top
@@ -339,12 +367,12 @@
     display: none;
 }
 
-/* Tighter padding buys the single line and the selects' label room (the buttons stay 46px wide
-   with their two-letter labels); the reach keeps the targets full size. */
+/* Tighter padding buys the single line and the selects' label room (the two-letter buttons are
+   42px wide, 46px with the reach, which keeps the targets full size). */
 .pm-quickbar-rosterhead-controls > .pm-quickbar-btn {
     flex: 0 0 auto;
-    padding-left: 7px;
-    padding-right: 7px;
+    padding-left: 5px;
+    padding-right: 5px;
 }
 
 /* Half of this row's 4px gap horizontally. */
@@ -352,10 +380,15 @@
     inset: -3px -2px;
 }
 
-/* The selects absorb the leftover width, down to a min-width that stays readable. */
+/* The selects absorb the leftover width, down to a min-width that stays readable. The sort
+   select takes the larger share: its longest label is two letters longer than the view's. */
 .pm-quickbar-rosterhead-controls > .pm-quickbar-sort {
-    flex: 1 1 0;
-    min-width: 68px;
+    flex: 4 1 0;
+    min-width: 72px;
+}
+
+.pm-quickbar-rosterhead-controls > .pm-quickbar-sort + .pm-quickbar-sort {
+    flex-grow: 3;
 }
 
 .pm-quickbar-sort {
@@ -489,10 +522,14 @@
     display: none;
 }
 
-/* A column, so the version line stacks under the name. */
+/* A column, so the version line stacks under the name. The row sets the height floor and centres
+   this box against the avatar and the check, with or without a version line. */
 .pm-quickbar-rowtext {
     flex: 1 1 auto;
     min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
 }
 
 .pm-quickbar-rowtop {
@@ -500,7 +537,6 @@
     align-items: baseline;
     gap: 6px;
     min-width: 0;
-    min-height: 52px;
 }
 
 .pm-quickbar-versionbadge {
@@ -1063,6 +1099,11 @@
     padding: 6px 0 0 8px;
 }
 
+/* Straight in a tab body there is no padded section around it. */
+.pm-manager-tabbody > .pm-manager-assetsel {
+    padding: 6px 12px 0;
+}
+
 .pm-manager-upload {
     padding: 6px 12px;
 }
@@ -1220,9 +1261,37 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     font-variant-numeric: tabular-nums;
 }
 
+/* A captioned row of buttons under the data section, hints below the buttons. */
 .pm-settings-actions {
-    padding: 10px 0 2px;
+    padding: 8px 0 6px;
     border-top: var(--pm-rule);
+}
+
+.pm-settings-caption {
+    padding-bottom: 4px;
+    font-size: 0.8em;
+    font-weight: 700;
+    color: var(--pm-muted);
+}
+
+.pm-settings-buttons {
+    padding: 0 0 4px;
+}
+
+/* The deletes that cannot be taken back: their own row under a full-ink rule. */
+.pm-settings-actions.pm-manager-danger {
+    border-top: 1px solid currentColor;
+    margin-top: 12px;
+    padding-top: 8px;
+}
+
+.pm-settings-actions.pm-manager-danger .pm-settings-caption {
+    color: inherit;
+}
+
+/* [관리자 열기], first in the drawer. */
+.pm-settings-open {
+    padding: 8px 0 10px;
 }
 
 /* Revise screen. The wrapper positions the edit popup, which scrolls with its text. */
@@ -1359,9 +1428,116 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     color: var(--pm-muted);
 }
 
-/* The empty state is page-sized for the manager; the quick panel needs it compact. */
-.pm-quickbar-panel .pm-empty {
-    padding: 16px 12px;
+/* A closed fold says what is inside, in plain type beside the tracked capitals of the title. */
+.pm-quickbar-foldsummary {
+    margin-left: 8px;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--pm-muted);
+}
+
+/* Quick panel rows: 48px with a 32px avatar, so more personas fit a phone screen. The manager's
+   persona list keeps the 40px picture. */
+.pm-quickbar-panel .pm-quickbar-row {
+    min-height: 48px;
+    padding-block: 4px;
+}
+
+.pm-quickbar-panel .pm-quickbar-rowimg {
+    width: 32px;
+    height: 32px;
+}
+
+/* The one step an unmanaged persona has, and the row a switch is running for: filled like a
+   picked row. */
+.pm-row.pm-quickbar-primary,
+.pm-row.pm-switching {
+    background: var(--pm-mass);
+    color: var(--pm-on-mass);
+    font-weight: 800;
+}
+
+.pm-row.pm-quickbar-primary:active {
+    background: color-mix(in srgb, var(--pm-mass) 84%, var(--pm-on-mass));
+}
+
+@media (hover: hover) {
+    .pm-row.pm-quickbar-primary:hover { background: color-mix(in srgb, var(--pm-mass) 84%, var(--pm-on-mass)); }
+}
+
+.pm-row.pm-quickbar-primary:focus-visible,
+.pm-row.pm-switching:focus-visible {
+    outline-color: var(--pm-on-mass);
+}
+
+.pm-row.pm-switching .pm-quickbar-versionline,
+.pm-row.pm-switching .pm-quickbar-versionbadge {
+    color: var(--pm-mass-muted);
+}
+
+/* The check column carries the words while the switch runs. */
+.pm-switching .pm-check {
+    font-size: 0.75em;
+    white-space: nowrap;
+}
+
+.pm-quickbar-tile.pm-switching .pm-quickbar-tileimgbox::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 3px var(--pm-mass), inset 0 0 0 4px var(--pm-on-mass);
+    pointer-events: none;
+}
+
+.pm-quickbar-tile.pm-switching .pm-quickbar-tilelabel {
+    background: var(--pm-mass);
+    color: var(--pm-on-mass);
+    font-weight: 800;
+}
+
+/* The row that undoes the last version apply: an ink bar at its left edge. */
+.pm-row.pm-quickbar-undo {
+    border-left: 4px solid currentColor;
+    padding-left: 8px;
+}
+
+/* What 관리 시작 does in the picked mode, under the mode select. */
+.pm-quickbar-adoptresult {
+    padding-top: 0;
+}
+
+/* Group edit's hint and its way out, under the roster controls. */
+.pm-quickbar-modeline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 12px 6px;
+}
+
+.pm-quickbar-modeline > .pm-quickbar-note {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0;
+}
+
+.pm-quickbar-modeline > .pm-quickbar-btn {
+    flex: none;
+    padding-left: 8px;
+    padding-right: 8px;
+}
+
+/* Lines under a banner's message and buttons share the banner's own padding; named as fully as
+   the ink block's note rule below, which would indent them. */
+.pm-quickbar-panel .pm-mass.pm-quickbar-banner > .pm-quickbar-note {
+    padding: 0 0 6px;
+    color: var(--pm-mass-muted);
+}
+
+.pm-quickbar-panel .pm-mass.pm-quickbar-banner > .pm-quickbar-actions + .pm-quickbar-note {
+    padding: 6px 0 0;
 }
 
 /* In the quick panel's ink block each line owns one rhythm above it, so the gaps match. */
@@ -1370,7 +1546,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     padding-bottom: 0;
 }
 
-.pm-quickbar-panel .pm-mass > .pm-quickbar-current,
+.pm-quickbar-panel .pm-mass > .pm-quickbar-currentrow,
 .pm-quickbar-panel .pm-mass > .pm-quickbar-note {
     padding: var(--pm-pair) 12px 0;
 }
@@ -1571,6 +1747,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
    upload row and history detail pad themselves. */
 .pm-manager-tabbody > .pm-manager-actions,
 .pm-manager-picker > .pm-manager-actions,
+.pm-manager-picker > [data-pm-picker-select] > .pm-manager-actions,
 .pm-manager-tabbody > div:not(.pm-manager-upload):not(.pm-manager-historydetail):not(.pm-manager-actionswrap) > .pm-manager-actions,
 .pm-manager-tabbody > .pm-manager-actionswrap,
 .pm-manager-tabbody > div:not(.pm-manager-upload):not(.pm-manager-historydetail) > .pm-manager-actionswrap {
@@ -1976,19 +2153,50 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 /* ── Multi-select ────────────────────────────────────────────────────────────
    A picked row is filled; a checkbox column would cost 44px of a 411px screen. */
 .pm-quickbar-bulk {
+    /* Stays in view while the list scrolls under it; opaque, and under the footer's layer. */
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--pm-on-mass);
     border-top: var(--pm-rule);
     border-bottom: var(--pm-rule-strong);
-    padding: 8px 0 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 12px 8px;
+}
+
+/* Two fixed lines: the count with select-all and the way out, then the actions. */
+.pm-quickbar-bulkrow {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-width: 0;
 }
 
 .pm-quickbar-bulkcount {
-    padding: 0 14px 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-weight: 800;
     letter-spacing: -0.01em;
 }
 
-.pm-quickbar-bulk .pm-manager-actions {
-    padding: 0 12px;
+/* Tighter padding keeps four actions on one line down to 360px. No clipping on the buttons: it
+   would cut their reach. */
+.pm-quickbar-bulkrow > .pm-quickbar-btn {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding-left: 10px;
+    padding-right: 10px;
+}
+
+/* The delete stands apart from the harmless actions. */
+.pm-quickbar-bulkrow > .pm-quickbar-bulkdelete {
+    margin-left: auto;
 }
 
 .pm-row.pm-picked {
@@ -2025,8 +2233,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     border-bottom: var(--pm-rule);
 }
 
-/* A fold after the item list gets the strong region rule. */
-.pm-manager-tabbody > .pm-manager-fold:last-child {
+/* The first fold after the item list gets the strong region rule. */
+.pm-manager-tabbody > .pm-manager-foldfirst {
     border-top: var(--pm-rule-strong);
     margin-top: 4px;
 }
@@ -2263,16 +2471,12 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     background: color-mix(in srgb, var(--pm-on-mass) 12%, transparent);
 }
 
-/* Inner scrollers contain overscroll too, or their end scrolls the panel and the page. */
-.pm-manager-textscroll,
-.pm-manager-editor-text,
-.pm-full-text,
-.pm-revise-input {
-    overscroll-behavior: contain;
-}
+/* Inner scrollers chain to the panel at their end: contained, a field that fills the view traps
+   the drag. .pm-scroll's own contain keeps the page behind still. */
 
 /* --pm-on-mass, the theme's usually translucent blur tint, is forced opaque so type on ink
-   stays readable (fallback at the end). */
+   stays readable (fallback at the end). A translucent tint is composited by applyGround (dom.js),
+   which sets the result inline over this. */
 @supports (color: rgb(from white r g b)) {
     .pm-panel,
     .pm-settings {
@@ -2379,12 +2583,16 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     pointer-events: none;
 }
 
-/* An input's own colour is FieldText unless inherited; accent-color then follows it. */
-.pm-framing-zoom {
+/* SillyTavern styles input[type="range"] (full width, 5px high, solid ground), which a class alone
+   does not outrank. The track stays 5px; the padding makes the 44px target. */
+input[type="range"].pm-framing-zoom {
+    box-sizing: content-box;
     width: min(240px, 100%);
-    min-height: 44px;
-    color: inherit;
-    accent-color: currentColor;
+    height: 5px;
+    min-height: 0;
+    padding: 19.5px 0;
+    background-clip: content-box;
+    box-shadow: none;
 }
 
 /* ── Settings sections ─────────────────────────────────────────────────────── */
@@ -2531,4 +2739,167 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     flex: 1 1 auto;
     min-width: 0;
     max-width: none;
+}
+
+/* ── Edit tab: item rows, folded tools, unsaved marks ──────────────────────── */
+/* The live choice's line: caption, select taking the slack, [편집] at the end. */
+.pm-manager-itempick {
+    gap: 8px;
+    padding-bottom: 2px;
+}
+
+.pm-manager-itempick > .pm-manager-select {
+    text-overflow: ellipsis;
+}
+
+/* One line of the live body; the whole line opens the editor. */
+.pm-manager-preview {
+    box-sizing: border-box;
+    min-height: 32px;
+    padding: 4px 0 8px;
+    font-size: 0.85em;
+    line-height: 20px;
+    color: var(--pm-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.pm-manager-preview:active {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+/* The select-mode bar stays in reach while the list scrolls under it. */
+.pm-manager-tabbody > [data-pm-item-select] {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background-color: var(--pm-on-mass);
+    border-bottom: var(--pm-rule-strong);
+}
+
+/* Folded tools: each button with what it does written under it. */
+.pm-manager-tools {
+    padding: 6px 0 2px;
+}
+
+.pm-manager-tools > .pm-manager-hint {
+    margin-bottom: 8px;
+}
+
+.pm-manager-headingfold {
+    padding: 6px 0 0;
+}
+
+.pm-manager-headingfold .pm-manager-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+}
+
+.pm-manager-headingfold .pm-manager-note {
+    padding-left: 0;
+    padding-right: 0;
+}
+
+.pm-manager-fold > .pm-tag-chips {
+    padding: 6px 0 2px;
+}
+
+/* Full text: the view switch reads as caption plus buttons; clears sit under their boxes. */
+.pm-full-views {
+    align-items: center;
+}
+
+.pm-full-itemclear {
+    display: flex;
+    justify-content: flex-end;
+    margin: 0 0 10px;
+}
+
+.pm-full-clearall {
+    margin-bottom: 12px;
+}
+
+/* The header's picker: the persona name over a line saying whether the chat uses it. */
+.pm-manager-targettext {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+    line-height: 1.25;
+}
+
+/* Two lines at most: beside the header's buttons a phone leaves it about nine characters. */
+.pm-manager-targetsub {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+    font-size: 0.8em;
+    font-weight: 400;
+    opacity: 0.75;
+}
+
+/* The picker's mark on the tile of the persona the chat uses. */
+.pm-manager-tileuse {
+    position: absolute;
+    top: 0;
+    left: 0;
+    padding: 1px 5px;
+    background: var(--pm-mass);
+    color: var(--pm-on-mass);
+    font-size: 0.7em;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+/* A banner's buttons sit under its text, reasons on the left with them. */
+.pm-manager-banner .pm-manager-actionswrap {
+    align-items: flex-start;
+}
+
+.pm-manager-banner .pm-manager-hint {
+    text-align: left;
+}
+
+/* On a phone the tab row already names the tab, so the band's height goes to the content. */
+@media (max-width: 480px) {
+    .pm-manager-panel .pm-band {
+        display: none;
+    }
+}
+
+/* Toasts borrowed into the manager (quickbar.js liftToasts) start under its sticky rows, clear
+   of the close, copy and picker buttons; --pm-sticky-h is where those rows end (manager.js).
+   Scoped to the host, so SillyTavern's own position is back once the container is returned. */
+#pm-manager-host #toast-container[class*="toast-top"] {
+    top: calc(var(--pm-sticky-h, 0px) + 8px);
+    /* SillyTavern's own offset for its top bar, which is not above the toasts here. */
+    margin-top: 0;
+}
+
+/* The last delete and its way back: the text and [삭제 취소] share one line. */
+.pm-manager-banner.pm-manager-undo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px 6px 14px;
+}
+
+.pm-manager-undo .pm-manager-banner-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin-bottom: 0;
+    overflow-wrap: anywhere;
+}
+
+.pm-manager-undo .pm-manager-actions,
+.pm-manager-undo .pm-manager-actionswrap {
+    flex: none;
 }

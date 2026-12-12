@@ -79,15 +79,15 @@ export function labelOf(filename) {
     return String(filename ?? '').replace(/\.[^.]*$/, '');
 }
 
-/* The asset's real name: the file name without extension, from the server's path. The server's
-   own label is lowercased and cut at the first dash or dot (grouping for the expressions
-   extension), so it is no identity. */
+/* The asset's real name: the file name without extension, from an address (a listing's encoded
+   path, an <img> src). The server's own label is lowercased and cut at the first dash or dot
+   (grouping for the expressions extension), so it is no identity. */
 export function assetNameFromPath(path) {
-    const raw = String(path ?? '').split('?')[0].split('#')[0];
+    const raw = String(path ?? '').split('?')[0];
     const file = raw.slice(raw.lastIndexOf('/') + 1);
     if (!file) return null;
     let decoded = file;
-    // SillyTavern does not encode the path, but a proxy that does leaves %XX.
+    // normalizeListing encodes each segment, so a # is %23 here and never a fragment.
     if (/%[0-9a-f]{2}/i.test(file)) {
         try { decoded = decodeURIComponent(file); } catch { decoded = file; }
     }
@@ -232,9 +232,16 @@ export function normalizeListing(data, folderKey) {
     for (const entry of data) {
         if (!entry || typeof entry.path !== 'string' || !entry.path) continue;
         const serverLabel = String(entry.label ?? '').toLowerCase();
-        const label = assetNameFromPath(entry.path) ?? (entry.label ? String(entry.label) : null);
+        /* The server's path is not encoded (a file name keeps # and %, never ?): the label is
+           read off it as written, and the address is encoded per segment, so 'a #2.png' is not
+           cut at a fragment and '50%.png' is no malformed escape. */
+        const cut = entry.path.indexOf('?');
+        const bare = cut < 0 ? entry.path : entry.path.slice(0, cut);
+        const query = cut < 0 ? '' : entry.path.slice(cut);
+        const label = labelOf(bare.slice(bare.lastIndexOf('/') + 1)) || (entry.label ? String(entry.label) : null);
         if (!label) continue;
-        out.push({ label, serverLabel, path: stamp ? withToken(entry.path, stamp) : entry.path });
+        const address = bare.split('/').map(encodeURIComponent).join('/') + query;
+        out.push({ label, serverLabel, path: stamp ? withToken(address, stamp) : address });
     }
     return out;
 }
@@ -260,9 +267,10 @@ export async function listAssets(ctx, folderKey) {
     return normalizeListing(data, folderKey);
 }
 
-/* The upload's file field name is unverified, so each is tried in turn (a rejected attempt
-   writes nothing) and the one that works is kept for the session. */
-const SPRITE_FILE_FIELDS = Object.freeze(['file', 'avatar', 'spriteFile', 'image']);
+/* SillyTavern (1.12 to 1.19.1) reads the upload from the field 'avatar'; the others are tried
+   in turn for forks (a rejected attempt writes nothing) and the one that works is kept for the
+   session. */
+const SPRITE_FILE_FIELDS = Object.freeze(['avatar', 'file', 'spriteFile', 'image']);
 let spriteFileField = null;
 
 function spriteBody(field, folderKey, file) {
@@ -462,6 +470,12 @@ async function captureAvatarFile(ctx, avatarId, stamp) {
 /* Avatars backed up this session. The caller records persona.avatarBackup only after its
    await, so without this two quick taps would both back up. */
 const backedUpThisSession = new Set();
+
+// A settings import can leave a record without its backup: the session mark goes with it, or
+// no backup would be taken (or recorded) before the next reload.
+export function resetBackupSession(avatarId) {
+    backedUpThisSession.delete(avatarId);
+}
 
 // One picture write at a time, so a burst of version taps ends with the last one winning.
 let imageChain = Promise.resolve();

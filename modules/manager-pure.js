@@ -272,6 +272,59 @@ export function takeDraft(avatarId, sectionId, variantId) {
 
 export function clearDrafts() { drafts.clear(); }
 
+/* Delete undo: one slot in memory */
+
+/* The last delete of an item, a choice or a version, for one persona: the record as JSON before
+   the delete, and its shape right after the save. Strings only, never stored. kind is 'item',
+   'choice' or 'version'. */
+let undoSlot = null;
+
+// Written behind every save's back (the shuffle deck per sent message, log lines, the server's
+// picture folder and backup): left out of the comparison and kept as they are on a restore.
+const UNDO_LIVE_KEYS = Object.freeze(['log', 'avatarCycle', 'avatarBackup', 'assetFolderKey']);
+// What SillyTavern was last given: kept on a restore, or the undo would read as an outside edit.
+const UNDO_BASELINE_KEYS = Object.freeze(['composedSig', 'lastComposed', 'absorbHoldSig']);
+
+// The record as compared: anything else changed since the delete makes the undo stale.
+export function undoShape(persona) {
+    const copy = { ...(persona ?? {}) };
+    for (const key of UNDO_LIVE_KEYS) delete copy[key];
+    return JSON.stringify(copy);
+}
+
+export function armUndo(avatar, label, beforeJson, afterJson, kind = 'item') {
+    undoSlot = { avatar, label: String(label ?? ''), before: String(beforeJson), after: String(afterJson), kind };
+    return undoSlot;
+}
+
+export function peekUndo(avatar) {
+    return undoSlot && undoSlot.avatar === avatar ? undoSlot : null;
+}
+
+// No argument empties the slot whoever it belongs to.
+export function clearUndo(avatar) {
+    if (avatar === undefined || undoSlot?.avatar === avatar) undoSlot = null;
+}
+
+/* Puts the record back as it was before the delete, in place (the state cache and open handlers
+   hold this object). Refused, changing nothing, when the record no longer is what the delete
+   left: something else was changed since, and a restore would drop it. */
+export function applyUndo(entry, persona) {
+    if (!entry || !persona || typeof persona !== 'object') return false;
+    if (undoShape(persona) !== entry.after) return false;
+    let before;
+    try { before = JSON.parse(entry.before); } catch { return false; }
+    if (!before || typeof before !== 'object') return false;
+    const kept = {};
+    for (const key of [...UNDO_LIVE_KEYS, ...UNDO_BASELINE_KEYS]) {
+        if (Object.hasOwn(persona, key)) kept[key] = persona[key];
+        delete before[key];
+    }
+    for (const key of Object.keys(persona)) delete persona[key];
+    Object.assign(persona, before, kept);
+    return true;
+}
+
 /* History view */
 
 const PREVIEW_CHARS = 40;
@@ -899,4 +952,150 @@ export function insertAtCursor(value, start, end, text) {
     const from = Number.isInteger(start) && start >= 0 ? Math.min(start, source.length) : source.length;
     const to = Number.isInteger(end) && end >= from ? Math.min(end, source.length) : from;
     return { value: source.slice(0, from) + insert + source.slice(to), caret: from + insert.length };
+}
+
+/* Full text: a clear and its undo */
+
+const isBlank = text => !String(text ?? '').trim();
+
+// What a clear removed: one body (an index), or every body plus the joined box's text when that
+// view was open, since its typing lives there and not in the working copies.
+export function clearedEntry(texts, index, raw = null) {
+    if (Number.isInteger(index)) return { index, text: texts[index] ?? '' };
+    return { all: [...texts], raw: typeof raw === 'string' ? raw : null };
+}
+
+/* The working copies once a clear is taken back. Only what the clear removed returns: the one
+   body, or for a clear-all the bodies still blank, so typing done since the clear stays. texts
+   are the current copies (an open joined box already divided into them), joined whether that
+   box is open, divide(raw, fallback) splits a joined text into bodies ({ ok, texts }) and
+   join(texts) composes one. Answers { texts, raw }: raw is a text the joined box must show as it
+   was typed (the caller reopens that view), or null when the bodies say it all. */
+export function undoCleared(texts, entry, { joined = false, divide, join } = {}) {
+    const now = [...texts];
+    if (Number.isInteger(entry.index)) {
+        if (entry.index >= 0 && entry.index < now.length) now[entry.index] = entry.text;
+        return { texts: now, raw: null };
+    }
+    const refill = before => now.map((text, index) => (isBlank(text) ? (before[index] ?? '') : text));
+    if (typeof entry.raw !== 'string') return { texts: refill(entry.all), raw: null };
+    // Cleared in the joined view: what it held is entry.raw, not entry.all.
+    const typedSince = now.some(text => !isBlank(text));
+    const split = divide(entry.raw, entry.all);
+    if (!typedSince && (joined || !split.ok)) return { texts: [...entry.all], raw: entry.raw };
+    if (split.ok) return { texts: refill(split.texts), raw: null };
+    // It never divided and more was typed since: nothing merges by item, so the box takes both.
+    return { texts: [...entry.all], raw: [entry.raw, join(now)].filter(part => !isBlank(part)).join('\n\n') };
+}
+
+/* Lorebook names */
+
+/* The book names for the lorebook menu, or null to type the name instead. fromContext is
+   getWorldInfoNames()'s answer and, when it is a list, the only source; selects are the option
+   lists ({ value, text }) of SillyTavern's own book selects for a build without that function,
+   the first with a book winning. Rows without a value and '---' rows are placeholders. */
+export function lorebookNames(fromContext, selects = []) {
+    if (Array.isArray(fromContext)) {
+        const names = fromContext.filter(name => typeof name === 'string' && name.trim());
+        return names.length ? names : null;
+    }
+    for (const options of selects) {
+        const names = (options ?? [])
+            .filter(option => String(option?.value ?? '').trim() !== '')
+            .map(option => String(option?.text ?? '').trim())
+            .filter(name => name && !name.startsWith('---'));
+        if (names.length) return names;
+    }
+    return null;
+}
+
+/* Renames and the avatar skip check */
+
+// A rename with nothing to do: the list already holds the name and, for the chat scope, so does
+// name1 (the list scope alone leaves name1 behind).
+export function nameApplyUnchanged(listName, chatName, name, toChat) {
+    return listName === name && (!toChat || chatName === name);
+}
+
+// Whether avatarWritten (a writtenKey: the label, or label#crop=...) names one of these files.
+// Case is ignored: a Windows server keeps Pose.png and pose.png as one file.
+export function writtenNamesAny(avatarWritten, labels) {
+    if (typeof avatarWritten !== 'string' || !avatarWritten) return false;
+    const key = avatarWritten.toLowerCase();
+    return (labels ?? []).some(label => {
+        const wanted = String(label ?? '').toLowerCase();
+        return !!wanted && (key === wanted || key.startsWith(`${wanted}#crop=`));
+    });
+}
+
+/* Editing screens */
+
+// A text box tall enough for its text (a line per 44 characters), within min and max.
+export function rowsFor(text, min, max) {
+    const source = String(text ?? '');
+    return Math.min(max, Math.max(min, source.split('\n').length + Math.floor(source.length / 44)));
+}
+
+// The body editor's height: a phone-width panel stops at 16 rows, so the box never fills the
+// whole screen and leaves the panel nothing to scroll by.
+export const NARROW_WIDTH = 480;
+export function editorRows(text, width) {
+    return rowsFor(text, 12, width < NARROW_WIDTH ? 16 : 30);
+}
+
+// Ctrl+S or Cmd+S, outside an IME composition.
+export function isSaveShortcut(e) {
+    if (!e || e.isComposing || e.keyCode === 229) return false;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
+    return String(e.key ?? '').toLowerCase() === 's';
+}
+
+/* History tab */
+
+// The living choice whose newest snapshot is the most recent, or null with no history: what the
+// history tab opens on. A deleted choice's history is not counted.
+export function latestHistoryVariant(persona) {
+    const history = persona?.history ?? {};
+    let best = null;
+    let bestAt = -Infinity;
+    for (const section of persona?.sections ?? []) {
+        for (const variant of persona?.variants?.[section.id] ?? []) {
+            const list = history[variant.id];
+            if (!Array.isArray(list) || !list.length) continue;
+            let at = 0;
+            for (const entry of list) at = Math.max(at, Number(entry?.at) || 0);
+            if (at > bestAt) { bestAt = at; best = variant.id; }
+        }
+    }
+    return best;
+}
+
+// The storage index of the snapshot the history tab lists first for a choice (the newest), or
+// null without one.
+export function firstSnapshotIndex(persona, variantId) {
+    const entry = historyView(persona, null, variantId)
+        .flatMap(group => group.variants)
+        .find(item => item.variantId === variantId);
+    return entry?.snapshots?.[0]?.index ?? null;
+}
+
+// A snapshot's time on one short line: '12-07 01:36', with the year in front when it is not
+// now's. No seconds; '' for no time or an unreadable one.
+export function shortTime(at, now) {
+    const stamp = Number(at);
+    if (!at || !Number.isFinite(stamp)) return '';
+    const d = new Date(stamp);
+    if (Number.isNaN(d.getTime())) return '';
+    const two = n => String(n).padStart(2, '0');
+    const day = `${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+    const current = new Date(Number(now));
+    const sameYear = !Number.isNaN(current.getTime()) && current.getFullYear() === d.getFullYear();
+    return sameYear ? day : `${d.getFullYear()}-${day}`;
+}
+
+// What a close does about unsaved work: 'ask' for working copies the draft store does not keep,
+// 'keep' for typing in the body editor alone (stored as a draft, said in a toast), else 'plain'.
+export function closeKind({ editorDirty = false, revising = 0, fullDirty = 0 } = {}) {
+    if (revising > 0 || fullDirty > 0) return 'ask';
+    return editorDirty ? 'keep' : 'plain';
 }

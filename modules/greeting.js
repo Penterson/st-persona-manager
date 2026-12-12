@@ -1,6 +1,7 @@
 // Keeps {{user}} in an unanswered greeting on the playing persona. SillyTavern bakes the resolved
-// name into chat[0].mes and swipes[], so former user names are replaced where the card had
-// {{user}}. Pure except syncGreetingInContext.
+// name into chat[0].mes (and, in older builds or an edited chat, into swipes[]), so former user
+// names are replaced where the card had {{user}}. Text SillyTavern has not resolved yet still
+// holds the card's macros: those are never touched. Pure except syncGreetingInContext.
 
 // {{user}} and <USER> in any case, spelled out so the names sharing the pattern stay case-
 // sensitive.
@@ -8,16 +9,29 @@ const MACRO_SOURCE = '\\{\\{[uU][sS][eE][rR]\\}\\}|<[uU][sS][eE][rR]>';
 const MACRO_ONLY = new RegExp(`^(?:${MACRO_SOURCE})$`, 'u');
 
 // Letters that join a Latin name to its neighbours. Hangul and kana names take particles right
-// after them, so they get no boundary guard.
+// after them, so they get no right-hand boundary.
 const JOINING = /[\p{Script=Latin}\p{N}_]/u;
+/* Nothing attaches before a Hangul name, so a Hangul letter there makes the hit part of a longer
+   word. Kana and Han names get no such guard: their text has no spaces. */
+const HANGUL = /\p{Script=Hangul}/u;
+/* First syllables of what may follow a Hangul name (particles, honorifics, the copula). A guessed
+   hit followed by any other Hangul letter is taken as a compound word and left alone. */
+const AFTER_HANGUL_NAME = /[이가은는을를의에와과도만로으야아여님씨랑께들네한처까부보조마뿐같라란며나든하였입인]/u;
 
 function escapeRegExp(text) {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function namePattern(name) {
-    const left = JOINING.test(name[0]) ? '(?<![\\p{Script=Latin}\\p{N}_])' : '';
-    const right = JOINING.test(name[name.length - 1]) ? '(?![\\p{Script=Latin}\\p{N}_])' : '';
+// guessed: for hits outside an exact template match, where a Hangul name needs its right side
+// checked as well.
+function namePattern(name, guessed = false) {
+    const last = name[name.length - 1];
+    let left = '';
+    if (JOINING.test(name[0])) left = '(?<![\\p{Script=Latin}\\p{N}_])';
+    else if (HANGUL.test(name[0])) left = '(?<!\\p{Script=Hangul})';
+    let right = '';
+    if (JOINING.test(last)) right = '(?![\\p{Script=Latin}\\p{N}_])';
+    else if (guessed && HANGUL.test(last)) right = `(?=${AFTER_HANGUL_NAME.source}|\\P{Script=Hangul}|$)`;
     return `${left}${escapeRegExp(name)}${right}`;
 }
 
@@ -29,23 +43,24 @@ function cleanNames(names, current) {
     return [...new Set(list)].sort((a, b) => b.length - a.length);
 }
 
-// Every place a name occurs, as [start, end, name]. Names are never empty, so no match is.
-function occurrences(text, names) {
+// Every place a name occurs, as [start, end]. Names are never empty, so no match is.
+function occurrences(text, names, guessed = false) {
     if (!names.length) return [];
-    return [...text.matchAll(new RegExp(names.map(namePattern).join('|'), 'gu'))]
-        .map(m => [m.index, m.index + m[0].length, m[0]]);
+    return [...text.matchAll(new RegExp(names.map(name => namePattern(name, guessed)).join('|'), 'gu'))]
+        .map(m => [m.index, m.index + m[0].length]);
 }
 
 const overlaps = ([start, end], spans) => spans.some(([a, b]) => start < b && end > a);
 const inside = ([start, end], spans) => spans.some(([a, b]) => start >= a && end <= b);
 
-/* A card greeting as parts: text, a {{user}} slot, or another macro. In a one-to-one chat
-   (the only kind synced) SillyTavern fills {{char}}, <BOT>, <CHAR>, {{charIfNotGroup}} and
-   {{group}} with the character's name, so they are text when that name is known; macros with
-   a fixed result are applied first; any other macro can print anything, so it is a wildcard.
-   Macros are matched innermost, so {{{user}}} is a brace around a slot. */
-const ANY_MACRO = /\{\{(?!\{)(?:(?!\{\{|\}\})[\s\S])*\}\}|<(?:USER|BOT|CHAR)>/giu;
-const CHAR_MACRO = /^(?:\{\{(?:char|charIfNotGroup|group)\}\}|<(?:BOT|CHAR)>)$/iu;
+/* A card greeting as parts: text, a {{user}} slot, a character-name slot, or another macro. In a
+   one-to-one chat (the only kind synced) SillyTavern fills {{char}}, {{charIfNotGroup}},
+   {{group}} and the legacy <BOT>, <CHAR>, <GROUP>, <CHARIFNOTGROUP> with the character's name,
+   so they are a slot when that name is known; macros with a fixed result are applied first; any
+   other macro can print anything, so it is a wildcard. Macros are matched innermost, so
+   {{{user}}} is a brace around a slot. */
+const ANY_MACRO = /\{\{(?!\{)(?:(?!\{\{|\}\})[\s\S])*\}\}|<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/giu;
+const CHAR_MACRO = /^(?:\{\{(?:char|charIfNotGroup|group)\}\}|<(?:BOT|CHAR|GROUP|CHARIFNOTGROUP)>)$/iu;
 // In SillyTavern's order: comments go, {{newline}} breaks, {{trim}} eats the breaks around it.
 const FIXED_MACROS = [
     [/\{\{\/\/[\s\S]*?\}\}/gu, ''],
@@ -54,21 +69,35 @@ const FIXED_MACROS = [
     [/\{\{noop\}\}/giu, ''],
 ];
 
+// Where text still holds a macro. A name found there is part of the macro's own spelling (a
+// persona called "user" inside {{user}}), never a baked name.
+function macroSpans(text) {
+    return [...text.matchAll(ANY_MACRO)].map(m => [m.index, m.index + m[0].length]);
+}
+
+// occurrences outside macros: the only places a baked name can stand. Always a guess.
+function plainOccurrences(text, names) {
+    const hits = occurrences(text, names, true);
+    if (!hits.length) return hits;
+    const macros = macroSpans(text);
+    return macros.length ? hits.filter(hit => !overlaps(hit, macros)) : hits;
+}
+
 function templateParts(source, charName) {
     const template = FIXED_MACROS.reduce((text, [pattern, value]) => text.replace(pattern, value), source);
     const parts = [];
-    const push = (kind, value = '') => {
+    const push = (kind, value = '', raw = '') => {
         const last = parts[parts.length - 1];
         // Neighbouring texts join; neighbouring wildcards match nothing one alone would not.
         if (kind === 'text' && last?.kind === 'text') { last.value += value; return; }
         if (kind === 'any' && last?.kind === 'any') return;
-        parts.push({ kind, value });
+        parts.push({ kind, value, raw });
     };
     let cursor = 0;
     for (const m of template.matchAll(ANY_MACRO)) {
         if (m.index > cursor) push('text', template.slice(cursor, m.index));
-        if (MACRO_ONLY.test(m[0])) push('user');
-        else if (charName && CHAR_MACRO.test(m[0])) push('text', charName);
+        if (MACRO_ONLY.test(m[0])) push('user', '', m[0]);
+        else if (charName && CHAR_MACRO.test(m[0])) push('char', charName, m[0]);
         else push('any');
         cursor = m.index + m[0].length;
     }
@@ -76,16 +105,49 @@ function templateParts(source, charName) {
     return parts;
 }
 
+/* A macro with its word swapped for a name: {{user}} as {{Alice}}, <USER> as <Alice>. Versions
+   up to 0.3.22 wrote these into the saved swipes when a persona was called "user" or "char";
+   an exact template match puts the macro back. */
+function swappedMacro(raw, name) {
+    const edge = raw.startsWith('{{') ? 2 : 1;
+    return raw.slice(0, edge) + name + raw.slice(raw.length - edge);
+}
+
+/* What a slot may hold, as [literal, replacement or null to keep]: its own macro when the text
+   is unresolved, a name, or a swapped macro. Mending writes the macro back (mendRaw: swipes,
+   which SillyTavern resolves when shown) or the name itself (the shown text). mendOnly (an
+   answered greeting) renames nothing: a name stays, and a swapped macro in shown text becomes
+   the name it was swapped for, the one the chat was played with. */
+function slotOptions(part, names, current, mendRaw, mendOnly) {
+    const options = [[part.raw, null]];
+    if (part.kind === 'user') {
+        for (const name of names) options.push([name, mendOnly || name === current ? null : current]);
+    } else {
+        options.push([part.value, null]);
+    }
+    for (const name of names) {
+        const swapped = swappedMacro(part.raw, name);
+        if (swapped === part.raw) continue;
+        if (mendRaw) options.push([swapped, part.raw]);
+        else if (part.kind === 'user') options.push([swapped, mendOnly ? name : current]);
+        else options.push([swapped, part.value]);
+    }
+    return options;
+}
+
 // Walk steps one greeting may take; past it, the greeting is left as it is.
 const MATCH_BUDGET = 200000;
 
-/* Where each {{user}} stood, when text is the template with every macro filled in: a slot
-   holds one of names, text matches itself, a wildcard any run (shortest first). Answers the
-   slots' [start, end] or null when text is not that template filled in. */
-function slotSpans(text, parts, names) {
+/* What to rewrite, when text is the template with its macros filled in (or still unresolved):
+   text matches itself, a slot one of its options, a wildcard any run (shortest first). Answers
+   [start, end, replacement] for the slots that need one, or null when text is not that
+   template. names holds every candidate, the current name included. */
+function slotSpans(text, parts, names, current, mendRaw, mendOnly) {
     const failed = new Set();
     const width = text.length + 1;
     const spans = [];
+    const options = parts.map(part => (part.kind === 'user' || part.kind === 'char'
+        ? slotOptions(part, names, current, mendRaw, mendOnly) : null));
     let budget = MATCH_BUDGET;
     const walk = (index, at) => {
         if (--budget < 0) return false;
@@ -96,15 +158,16 @@ function slotSpans(text, parts, names) {
         let ok = false;
         if (part.kind === 'text') {
             ok = text.startsWith(part.value, at) && walk(index + 1, at + part.value.length);
-        } else if (part.kind === 'user') {
-            for (const name of names) {
-                if (!text.startsWith(name, at)) continue;
-                spans.push([at, at + name.length]);
-                if (walk(index + 1, at + name.length)) { ok = true; break; }
-                spans.pop();
-            }
-        } else {
+        } else if (part.kind === 'any') {
             for (let end = at; end <= text.length && !ok; end++) ok = walk(index + 1, end);
+        } else {
+            for (const [literal, replacement] of options[index]) {
+                if (!literal || !text.startsWith(literal, at)) continue;
+                const end = at + literal.length;
+                if (replacement !== null) spans.push([at, end, replacement]);
+                if (walk(index + 1, end)) { ok = true; break; }
+                if (replacement !== null) spans.pop();
+            }
         }
         if (!ok) failed.add(key);
         return ok;
@@ -115,9 +178,9 @@ function slotSpans(text, parts, names) {
 /* The old-name hits in text standing where template had {{user}}: one to one when the counts
    agree, else all hits if the template has no literal old name. */
 function countedPositions(text, template, names) {
-    const hits = occurrences(text, names);
+    const hits = plainOccurrences(text, names);
     if (!hits.length) return [];
-    const tokens = [...template.matchAll(new RegExp(`${MACRO_SOURCE}|${names.map(namePattern).join('|')}`, 'gu'))]
+    const tokens = [...template.matchAll(new RegExp(`${MACRO_SOURCE}|${names.map(name => namePattern(name, true)).join('|')}`, 'gu'))]
         .map(m => (MACRO_ONLY.test(m[0]) ? 'macro' : 'literal'));
     if (!tokens.includes('macro')) return [];
     if (tokens.length === hits.length) return hits.filter((_, i) => tokens[i] === 'macro');
@@ -127,41 +190,55 @@ function countedPositions(text, template, names) {
 /* The stale names to replace, and whether they are exact slots. With a template: the slots of an
    exact match, else (the card was touched up, or a regex script edited the text) the counted
    alignment, but only when no wildcard macro could have printed a name. Without one: every hit
-   that is not part of the character's name. */
-function stalePositions(text, template, names, current, charName) {
+   that is not part of the character's name. Outside an exact match, nothing inside a macro is
+   ever a hit. names (every persona's) serve the exact match only: the two guesses take narrow,
+   the names this persona can have baked, since any word of the text may be another persona's
+   name. mendOnly stops after the exact match. */
+function stalePositions(text, template, names, current, charName, mendRaw, narrow, mendOnly) {
     if (typeof template !== 'string') {
+        if (mendOnly) return { spans: [], exact: false };
         const inName = charName ? occurrences(text, [charName]) : [];
-        return { spans: occurrences(text, names).filter(hit => !inside(hit, inName)), exact: false };
+        return { spans: plainOccurrences(text, narrow).filter(hit => !inside(hit, inName)), exact: false };
     }
     const parts = templateParts(template, charName);
-    if (!parts.some(part => part.kind === 'user')) return { spans: [], exact: true };
+    if (!parts.some(part => part.kind === 'user' || part.kind === 'char')) return { spans: [], exact: true };
     const candidates = [...names, current].sort((a, b) => b.length - a.length);
-    const spans = slotSpans(text, parts, candidates);
-    if (spans) return { spans: spans.filter(([start, end]) => text.slice(start, end) !== current), exact: true };
+    const spans = slotSpans(text, parts, candidates, current, mendRaw, mendOnly);
+    if (spans) return { spans, exact: true };
+    if (mendOnly || !narrow.length) return { spans: [], exact: true };
+    if (!parts.some(part => part.kind === 'user')) return { spans: [], exact: true };
     if (parts.some(part => part.kind === 'any' || (part.kind === 'text' && part.value.includes('{{')))) {
         return { spans: [], exact: true };
     }
     const filled = parts.map(part => (part.kind === 'user' ? '{{user}}' : part.value)).join('');
-    return { spans: countedPositions(text, filled, names), exact: false };
+    return { spans: countedPositions(text, filled, narrow), exact: false };
 }
 
-function replaceUserName(text, oldNames, newName, template, charName) {
+// options.narrow: the names the guesses may use (oldNames when not given); options.mendOnly:
+// only put swapped macros back.
+function replaceUserName(text, oldNames, newName, template, charName, mendRaw = false, options = {}) {
     const source = String(text ?? '');
     const current = String(newName ?? '').trim();
     if (!source || !current) return source;
     const names = cleanNames(oldNames, current);
-    if (!names.length) return source;
+    const narrow = options.narrow === undefined ? names : cleanNames(options.narrow, current);
+    const mendOnly = options.mendOnly === true;
     const character = String(charName ?? '').trim();
-    const { spans, exact } = stalePositions(source, template, names, current, character);
+    // Without a former name only a swapped macro can need work, and that takes a template.
+    if (!names.length && typeof template !== 'string') return source;
+    const { spans, exact } = stalePositions(source, template, names, current, character, mendRaw, narrow, mendOnly);
     // A found name inside the current one ("Al" in "Alice") is not stale; an exact slot holds a
     // whole name, so it is replaced even when it contains the current one ("Ann Lee" to "Ann").
+    // A saved swipe that still holds the raw macro was never resolved, so it has no baked name:
+    // outside an exact match its words are the card's own.
+    if (mendRaw && !exact && new RegExp(MACRO_SOURCE, 'u').test(source)) return source;
     const keep = exact ? [] : occurrences(source, [current]);
     const targets = spans.filter(span => !overlaps(span, keep));
     if (!targets.length) return source;
     let out = '';
     let cursor = 0;
-    for (const [start, end] of targets) {
-        out += source.slice(cursor, start) + current;
+    for (const [start, end, replacement] of targets) {
+        out += source.slice(cursor, start) + (replacement ?? current);
         cursor = end;
     }
     return out + source.slice(cursor);
@@ -172,12 +249,15 @@ export function greetingNeedsUserSync(chat, index) {
     if (!Array.isArray(chat) || Number(index) !== 0) return false;
     const first = chat[0];
     if (!first || first.is_user || first.is_system) return false;
-    return !chat.some(message => message && message.is_user && !message.is_system);
+    // A hidden user message (/hide sets is_system, keeps is_user) is an answer all the same.
+    return !chat.some(message => message && message.is_user);
 }
 
-// replaceUserName over the greeting and its swipes; templates are the card's greetings in swipe
-// order, charName the character's name. Answers whether anything changed.
-export function syncGreetingUser(message, oldNames, newName, templates, charName) {
+/* replaceUserName over the greeting and its swipes; templates are the card's greetings in swipe
+   order, charName the character's name. options.narrow: the names a guess may replace (oldNames
+   when not given); options.mendOnly: rename nothing, only put swapped macros back on an exact
+   template match. Answers whether anything changed. */
+export function syncGreetingUser(message, oldNames, newName, templates, charName, options = {}) {
     if (!message || typeof message !== 'object') return false;
     const aligned = Array.isArray(templates);
     // Swipes past the card's greetings were generated, so nothing says where {{user}} stood in
@@ -188,7 +268,7 @@ export function syncGreetingUser(message, oldNames, newName, templates, charName
     if (Array.isArray(message.swipes)) {
         message.swipes = message.swipes.map((swipe, i) => {
             if (typeof swipe !== 'string' || skip(i)) return swipe;
-            const next = replaceUserName(swipe, oldNames, newName, pick(i), charName);
+            const next = replaceUserName(swipe, oldNames, newName, pick(i), charName, true, options);
             if (next !== swipe) changed = true;
             return next;
         });
@@ -196,7 +276,7 @@ export function syncGreetingUser(message, oldNames, newName, templates, charName
     if (typeof message.mes === 'string') {
         const index = Number.isInteger(message.swipe_id) ? message.swipe_id : 0;
         if (!skip(index)) {
-            const next = replaceUserName(message.mes, oldNames, newName, pick(index), charName);
+            const next = replaceUserName(message.mes, oldNames, newName, pick(index), charName, false, options);
             if (next !== message.mes) { message.mes = next; changed = true; }
         }
     }
@@ -218,19 +298,28 @@ export function cardGreetings(card, message) {
 
 /* The side-effecting entry point: rewrites, redraws and saves the greeting. Group chats are left
    to SillyTavern, which reloads them on a persona change. names.broad (every persona name) needs
-   the card's templates; without them only names.narrow, the names it can hold. */
-export function syncGreetingInContext(ctx, names = {}) {
+   the card's templates and an exact match with one; a guess takes only names.narrow, the names
+   it can hold. An answered greeting is never renamed; with mend (asked once per chat open) the
+   macros 0.3.22 swapped in its saved text are put back. */
+export function syncGreetingInContext(ctx, names = {}, { mend = false } = {}) {
     const chat = ctx?.chat;
-    if (!greetingNeedsUserSync(chat, 0)) return false;
+    if (!Array.isArray(chat)) return false;
     if (ctx.groupId !== undefined && ctx.groupId !== null && ctx.groupId !== '') return false;
+    // No character open (the home screen's assistant message is not a greeting).
+    if (ctx.characterId === undefined || ctx.characterId === null || ctx.characterId === '') return false;
+    const message = chat[0];
+    if (!message || message.is_user || message.is_system) return false;
+    const mendOnly = !greetingNeedsUserSync(chat, 0);
+    if (mendOnly && !mend) return false;
     const current = typeof ctx.name1 === 'string' ? ctx.name1 : '';
     if (!current) return false;
     const card = Array.isArray(ctx.characters) ? ctx.characters[Number(ctx.characterId)] : null;
-    const message = chat[0];
     const templates = card ? cardGreetings(card, message) : null;
-    const oldNames = templates ? (names.broad ?? []) : (names.narrow ?? []);
+    if (mendOnly && !templates) return false;
+    const narrow = names.narrow ?? [];
+    const oldNames = templates ? (names.broad ?? []) : narrow;
     const charName = typeof ctx.name2 === 'string' ? ctx.name2 : '';
-    if (!syncGreetingUser(message, oldNames, current, templates, charName)) return false;
+    if (!syncGreetingUser(message, oldNames, current, templates, charName, { narrow, mendOnly })) return false;
     try { ctx.updateMessageBlock?.(0, message); } catch { /* the data is right; the next draw shows it */ }
     // saveChat is async, so its rejection needs a catch of its own.
     try {

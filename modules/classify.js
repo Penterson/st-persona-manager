@@ -130,13 +130,40 @@ export function splitDescription(text, sectionNames, home = 0) {
         kinds.add(part.kind);
     }
     if (!kept.length) return null;
-    const out = kept.map(part => ({ title: part.title, index: part.index, body: part.lines.join('\n').trim() }));
+    // label: the title as written, when it is only a part or an alias of the item's name.
+    const out = kept.map(part => ({
+        title: part.title,
+        index: part.index,
+        body: part.lines.join('\n').trim(),
+        kind: part.kind,
+        label: part.index !== -1 && normalizeTitle(part.title) !== normalizeTitle(names[part.index]) ? part.title : null,
+    }));
     // Nothing with a body leaves the home item: keep the text exactly as written.
     if (!out.some(part => part.body && part.index !== home)) return null;
     let format = null;
     if (kinds.size === 1 && kinds.has('markdown')) format = 'markdown';
     else if ([...kinds].every(kind => kind === 'plain' || kind === 'inline')) format = 'plain';
     return { preamble: preamble.join('\n').trim(), parts: out, format };
+}
+
+/* Several parts under different titles can land in one item (능력: and 기술: in 능력 & 기술, or
+   two aliases): without their titles the facts could not be told apart, so there each part
+   written under a part-name or alias keeps it. A single such part stays bare, as before. */
+function titlesByItem(partLists) {
+    const titles = new Map();
+    for (const parts of partLists) {
+        for (const part of parts ?? []) {
+            if (!part?.body || part.index === -1) continue;
+            if (!titles.has(part.index)) titles.set(part.index, new Set());
+            titles.get(part.index).add(normalizeTitle(part.title));
+        }
+    }
+    return titles;
+}
+
+function labelledBody(part, titles) {
+    if (!part.label || (titles.get(part.index)?.size ?? 0) < 2) return part.body;
+    return part.kind === 'inline' ? `${part.label}: ${part.body}` : `${part.label}:\n${part.body}`;
 }
 
 /* Fills a makeDefaultPersona persona from a split; answers how many items got text.
@@ -150,6 +177,7 @@ export function seedFromSplit(persona, split, makeIdFn, defaultFormat) {
     };
     add(0, split.preamble);
     const created = new Map();
+    const titles = titlesByItem([split.parts]);
     for (const part of split.parts) {
         let index = part.index;
         if (index === -1) {
@@ -161,7 +189,7 @@ export function seedFromSplit(persona, split, makeIdFn, defaultFormat) {
             }
             index = created.get(key);
         }
-        add(index, part.body);
+        add(index, labelledBody(part, titles));
     }
     for (const [index, body] of bodies) {
         const section = persona.sections[index];
@@ -239,11 +267,12 @@ export function applyResplit(persona, plan, makeIdFn, now, defaultFormat, snapsh
         if (!appends.has(index)) appends.set(index, []);
         appends.get(index).push({ body, source });
     };
+    const titles = titlesByItem(plan.sources.map(source => source.split.parts));
     for (const source of plan.sources) {
         const keep = [source.split.preamble];
         for (const part of source.split.parts) {
             if (!part.body) continue;
-            if (part.index === source.index) { keep.push(part.body); continue; }
+            if (part.index === source.index) { keep.push(labelledBody(part, titles)); continue; }
             let index = part.index;
             if (index === -1) {
                 const key = normalizeTitle(part.title);
@@ -254,7 +283,7 @@ export function applyResplit(persona, plan, makeIdFn, now, defaultFormat, snapsh
                 }
                 index = created.get(key);
             }
-            pushTo(index, part.body, source);
+            pushTo(index, labelledBody(part, titles), source);
         }
         const home = liveVariant(persona, persona.sections[source.index]);
         if (!home) continue;

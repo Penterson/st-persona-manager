@@ -79,11 +79,12 @@ export function shouldSelfCorrect({ needsDrop, elapsedMs, foreignOpen } = {}) {
 }
 
 // The diverged banner's controls. Revert and absorb mutate settings before state.js can
-// refuse the save, and ST's next save would persist that, so read-only disables them.
-export function divergedActions(writable) {
+// refuse the save, and ST's next save would persist that, so read-only disables them. absorbable
+// is false when the outside text cannot be divided over the items (planAbsorb refused).
+export function divergedActions(writable, absorbable = true) {
     return [
         { key: 'revert', label: STRINGS.quick.divergeRevert, mutates: true, enabled: !!writable },
-        { key: 'absorb', label: STRINGS.quick.divergeAbsorb, mutates: true, enabled: !!writable },
+        { key: 'absorb', label: STRINGS.quick.divergeAbsorb, mutates: true, enabled: !!writable && !!absorbable },
         { key: 'later', label: STRINGS.quick.divergeLater, mutates: false, enabled: true },
     ];
 }
@@ -271,7 +272,71 @@ export function describeSelection(persona) {
     const name = version.name ?? '';
     // A pick of a since-deleted variant needs no special case here; compose().missing
     // reports the section it drops.
-    return picksEqual(version.picks, persona.activePicks, livingSections(persona)) ? name : name + MODIFIED_SUFFIX;
+    return selectionSaved(persona) ? name : name + MODIFIED_SUFFIX;
+}
+
+// Whether the live picks are a saved version's as they stand: the active version, unmodified.
+export function selectionSaved(persona) {
+    if (!persona) return false;
+    const version = findVersion(persona, persona.activeVersionId);
+    return !!version && picksEqual(version.picks, persona.activePicks, livingSections(persona));
+}
+
+/* The combination a version apply replaced, kept so one tap brings it back. Memory only, one
+   entry, shared by both screens; only an unsaved combination is worth keeping, since a saved one
+   has its own version row. The version's picture is not part of it. */
+let lastCombo = null;
+
+// persona: the record, or a copy of it, as it stood before the apply.
+export function rememberCombo(avatar, persona) {
+    if (!avatar || !persona) return null;
+    lastCombo = {
+        avatar,
+        versionId: persona.activeVersionId ?? null,
+        picks: { ...(persona.activePicks ?? {}) },
+        label: describeSelection(persona),
+    };
+    return lastCombo;
+}
+
+export function peekCombo(avatar) {
+    return lastCombo && lastCombo.avatar === avatar ? lastCombo : null;
+}
+
+export function clearCombo(avatar) {
+    if (lastCombo && lastCombo.avatar === avatar) lastCombo = null;
+}
+
+/* Puts a remembered combination back, as applyVersionPicks puts a version on: true once write()
+   accepts it, false (and the picks as they were) when it does not, 'gone' with nothing touched
+   when a pick names a choice deleted since. Picks of deleted items are carried as they are, as
+   in versionApplicable. */
+export function restoreCombo(persona, combo, write) {
+    if (!persona || !combo) return 'gone';
+    const living = new Set(livingSections(persona));
+    for (const [sectionId, variantId] of Object.entries(combo.picks ?? {})) {
+        if (!living.has(sectionId)) continue;
+        if (!pickApplicable(persona, sectionId, variantId)) return 'gone';
+    }
+    const previous = { id: persona.activeVersionId, picks: persona.activePicks };
+    // A version deleted since leaves the combination with no version to name.
+    persona.activeVersionId = findVersion(persona, combo.versionId) ? combo.versionId : null;
+    persona.activePicks = { ...(combo.picks ?? {}) };
+    if (write()) return true;
+    persona.activeVersionId = previous.id;
+    persona.activePicks = previous.picks;
+    return false;
+}
+
+// The name offered for a new version: the lowest '버전 N' no version of the persona carries.
+export function nextVersionName(persona) {
+    const taken = new Set();
+    for (const version of Array.isArray(persona?.versions) ? persona.versions : []) {
+        if (typeof version?.name === 'string') taken.add(version.name.trim());
+    }
+    let n = 1;
+    while (taken.has(STRINGS.quick.versionBadge(n))) n += 1;
+    return STRINGS.quick.versionBadge(n);
 }
 
 // Unknown keys, including undefined from settings saved before sorting existed, fall back
@@ -346,9 +411,38 @@ export function pickAutoName({ persona, lang, avatar, personas } = {}) {
     return name;
 }
 
+/* How switchPersona should bring the chat onto a persona.
+     'done'    the persona is in use under the wanted name
+     'rename'  the persona is in use (known by file: apiAvatar, or a state read from a direct
+               source) but name1 is out of step; SillyTavern 1.19.1 ignores a re-select of the
+               avatar in use, so only the name is set
+     'switch'  select the persona */
+export function switchPlan({ avatar, wanted, name1, apiAvatar, stateAvatar, stateSource } = {}) {
+    if (name1 === wanted && (stateAvatar ?? null) === avatar) return 'done';
+    const direct = stateSource === 'precise' || stateSource === 'dom';
+    const active = typeof apiAvatar === 'string' ? apiAvatar : (direct ? stateAvatar : null);
+    return active === avatar ? 'rename' : 'switch';
+}
+
+// Whether a switch landed: the name, and the file too when SillyTavern's own value can be read
+// (two personas may share the name).
+export function switchLanded({ avatar, wanted, name1, apiAvatar } = {}) {
+    return name1 === wanted && (typeof apiAvatar !== 'string' || apiAvatar === avatar);
+}
+
+/* Whether a character or group chat is open. On the home screen SillyTavern still fills name2
+   ("Assistant", "SillyTavern System") and the chat (its English welcome message), which are no
+   conversation to follow. */
+export function chatIsOpen(ctx) {
+    if (ctx?.groupId !== undefined && ctx?.groupId !== null && ctx?.groupId !== '') return true;
+    return ctx?.characterId !== undefined && ctx?.characterId !== null && ctx?.characterId !== '';
+}
+
 // What search-pure.js contextLanguage votes on, read from a SillyTavern context. In a group
 // chat every member's card counts; a shallow-loaded card (no description yet) votes by name.
+// With no chat open nothing votes.
 export function languageContextOf(ctx) {
+    if (!chatIsOpen(ctx)) return { user: '', reply: '', greeting: '', card: '', name: '', persona: '' };
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
     const { user, reply, greeting } = chatSources(chat);
     const characters = Array.isArray(ctx?.characters) ? ctx.characters : [];

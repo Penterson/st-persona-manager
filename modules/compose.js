@@ -13,6 +13,27 @@ export function baselineSignature(persona) {
 export function markComposed(persona, text) {
     persona.composedSig = textSignature(text);
     delete persona.lastComposed;
+    // Any write, 가져오기 or 되돌리기 settles what an import left open.
+    delete persona.absorbHoldSig;
+}
+
+/* A settings import makes records differ from SillyTavern's text without anyone editing its
+   box. Each such record keeps that text's signature (absorbHoldSig, stored, so a reload keeps
+   it), and the automatic pass leaves the imported bodies alone while the box still holds that
+   text (state.js autoAbsorbOutside). descriptions is persona_descriptions; answers how many
+   records are held. */
+export function holdImportedAbsorb(root, descriptions) {
+    let held = 0;
+    for (const [avatarId, persona] of Object.entries(root?.personas ?? {})) {
+        if (!persona || typeof persona !== 'object') continue;
+        delete persona.absorbHoldSig;
+        if (!descriptions || !Object.hasOwn(descriptions, avatarId) || !descriptions[avatarId]) continue;
+        const sig = textSignature(descriptions[avatarId].description ?? '');
+        if (sig === baselineSignature(persona)) continue;
+        persona.absorbHoldSig = sig;
+        held += 1;
+    }
+    return held;
 }
 
 /* The 'own' format keeps an adopted description's title pattern: template.open is the title line
@@ -283,7 +304,19 @@ export function splitFullText(persona, blocks, text, current) {
     const starts = list.map(() => -1);
     let last = -1;
     for (const [at, line] of lines.entries()) {
-        const next = list.findIndex((block, index) => index > last && sameLine(line, block.head));
+        /* Items may share a name. With fewer such title lines left than items, the lines belong
+           to the filled ones (an empty item's title is never printed); with as many, in order. */
+        const same = [];
+        for (const [index, block] of list.entries()) if (index > last && sameLine(line, block.head)) same.push(index);
+        if (same.length > 1) {
+            const left = lines.slice(at).filter(other => sameLine(other, list[same[0]].head)).length;
+            while (same.length > left) {
+                const spare = same.findIndex(index => !list[index].required);
+                if (spare === -1) break;
+                same.splice(spare, 1);
+            }
+        }
+        const next = same.length ? same[0] : -1;
         if (next === -1) {
             // A title already passed, seen again: moved or doubled, so the division is unsure.
             const back = list.findIndex((block, index) => index <= last && sameLine(line, block.head));

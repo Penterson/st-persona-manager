@@ -1,12 +1,13 @@
 // The settings screen: an inline drawer among the other extensions' settings, toggled by its own
 // handler (see buildPanel). Handlers look everything up when they run.
-import { MODULE_NAME, makeId, pruneEmpty, HEADING_FORMATS, TILE_SHAPES, ADOPT_MODES } from './store.js';
+import { MODULE_NAME, makeId, pruneEmpty, HEADING_FORMATS, TILE_SHAPES, ADOPT_MODES, carryServerFacts } from './store.js';
+import { holdImportedAbsorb } from './compose.js';
 import { getRoot, getState, readUsageBytes, refresh, refreshAssets, autoAbsorbAnnounced, writeSetting } from './state.js';
 import { freshContext, saveSettings, getPrecisePath, avatarBlockReport } from './ctx.js';
 import { addLog, expireOldHistory, enforceGlobalBudget, trimPerVariant } from './history.js';
-import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets } from './assets.js';
+import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets, resetBackupSession } from './assets.js';
 import { notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager } from './quickbar.js';
-import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button } from './dom.js';
+import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button, applyGround } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
 import { clampSetting, SETTING_RANGES, TILE_COLUMN_CHOICES } from './store.js';
 import { serializeRoot, parseImportedRoot } from './manager-pure.js';
@@ -162,6 +163,14 @@ function buttonOf(label, onClick, writes) {
     const btn = button('pm-manager-btn', label, onClick);
     if (writes) btn.dataset.pmWrites = '1';
     return btn;
+}
+
+// One captioned row of buttons under 진단과 데이터; hints go under the buttons.
+function actionsBlock(caption) {
+    const box = el('div', 'pm-settings-actions');
+    const buttons = el('div', 'pm-manager-actions pm-settings-buttons');
+    box.append(el('div', 'pm-settings-caption', caption), buttons);
+    return { box, buttons };
 }
 
 // The import button and its hidden file input, kept in the tree so syncFields disables it too.
@@ -352,6 +361,13 @@ async function doImportSettings(file) {
     if (!ctx) { notify('error', STRINGS.settings.importNoContext); return; }
     const after = getRoot();
     if (!after || after.readOnly) { notify('error', STRINGS.settings.importNotApplied); return; }
+    // The file cannot know the avatar backups and folder keys made since it was written.
+    carryServerFacts(parsed.root, after);
+    for (const avatarId of new Set([...Object.keys(after.personas ?? {}), ...Object.keys(parsed.root.personas ?? {})])) {
+        if (!parsed.root.personas?.[avatarId]?.avatarBackup) resetBackupSession(avatarId);
+    }
+    // The imported bodies differ from SillyTavern's text by the import itself: not an outside edit.
+    holdImportedAbsorb(parsed.root, ctx.powerUserSettings?.persona_descriptions);
     ctx.extensionSettings[MODULE_NAME] = parsed.root;
     ctx.saveSettingsDebounced?.();
     // Every cache described the old tree, the asset listing (and so the asset macros) included:
@@ -465,7 +481,8 @@ function buildPanel() {
         caret.classList.toggle('up', !collapsed);
         header.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
         header.classList.toggle('pm-mass', !collapsed);
-        if (!collapsed) refreshSettings();
+        // Per unfold, so a theme change is picked up.
+        if (!collapsed) { applyGround(box); refreshSettings(); }
     };
     // Click only, stopped here: ST's drawer delegate would otherwise toggle it shut again.
     header.addEventListener('click', e => { e.stopPropagation(); toggleDrawer(); });
@@ -484,6 +501,10 @@ function buildPanel() {
     readOnlyBanner.append(el('div', 'pm-manager-banner-text', STRINGS.settings.readOnlyBanner));
     content.append(readOnlyBanner);
     content.append(bandRow(STRINGS.settings.bandWord));
+    // First in the drawer: most visits are on the way to the manager.
+    const open = el('div', 'pm-manager-actions pm-settings-open');
+    open.append(buttonOf(STRINGS.settings.openManager, () => openManagerScreen(), false));
+    content.append(open);
 
     const sections = STRINGS.settings.sections;
     // showQuickBar only hides the icon: disabling the extension is ST's job.
@@ -534,19 +555,27 @@ function buildPanel() {
     const usage = el('div', 'pm-settings-usage', STRINGS.settings.usage);
     content.append(usage);
 
-    const actions = el('div', 'pm-manager-actions pm-settings-actions');
-    actions.append(buttonOf(STRINGS.settings.refreshUsage, () => refreshSettings(), false));
-    actions.append(buttonOf(STRINGS.settings.pruneEmpty, () => doPrune(), true));
-    actions.append(buttonOf(STRINGS.settings.clearHistory, () => doClearHistory(), true));
-    actions.append(buttonOf(STRINGS.settings.clearLogs, () => doClearLogs(), true));
-    // Exports write nothing, so they stay enabled on a read-only root; import does not.
-    actions.append(buttonOf(STRINGS.settings.exportRegex, () => doExportRegex(), false));
-    actions.append(buttonOf(STRINGS.settings.exportSettings, () => doExportSettings(), false));
-    appendImportControl(actions);
-    actions.append(buttonOf(STRINGS.settings.openManager, () => openManagerScreen(), false));
-    content.append(actions);
-    content.append(el('div', 'pm-settings-hint', STRINGS.settings.regexHint));
-    content.append(el('div', 'pm-settings-hint', STRINGS.settings.importHint));
+    // Three captioned rows, so the deletes that cannot be taken back never sit beside a harmless
+    // button. Exports write nothing and stay enabled on a read-only root; import does not.
+    const backup = actionsBlock(STRINGS.settings.dataBackupCaption);
+    backup.buttons.append(buttonOf(STRINGS.settings.exportSettings, () => doExportSettings(), false));
+    appendImportControl(backup.buttons);
+    backup.buttons.append(buttonOf(STRINGS.settings.exportRegex, () => doExportRegex(), false));
+    backup.box.append(el('div', 'pm-settings-hint', STRINGS.settings.importHint));
+    backup.box.append(el('div', 'pm-settings-hint', STRINGS.settings.importAdvice));
+    backup.box.append(el('div', 'pm-settings-hint', STRINGS.settings.regexHint));
+
+    const diag = actionsBlock(STRINGS.settings.dataDiagCaption);
+    diag.buttons.append(buttonOf(STRINGS.settings.refreshUsage, () => refreshSettings(), false));
+
+    const clean = actionsBlock(STRINGS.settings.dataCleanCaption);
+    clean.box.classList.add('pm-manager-danger');
+    clean.buttons.append(buttonOf(STRINGS.settings.pruneEmpty, () => doPrune(), true));
+    clean.buttons.append(buttonOf(STRINGS.settings.clearHistory, () => doClearHistory(), true));
+    clean.buttons.append(buttonOf(STRINGS.settings.clearLogs, () => doClearLogs(), true));
+    for (const btn of clean.buttons.children) btn.classList.add('pm-manager-danger');
+
+    content.append(backup.box, diag.box, clean.box);
 
     box.append(header, content);
     // So ST's drawer code never reads our clicks as taps outside its panels.

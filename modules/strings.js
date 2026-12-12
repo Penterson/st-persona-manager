@@ -69,13 +69,20 @@ export const STRINGS = deepFreeze({
         cannotSaveNow: '현재 저장 불가',
         personaChanged: '페르소나 변경으로 패널 새로고침',
         personaChangedNotSaved: '페르소나 변경으로 저장 취소',
-        readOnly: '더 새로운 판이 만든 데이터라 읽기 전용',
+        readOnly: '더 새로운 확장 버전의 데이터라 읽기 전용. 확장 업데이트 후 편집 가능',
         versionNotApplicable: '해당 버전은 현재 페르소나에 적용 불가',
         // Shown when adopting split the description by its titles.
         adoptSplit: n => `관리 시작 완료. 기존 설명문을 항목 ${n}개로 분리`,
+        adoptDone: '관리 시작 완료',
         // The adopt mode, offered right beside 관리 시작 (the same setting as the drawer's).
         adoptModeLabel: '설명문 넣는 방식',
         adoptModeAria: '관리 시작 때 설명문 넣는 방식',
+        // Under the mode select, keyed by the stored adoptSplitMode: what a start does to the text.
+        adoptModeResults: {
+            whole: '설명문 전체를 전문 항목 하나에 배치. 글자 변경 없음',
+            own: '설명문의 제목과 순서 그대로 항목 구성. 글자 변경 없음',
+            defaults: '제목 아래 글을 기본 항목으로 이동. 제목 모양과 순서 변경',
+        },
         // An outside edit kept as a choice before a write replaced it.
         outsideKept: section => `SillyTavern에서 고친 설명문을 '${section}' 항목의 선택지로 보관`,
         savedActiveUnknown: '저장 완료. 활성 페르소나 미확인으로 프롬프트 반영 보류. SillyTavern에서 페르소나 재선택 필요',
@@ -85,6 +92,22 @@ export const STRINGS = deepFreeze({
             return `외부 수정 ${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
         },
         newVersionName: '새 버전 이름',
+        // A name box confirmed blank; a cancel stays silent.
+        nameRequired: '이름 입력 필요',
+        // The whole description as SillyTavern holds it, one tap on both screens (quickbar.js copyAndSay).
+        copyDescription: '설명문 복사',
+        copyDescriptionAria: '현재 설명문 전체 복사',
+        copyDone: n => `복사 완료 (${n}자)`,
+        copyEmpty: '복사할 내용 없음',
+        copyFailed: '복사 실패',
+        none: '없음',
+        // The combination a version apply replaced, when it was not a saved version (quickbar-pure.js
+        // rememberCombo). The version's picture is not part of it.
+        restorePrevious: label => `직전 구성 복원: ${label}`,
+        restoreDone: '직전 구성 복원 완료. 이미지는 유지',
+        restoreGone: '직전 구성 복원 불가. 삭제된 선택지 포함',
+        // A switch that leaves the screen open.
+        switchedTo: name => `${name}${euRo(name)} 페르소나 전환 완료`,
         // A pick naming a deleted choice. Never snapped to the first option, which would
         // show a combination the prompt does not contain.
         deletedChoiceOption: '(삭제된 선택지)',
@@ -132,8 +155,10 @@ export const STRINGS = deepFreeze({
         // Icon label with no version selected, and the suffix once picks move off it.
         iconNoVersion: '버전 없음',
         iconModifiedSuffix: ' (수정 있음)',
-        divergeRevert: '되돌리기',
-        divergeAbsorb: '가져오기',
+        // Each names its direction: the manager's text back, or SillyTavern's text in.
+        divergeRevert: '관리자 내용 복원',
+        divergeAbsorb: 'SillyTavern 수정 가져오기',
+        divergeRevertNote: '복원 시 SillyTavern 수정은 선택지로 보관',
         divergeLater: '나중에',
         // Indexed by the stored sortBy value.
         sortNames: {
@@ -157,22 +182,25 @@ export const STRINGS = deepFreeze({
         headCurrent: '현재',
         headVersion: '버전',
         headPersona: '페르소나',
+        headAdopt: '관리 시작',
         unknownName: '(미확인)',
         adoptRow: '현재 페르소나 관리 시작',
         // Under a disabled 관리 시작: SillyTavern has no persona this panel can name.
         adoptNeedsPersona: '사용 중인 페르소나 미확인. SillyTavern에서 페르소나 선택 후 다시 시도',
         // The send-row icon's mark, said in its tooltip and accessible name.
         statusNames: {
-            diverged: '외부 수정 대기',
+            diverged: 'SillyTavern 수정 대기',
             readOnly: '읽기 전용',
             ambiguous: '이름 중복으로 편집 잠금',
         },
         noVersions: '저장된 버전 없음',
+        // The version group's row that takes back the last version delete.
+        undoRow: label => `삭제 취소: ${label}`,
         // Per-language names in the quick panel. It always shows the persona being played,
         // so there is no list-only scope to choose.
         headNames: '언어별 이름',
         noLocalNames: '등록된 이름 없음',
-        localNamesElsewhere: '편집 탭에서 이름 등록',
+        localNamesElsewhere: '관리자 편집 탭에서 언어별 이름 등록',
         autoNameRow: '대화 언어에 맞춰 자동 적용',
         confirmNameClash: name => `이름 "${name}" 적용 (대화 속 동명 인물 있음)`,
         namesNeedWritable: '현재 상태에서 이름 변경 불가',
@@ -180,16 +208,23 @@ export const STRINGS = deepFreeze({
         // [⋯] beside a version row: the screen reader hears which version's tools.
         versionToolsAria: name => `버전 "${name}" 관리`,
         chipAll: '전체',
-        // Opens the group checkboxes; not called edit, which is the manager's tab name.
-        groupEditToggle: '그룹',
+        // Opens the group checkboxes; not called edit, which is the manager's tab name, nor the bare
+        // word the footer shortcut carries.
+        groupEditToggle: '그룹 지정',
+        editModeHint: '그룹 지정 중: 페르소나 누르기 → 그룹 체크',
+        editModeEnd: '그룹 지정 종료',
         // Multi-select has its own button, not a long press: on a phone a long press on
         // portraits starts a text selection or an image save.
         selectToggle: '선택',
         selectedCount: n => `${n}개 선택`,
         selectNone: '선택 해제',
         selectAll: '전체 선택',
-        bulkDelete: '관리 데이터 삭제',
+        selectModeEnd: '선택 종료',
         bulkPersonaDelete: '페르소나 삭제',
+        // The bulk bar's one [삭제] asks which of the two deletes is meant.
+        bulkDeleteScopePrompt: n => `삭제 범위 고르기 (${n}개 선택)`,
+        bulkDeleteScopeData: '관리 데이터만 삭제 (페르소나 유지)',
+        bulkDeleteScopePersona: '페르소나까지 삭제 (복구 불가)',
         bulkGroup: '그룹에 넣기',
         bulkTagAdd: '태그 추가',
         bulkTagRemove: '태그 삭제',
@@ -214,15 +249,25 @@ export const STRINGS = deepFreeze({
         footerHistory: '이력',
         footerGroups: '그룹',
         footerSearch: '항목 검색',
+        footerAria: tab => `관리자 화면: ${tab}`,
+        // A closed fold's summary, and the row being switched to.
+        foldCount: n => `${n}개`,
+        foldAuto: '자동',
+        switching: '전환 중',
         managerMissing: '관리자 화면 미구현',
         stateUnread: '상태 미확인',
-        ambiguous: '이름이 같은 페르소나가 여럿이라 대상 판별 불가. 편집 잠금',
-        divergedBanner: '외부에서 설명문 직접 수정. 관리자 내용과 불일치',
-        divergedBannerAuto: why => `외부에서 설명문 직접 수정, 자동 반영 불가. ${why}`,
+        // name: the first doubled name, when known.
+        ambiguous: name => (name
+            ? `이름이 같은 페르소나 여럿: "${name}". 이름 변경 전까지 편집 잠금. 페르소나 전환은 가능`
+            : '이름이 같은 페르소나가 여럿이라 대상 판별 불가. 편집 잠금'),
+        divergedBanner: 'SillyTavern에서 설명문 직접 수정. 관리자 내용과 불일치',
+        divergedBannerAuto: why => `SillyTavern에서 설명문 직접 수정, 자동 반영 불가. ${why}`,
+        // The difference came from a settings import, not from typing in SillyTavern's box.
+        divergedBannerImported: '설정 가져오기 후 관리자 내용과 SillyTavern 설명문 불일치',
         absorbNoItem: '가져올 항목 없음',
-        absorbNoMatch: '항목 제목이 바뀌어 항목별 가져오기 불가. 되돌리기 또는 직접 편집',
-        absorbNoTitles: '항목 제목 "없음" 설정으로 항목별 가져오기 불가. 되돌리기 또는 직접 편집',
-        absorbDoubled: '항목 제목과 같은 줄이 더 생기거나 사라져 항목별 가져오기 불가. 되돌리기 또는 직접 편집',
+        absorbNoMatch: '항목 제목이 바뀌어 항목별 가져오기 불가. 복원 또는 직접 편집',
+        absorbNoTitles: '항목 제목 "없음" 설정으로 항목별 가져오기 불가. 복원 또는 직접 편집',
+        absorbDoubled: '항목 제목과 같은 줄이 더 생기거나 사라져 항목별 가져오기 불가. 복원 또는 직접 편집',
         switchAmbiguous: name => `${name}${iRaneun(name)} 이름이 여럿이라 전환 대상 확정 불가`,
         noSwitchCommand: '현재 빌드에 페르소나 전환 슬래시 커맨드 없음',
         switchFailed: name => `${name}${euRo(name)} 페르소나 전환 실패`,
@@ -278,10 +323,10 @@ export const STRINGS = deepFreeze({
             'history-expired': '이력 기간 만료',
             'history-clear': '이력 전체 삭제',
             'compose-missing': '선택지 미지정 항목',
-            'diverge-revert': '외부 수정 되돌리기',
-            'diverge-absorb': '외부 수정 가져오기',
-            'diverge-auto': '외부 수정 자동 반영',
-            'diverge-kept': '외부 수정 보관',
+            'diverge-revert': '관리자 내용 복원',
+            'diverge-absorb': 'SillyTavern 수정 가져오기',
+            'diverge-auto': 'SillyTavern 수정 자동 반영',
+            'diverge-kept': 'SillyTavern 수정 보관',
             'tag-add': '태그 추가',
             'tag-remove': '태그 삭제',
             'heading-format': '제목 형식 변경',
@@ -298,6 +343,7 @@ export const STRINGS = deepFreeze({
             'persona-copy': '페르소나 복사',
             'name-apply': '페르소나 이름 변경',
             'name-auto': '언어별 이름 자동 적용',
+            'undo-delete': '삭제 취소',
         },
         // The detail text a change-log row shows beside its kind.
         logDetails: {
@@ -313,7 +359,8 @@ export const STRINGS = deepFreeze({
         },
 
         /* Shell and guards */
-        confirmCloseDirty: '편집 임시 보관 후 닫기',
+        // Closing with only the body editor unsaved asks nothing: the draft store keeps the text.
+        draftKept: '임시 편집 보관. 해당 선택지 [편집] → 이어서 편집',
         targetMovedNotSaved: '대상 페르소나 변경으로 저장 취소',
         noSettings: '설정 불러오기 실패로 관리자에서 저장 불가',
         notAdopted: '아직 관리를 시작하지 않은 페르소나',
@@ -322,9 +369,11 @@ export const STRINGS = deepFreeze({
         refusalAmbiguous: '이름이 같은 페르소나가 여럿이라 활성 대상 판별 불가. 저장 취소',
         refusalUnknownPersona: 'SillyTavern에 존재하지 않는 페르소나',
         stateUnread: '상태 미확인',
-        ambiguous: '이름이 같은 페르소나가 여럿이라 활성 대상 판별 불가. 편집 잠금',
+        ambiguous: '이름이 같은 페르소나가 여럿이라 활성 대상 판별 불가. 이름 변경 전까지 편집 잠금',
         personaGone: 'SillyTavern에 존재하지 않는 페르소나. 위에서 다른 페르소나 고르기',
-        divergedBanner: '외부에서 설명문 직접 수정. 관리자 내용과 불일치. 관리자에서 저장 시 외부 수정 내용은 선택지로 보관',
+        divergedBanner: 'SillyTavern에서 설명문 직접 수정. 관리자 내용과 불일치. 저장 시 SillyTavern 수정은 선택지로 보관',
+        divergeReverted: '관리자 내용 복원 완료',
+        divergeAbsorbed: 'SillyTavern 수정 가져오기 완료',
         missingBanner: (n, names) => `선택지 미지정으로 프롬프트에서 빠지는 항목 ${n}개: ${names}`,
         noContext: 'SillyTavern 연결 실패',
 
@@ -347,7 +396,11 @@ export const STRINGS = deepFreeze({
         // The description's own title style, shown as the pattern it prints.
         headingFormatOwn: open => `원래 형식 (${String(open ?? '').split('{name}').join('이름')})`,
         headingFormatHint: '각 항목 본문 앞에 항목 이름을 넣는 형식. 없음이면 본문만 연결. 원래 형식은 가져온 설명문의 제목 모양 그대로',
+        // One-off tools, folded under the item list; each button's effect is written under it.
+        itemToolsHead: '항목 정리',
+        itemToolsSummary: '항목 채우기, 분류, 재구성, 삭제',
         fillDefaults: '기본 항목 채우기',
+        fillDefaultsTitle: '외모, 성격 같은 기본 항목 중 없는 항목 추가',
         confirmFillDefaults: n => `기본 항목 ${n}개 추가`,
         fillDefaultsNothing: '추가할 기본 항목 없음',
         fillDefaultsDone: n => `항목 ${n}개 추가 완료`,
@@ -374,17 +427,30 @@ export const STRINGS = deepFreeze({
         itemName: '항목 이름',
         itemGone: '삭제된 항목',
         lastItemKept: '마지막 항목은 삭제 불가',
-        confirmDropItem: name => `항목 "${name}" 삭제 (선택지 전부 포함)`,
+        confirmDropItem: name => `항목 "${name}" 삭제 (선택지 전부 포함). 직후 [삭제 취소] 가능`,
         // Deleting several items at once: a select mode over the item list.
-        itemSelect: '항목 선택',
+        itemSelect: '여러 항목 삭제',
+        itemSelectTitle: '항목마다 체크박스 표시. 고른 항목을 한 번에 삭제',
         itemSelectAll: '전체 선택',
         itemSelectNone: '선택 해제',
         itemSelectAria: name => `${name} 선택`,
         itemDropSelected: n => `선택 항목 삭제 (${n})`,
         itemDropNothing: '선택한 항목 없음',
-        confirmDropItems: n => `항목 ${n}개 삭제 (선택지와 이력 포함, 되돌리기 불가)`,
-        confirmDropAllItems: n => `항목 ${n}개 전부 삭제 (선택지와 이력 포함, 되돌리기 불가). 빈 항목 하나는 유지`,
+        confirmDropItems: n => `항목 ${n}개 삭제 (선택지와 이력 포함). 직후 [삭제 취소] 가능`,
+        confirmDropAllItems: n => `항목 ${n}개 전부 삭제 (선택지와 이력 포함). 빈 항목 하나는 유지. 직후 [삭제 취소] 가능`,
         itemsDropped: n => `항목 ${n}개 삭제 완료`,
+        // The one-step undo of an item, choice or version delete (manager-pure.js armUndo). The
+        // label names what went; it is also the change-log detail of the undo.
+        undoLabels: {
+            item: name => `항목 "${name}"`,
+            items: n => `항목 ${n}개`,
+            choice: label => `선택지 "${label}"`,
+            version: name => `버전 "${name}"`,
+        },
+        undoBanner: label => `${label} 삭제 완료`,
+        undoButton: '삭제 취소',
+        undoDone: '삭제 취소 완료',
+        undoStale: '삭제 취소 불가. 삭제 후 다른 변경 있음',
         // The one empty item left when every item is deleted.
         emptyItemName: '본문',
         addItem: '+ 항목 추가',
@@ -399,7 +465,7 @@ export const STRINGS = deepFreeze({
         choiceGone: '삭제된 선택지',
         choiceUndeletable: '삭제할 수 없는 선택지',
         lastChoiceKept: '항목의 마지막 선택지는 삭제 불가',
-        confirmDropChoice: label => `선택지 "${label}" 삭제`,
+        confirmDropChoice: label => `선택지 "${label}" 삭제. 직후 [삭제 취소] 가능`,
         addChoice: '+ 선택지 추가',
         activeChoice: '활성 선택지',
         activeChoiceAria: name => `${name} 활성 선택지`,
@@ -414,6 +480,15 @@ export const STRINGS = deepFreeze({
         // Worded unlike the header's close button, since both are on screen at once.
         editorBackToList: '목록으로',
         editorOpen: '편집',
+        editorOpenAria: (item, choice) => `${item} · ${choice} 본문 편집`,
+        editNeedsPick: '활성 선택지 미지정',
+        bodySaved: (item, choice) => `${item} · ${choice} 저장 완료`,
+        // Appended to the size line while the editor or the full text holds unsaved typing.
+        dirtyMark: ' · 저장 전 변경 있음',
+        fullDirtyMark: n => ` · 저장 전 변경 ${n}건`,
+        copyBody: '본문 복사',
+        copyFull: '전문 복사',
+        saveShortcutTitle: '저장 (Ctrl+S)',
         pendingDraft: '임시 편집 있음',
         nothingChanged: '변경 사항 없음',
 
@@ -423,7 +498,8 @@ export const STRINGS = deepFreeze({
 
         // Full-text screen: the composed description in prompt order, editable in place.
         // It saves over bodies, so it says save where the add-only revise screen says version.
-        fullTextOpen: '전문',
+        fullTextOpen: '전문 편집',
+        fullViewCaption: '보기',
         fullTextGuide: 'SillyTavern에 들어가는 설명문 전체. 칸 하나가 항목 하나의 활성 선택지 본문',
         // View modes: editable boxes per item, or the joined prompt text to read and copy.
         fullViewItems: '항목별',
@@ -442,7 +518,7 @@ export const STRINGS = deepFreeze({
         fullItemCleared: name => `${name} 본문 비우기 완료. [되돌리기]로 복구 가능`,
         fullCleared: '모든 항목 본문 비우기 완료. [되돌리기]로 복구 가능',
         fullClearNothing: '비울 본문 없음',
-        fullClearUndone: '비우기 이전 본문으로 복구 완료',
+        fullClearUndone: '비우기 이전 본문으로 되돌리기 완료',
         fullRawMissing: name => `제목 줄 없음: ${name}. 항목을 비우려면 제목 줄은 두고 본문만 지우기`,
         fullRawOrder: name => `제목 줄 순서 변경 또는 중복: ${name}. 항목 순서는 편집 탭에서 변경`,
         fullRawStray: '첫 제목 줄 앞의 글은 들어갈 항목 없음. 제목 줄 아래로 옮기기',
@@ -627,7 +703,7 @@ export const STRINGS = deepFreeze({
         confirmRestoreImage: '보관된 원본 이미지로 되돌리기',
         imageRestored: '원본 이미지 복원 완료',
         confirmOverwriteVersion: name => `버전 "${name}" 덮어쓰기 (이전 내용 복구 불가)`,
-        confirmDropVersion: name => `버전 "${name}" 삭제 (태그·이미지 지정 포함, 복구 불가)`,
+        confirmDropVersion: name => `버전 "${name}" 삭제 (태그와 이미지 지정 포함). 직후 [삭제 취소] 가능`,
         overwrite: '덮어쓰기',
         overwriteTitle: '현재 구성을 해당 버전에 덮어쓰기',
         // A version slot with a dead pick or none (NO_PICK_LABEL).
@@ -638,10 +714,14 @@ export const STRINGS = deepFreeze({
         noItemsInVersion: '항목 없음',
         noVersionsHere: '아직 저장한 버전 없음',
         saveCurrentAsVersion: '현재 구성을 버전으로 저장',
+        // The same label the quick panel's icon shows (describeSelection).
+        appliedVersion: label => `적용 버전: ${label}`,
+        versionApplied: name => `버전 "${name}" 적용 완료`,
         pickChoiceAria: name => `${name} 선택지 고르기`,
 
         /* Revise into a new version */
-        reviseOpen: '새 버전 만들기',
+        reviseOpen: '일부 수정 후 새 버전 저장',
+        reviseOpenNote: '현재 본문에서 고칠 부분만 바꿔 새 선택지와 버전으로 저장',
         reviseGuide: '바꿀 부분 드래그 → [수정]',
         reviseOneItemOnly: '한 항목 안에서만 선택 가능',
         revisePopup: '수정',
@@ -662,6 +742,10 @@ export const STRINGS = deepFreeze({
         historyChoiceAria: '이력을 볼 선택지',
         historyPickFirst: '이력을 볼 선택지 고르기',
         historyEmpty: '해당 선택지에 저장된 이력 없음',
+        // From a choice's editor or drawer straight to its history.
+        historyOpen: n => `이력 (${n})`,
+        copyOldBody: '이전 본문 복사',
+        restoreDone: '이전 본문으로 되돌리기 완료',
         historyModeBefore: '이전',
         historyModeNow: '지금',
         historyModeDiff: '차이',
@@ -704,6 +788,8 @@ export const STRINGS = deepFreeze({
         targetMovedNotDeleted: '대상 페르소나 변경으로 삭제 취소',
         assetInsert: '입력창에 넣기',
         assetInsertTitle: '입력창 커서 자리에 태그 삽입 후 현재 화면 닫기',
+        copyTag: '태그 복사',
+        assetTagNote: tag => `태그: ${tag}`,
         assetVersionNote: '버전마다 쓸 에셋은 버전 탭에서 고르기. 기본값은 전체, 모두 해제 시 에셋 없음',
         assetSelectionAll: '에셋: 전체',
         assetSelectionSome: n => `에셋: ${n}개 선택`,
@@ -745,6 +831,14 @@ export const STRINGS = deepFreeze({
 
         /* Header and persona picker */
         pickerTitle: '페르소나 고르기',
+        // Under the header's persona name: whether the chat uses the persona on screen.
+        inUse: '사용 중',
+        editOnly: name => `편집 전용 (사용 중: ${name})`,
+        notInUseBanner: '화면의 페르소나와 채팅에 사용 중인 페르소나 불일치',
+        useInChat: '채팅에 사용',
+        goToInUse: '사용 중인 페르소나로 이동',
+        // The picker's select mode only deletes.
+        pickerDeleteToggle: '여러 개 삭제',
         noPersona: '(페르소나 없음)',
         pickPersonaHere: '위에서 페르소나 고르기',
         personasUnavailable: 'SillyTavern 페르소나 목록 응답 없음',
@@ -767,7 +861,7 @@ export const STRINGS = deepFreeze({
             assets: '에셋 매크로',
             data: '진단과 데이터',
         },
-        readOnlyBanner: '더 새로운 판이 만든 데이터라 읽기 전용. 설정 변경 불가',
+        readOnlyBanner: '더 새로운 확장 버전의 데이터라 읽기 전용. 설정 변경 불가',
         showQuickBar: '입력창 아이콘 표시',
         showQuickBarHint: '끄면 입력창의 페르소나 아이콘과 빠른 전환 패널 숨김. 저장한 내용은 그대로 유지',
         rosterShowVersionCount: '목록에 버전 개수 표시',
@@ -792,7 +886,7 @@ export const STRINGS = deepFreeze({
             defaults: '바로 분류: 기본 항목에 맞춰',
         }),
         autoAbsorbOutside: 'SillyTavern에서 고친 설명문 자동 반영',
-        autoAbsorbOutsideHint: 'SillyTavern 페르소나 화면에서 설명문을 고치면 항목 본문에 바로 반영(이전 본문은 이력에 보관). 본문이 여러 항목에 있으면 항목 제목 줄 기준으로 나누므로, 제목 줄이 지워졌거나 순서가 바뀌었거나 항목 제목 형식이 없음이면 반영하지 않고 외부 수정 알림 표시',
+        autoAbsorbOutsideHint: 'SillyTavern 페르소나 화면에서 설명문을 고치면 항목 본문에 바로 반영(이전 본문은 이력에 보관). 본문이 여러 항목에 있으면 항목 제목 줄 기준으로 나누므로, 제목 줄이 지워졌거나 순서가 바뀌었거나 항목 제목 형식이 없음이면 반영하지 않고 SillyTavern 수정 알림 표시',
         autoLocalName: '언어별 이름 자동 적용',
         autoLocalNameHint: '대화 언어(비중: 내 메시지 > 캐릭터 답장 > 첫 메시지·캐릭터 카드 > 캐릭터 이름 > 페르소나 설명)를 보고 해당 언어의 이름으로 페르소나 이름 자동 변경. 등록된 이름이 없거나, 같은 이름의 페르소나 또는 대화 속 동명 인물이 있으면 그대로 유지',
         injectAssetMacros: '에셋 매크로 주입',
@@ -906,7 +1000,12 @@ export const STRINGS = deepFreeze({
         confirmImport: `가져온 파일로 전체 덮어쓰기 (현재 항목·버전·이력·그룹 삭제, 복구 불가)`,
         importDone: '설정 가져오기 완료',
         regexHint: `[정규식으로 내보내기]는 현재 활성 페르소나의 폴더 하나에 고정된 표시 전용 정규식. ${APP_NAME}의 이미지 표시 기능과 병용 금지, 둘 중 하나만 사용. ST 정규식 화면에 넣은 뒤 확인 필요`,
-        importHint: `[설정 가져오기]는 ${APP_NAME}가 저장한 내용을 통째로 교체. 먼저 [설정 내보내기]로 현재 상태 백업 권장`,
+        importHint: `[설정 가져오기]는 ${APP_NAME}가 저장한 내용을 통째로 교체`,
+        importAdvice: '가져오기 전 [설정 내보내기] 권장',
+        // Captions of the three button rows under 진단과 데이터.
+        dataBackupCaption: '백업',
+        dataDiagCaption: '진단',
+        dataCleanCaption: '정리 (복구 불가)',
     },
 
     // Words classify.js reads from descriptions, never shown: title aliases per default

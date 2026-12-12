@@ -35,6 +35,7 @@ export function resetState() {
     preciseApi = null;
     cache = null;
     autoRefusal = null;
+    autoAbsorbAt.clear();
     clearSearchCaches();
 }
 
@@ -110,6 +111,8 @@ function refreshWith(ctx) {
         assetNames: sameAvatar ? cache.assetNames : [],
         assetPaths: sameAvatar ? cache.assetPaths : new Map(),
         assetError: sameAvatar ? cache.assetError : null,
+        // Whether assetPaths is the folder's listing; false while one is awaited or after it failed.
+        assetsListed: sameAvatar ? cache.assetsListed === true : false,
         readOnly: !!root.readOnly,
     };
     return cache;
@@ -345,7 +348,9 @@ export function applyAbsorb(root, persona, plan, now, force = false) {
         const section = findSection(persona, write.sectionId);
         const variant = section ? liveVariant(persona, section) : null;
         if (!variant || (variant.text ?? '') === write.text) continue;
-        snapshot(persona, variant.id, variant.text ?? '', now, root.settings, { force });
+        // A function decides per changed choice (the automatic pass).
+        const forced = typeof force === 'function' ? !!force(variant.id) : force;
+        snapshot(persona, variant.id, variant.text ?? '', now, root.settings, { force: forced });
         variant.text = write.text;
         variant.updatedAt = now;
         changed.push(section.name ?? '');
@@ -359,6 +364,8 @@ export function applyAbsorb(root, persona, plan, now, force = false) {
    opens. It holds only while that text is still the one in SillyTavern's box: a revert or a new
    edit ends it before the next pass runs. */
 let autoRefusal = null;
+// Per choice, when the automatic pass last wrote into it: the typing run in SillyTavern's box.
+const autoAbsorbAt = new Map();
 const refusalKey = refusal => (refusal ? `${refusal.avatar}\u0000${refusal.sig}` : '');
 
 export function autoAbsorbRefused(avatar) {
@@ -378,7 +385,8 @@ export function autoAbsorbAnnounced() {
 
 /* An edit in SillyTavern's own persona box, taken into the active persona's items as it happens
    (settings.autoAbsorbOutside). The typed text becomes the new baseline, so nothing is written
-   back into the box mid-typing, and unforced snapshots keep one history entry per merge window.
+   back into the box mid-typing, and after a run's first (forced) snapshot the unforced ones keep
+   one history entry per merge window.
    Answers null with nothing to do, else planAbsorb's refusal or { ok, changed }. */
 export function autoAbsorbOutside() {
     const ctx = provider();
@@ -390,11 +398,29 @@ export function autoAbsorbOutside() {
     const persona = getPersona(root, active.avatar);
     if (!persona || !hasDiverged(ctx, active.avatar, persona)) { autoRefusal = null; return null; }
     const text = ctx.powerUserSettings?.persona_descriptions?.[active.avatar]?.description ?? '';
+    /* A settings import, not an edit in the box, made the difference (compose.js
+       holdImportedAbsorb): the imported bodies stay and the banner lets the user choose a side.
+       A box text changed since then is an edit again. */
+    if (typeof persona.absorbHoldSig === 'string') {
+        if (persona.absorbHoldSig === textSignature(text)) {
+            autoRefusal = { avatar: active.avatar, sig: persona.absorbHoldSig };
+            return { ok: false, reason: 'imported' };
+        }
+        delete persona.absorbHoldSig;
+    }
     const plan = planAbsorb(persona, text);
     if (!plan.ok) { autoRefusal = { avatar: active.avatar, sig: textSignature(text) }; return plan; }
     autoRefusal = null;
     const now = Date.now();
-    const changed = applyAbsorb(root, persona, plan, now);
+    /* The first absorb of a typing run forces the snapshot: the merge window counts from the last
+       snapshot of any origin, so a body saved in the manager minutes ago would be replaced with
+       no copy kept. Later ones in the run merge as before. */
+    const windowMs = (root.settings?.historyCoalesceMinutes ?? 0) * 60_000;
+    const changed = applyAbsorb(root, persona, plan, now, variantId => {
+        const running = now - (autoAbsorbAt.get(variantId) ?? -Infinity) < windowMs;
+        autoAbsorbAt.set(variantId, now);
+        return !running;
+    });
     if (changed.length) addLog(persona, 'diverge-auto', changed.join(', '), now);
     markComposed(persona, text);
     ctx.saveSettingsDebounced?.();
@@ -423,6 +449,7 @@ export async function refreshAssets() {
         after.assetNames = list.map(a => a.label);
         after.assetPaths = new Map(list.map(a => [a.label, a.path]));
         after.assetError = null;
+        after.assetsListed = true;
         // Older version selections are pinned to their files while the folder is listed.
         if (!after.root.readOnly && after.persona && pinAssetSelections(after.persona, after.assetNames)) {
             provider()?.saveSettingsDebounced?.();
@@ -433,6 +460,7 @@ export async function refreshAssets() {
         if (seq === listingSeq && after && after.avatar === avatar) {
             after.assetNames = [];
             after.assetPaths = new Map();
+            after.assetsListed = false;
             // Shown in the asset tab, since a phone has no console.
             after.assetError = String(e?.message ?? e);
         }

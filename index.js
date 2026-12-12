@@ -12,7 +12,7 @@ import { mountManager, unmountManager } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
-import { pictureForMessage, keepChatKey, keptChatKey } from './modules/avatar-cycle.js';
+import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
 import { saveSettings } from './modules/ctx.js';
 
 const listeners = [];
@@ -113,6 +113,8 @@ function cycleMessageAvatar(messageIndex) {
     if (!message?.is_user) return;
     const ownUrl = ctx.getThumbnailUrl?.('persona', s.avatar);
     if (!ownUrl || message.force_avatar !== ownUrl) return;
+    // SillyTavern's stamp stays for this one message.
+    if (cycleAwaitsListing(s.persona.avatarCycle, s.assetsListed)) return;
     const chosen = pictureForMessage(s.persona.avatarCycle, {
         paths: s.assetPaths, ownUrl, chatMetadata: ctx.chatMetadata, avatar: s.avatar,
     });
@@ -231,10 +233,18 @@ function greetingNames(ctx) {
     return { narrow: [...own], broad: [...broad] };
 }
 
+// Set by a chat open: the one time an answered greeting is looked at, to mend what 0.3.22 left.
+let mendGreeting = false;
+
 function syncGreeting() {
     const ctx = freshContext();
     if (!ctx) return;
-    syncGreetingInContext(ctx, greetingNames(ctx));
+    /* Message 0 open in SillyTavern's editor: a redraw would delete the edit box with the typed
+       text, and confirming the edit overwrites the message anyway. MESSAGE_UPDATED asks again. */
+    if (document.querySelector('#chat .mes[mesid="0"] .edit_textarea')) return;
+    const mend = mendGreeting;
+    mendGreeting = false;
+    syncGreetingInContext(ctx, greetingNames(ctx), { mend });
     noteUserName();
 }
 
@@ -332,6 +342,7 @@ async function init() {
     on('CHAT_CHANGED', async () => {
         // Outside any render loop, so failed listings (cached as empty) are retried here.
         folders.clear();
+        mendGreeting = true;
         await onPersona();
         // Our own folder too: onPersona refetches only when the persona changed.
         if (getState()?.assetError) await refreshAssets();
@@ -341,7 +352,8 @@ async function init() {
     on('MESSAGE_SENT', i => cycleMessageAvatar(i));
     on('USER_MESSAGE_RENDERED', i => { settleMessageAvatar(i); renderOne(i); });
     on('CHARACTER_MESSAGE_RENDERED', i => { renderOne(i); onChatText(); });
-    on('MESSAGE_UPDATED', i => renderOne(i));
+    // The greeting's editor has closed: the sync it held back (syncGreeting) runs now.
+    on('MESSAGE_UPDATED', i => { renderOne(i); if (Number(i) === 0) greetingSync.schedule(); });
     // A greeting swipe shows an alternate that may carry an old user name (message 0 only).
     on('MESSAGE_SWIPED', i => {
         if (Number(i) !== 0) return;
@@ -366,6 +378,7 @@ async function init() {
     renderAll();
     startChatObserver();
     // Repaints the icon and catches a persona switch made during the awaits.
+    mendGreeting = true;
     void onPersona();
     // The chat open at load gets its language check too, not only the next reply.
     onChatText();
@@ -390,6 +403,7 @@ function destroy() {
     listeners.length = 0;
     folders.clear();
     greetingSync.cancel();
+    mendGreeting = false;
     absorb.cancel();
     seenUserNames.clear();
     resetAssetProbes();
