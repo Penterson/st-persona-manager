@@ -248,7 +248,7 @@ export const STRINGS = deepFreeze({
         footerVersions: '버전',
         footerHistory: '이력',
         footerGroups: '그룹',
-        footerSearch: '항목 검색',
+        footerSearch: '검색',
         footerAria: tab => `관리자 화면: ${tab}`,
         // A closed fold's summary, and the row being switched to.
         foldCount: n => `${n}개`,
@@ -284,13 +284,6 @@ export const STRINGS = deepFreeze({
             history: '이력',
             assets: '에셋',
             labels: '그룹',
-        },
-        tabDescriptions: {
-            compose: '항목을 나누고 각 항목의 선택지 관리',
-            versions: '현재 구성을 버전으로 저장 및 선택 적용',
-            history: '선택지 본문의 지난 저장본 비교 및 복구',
-            assets: '현재 페르소나의 이미지 보관과 채팅 삽입',
-            labels: '그룹으로 페르소나 분류',
         },
         // Keyed by the stored log kind, which never changes; only these labels may.
         logKinds: {
@@ -486,8 +479,6 @@ export const STRINGS = deepFreeze({
         // Appended to the size line while the editor or the full text holds unsaved typing.
         dirtyMark: ' · 저장 전 변경 있음',
         fullDirtyMark: n => ` · 저장 전 변경 ${n}건`,
-        copyBody: '본문 복사',
-        copyFull: '전문 복사',
         saveShortcutTitle: '저장 (Ctrl+S)',
         pendingDraft: '임시 편집 있음',
         nothingChanged: '변경 사항 없음',
@@ -744,7 +735,6 @@ export const STRINGS = deepFreeze({
         historyEmpty: '해당 선택지에 저장된 이력 없음',
         // From a choice's editor or drawer straight to its history.
         historyOpen: n => `이력 (${n})`,
-        copyOldBody: '이전 본문 복사',
         restoreDone: '이전 본문으로 되돌리기 완료',
         historyModeBefore: '이전',
         historyModeNow: '지금',
@@ -788,7 +778,6 @@ export const STRINGS = deepFreeze({
         targetMovedNotDeleted: '대상 페르소나 변경으로 삭제 취소',
         assetInsert: '입력창에 넣기',
         assetInsertTitle: '입력창 커서 자리에 태그 삽입 후 현재 화면 닫기',
-        copyTag: '태그 복사',
         assetTagNote: tag => `태그: ${tag}`,
         assetVersionNote: '버전마다 쓸 에셋은 버전 탭에서 고르기. 기본값은 전체, 모두 해제 시 에셋 없음',
         assetSelectionAll: '에셋: 전체',
@@ -845,6 +834,10 @@ export const STRINGS = deepFreeze({
         notAdoptedTag: '관리 전',
         confirmAdopt: '관리 시작 (기존 설명문 보존)',
         adoptButton: '관리 시작',
+        // The edit tab's top row: shows the persona's six setting rows under it.
+        itemSelectEnd: '선택 종료',
+        composeSettings: '설정',
+        composeSettingsAria: '페르소나 설정',
         targetMovedNotAdopted: '대상 페르소나 변경으로 관리 시작 취소',
     },
 
@@ -862,6 +855,8 @@ export const STRINGS = deepFreeze({
             data: '진단과 데이터',
         },
         readOnlyBanner: '더 새로운 확장 버전의 데이터라 읽기 전용. 설정 변경 불가',
+        showToasts: '알림 표시',
+        showToastsHint: '끄면 완료와 안내 알림 숨김. 오류와 경고는 계속 표시',
         showQuickBar: '입력창 아이콘 표시',
         showQuickBarHint: '끄면 입력창의 페르소나 아이콘과 빠른 전환 패널 숨김. 저장한 내용은 그대로 유지',
         rosterShowVersionCount: '목록에 버전 개수 표시',

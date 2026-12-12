@@ -79,7 +79,7 @@ test('strings: the versions tab says which version is applied and what a tap did
 test('strings: history and asset shortcuts', () => {
     assert.equal(STRINGS.manager.historyOpen(3), '이력 (3)');
     assert.equal(STRINGS.manager.assetTagNote('<img src="a">'), '태그: <img src="a">');
-    for (const key of ['copyOldBody', 'restoreDone', 'copyTag', 'divergeReverted', 'divergeAbsorbed']) {
+    for (const key of ['restoreDone', 'divergeReverted', 'divergeAbsorbed']) {
         assert.equal(typeof STRINGS.manager[key], 'string', key);
     }
 });

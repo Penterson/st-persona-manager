@@ -510,6 +510,7 @@ function buildPanel() {
     // showQuickBar only hides the icon: disabling the extension is ST's job.
     content.append(sectionHead(sections.display));
     content.append(toggleField('showQuickBar', STRINGS.settings.showQuickBar, STRINGS.settings.showQuickBarHint));
+    content.append(toggleField('showToasts', STRINGS.settings.showToasts, STRINGS.settings.showToastsHint));
     content.append(toggleField('rosterShowVersionCount', STRINGS.settings.rosterShowVersionCount, STRINGS.settings.rosterShowVersionCountHint));
     content.append(toggleField('rosterShowVersionNames', STRINGS.settings.rosterShowVersionNames, STRINGS.settings.rosterShowVersionNamesHint));
     content.append(selectField('assetStyle', [

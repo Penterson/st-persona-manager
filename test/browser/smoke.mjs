@@ -66,6 +66,13 @@ function expect(label, condition, detail) {
 const ALICE = '1700000000000-alice.png';
 const ctxEval = page => page.evaluate(() => window.SillyTavern.getContext());
 
+// The edit tab's setting rows sit behind [설정] in its top row.
+async function showFolds(page) {
+    if (await page.locator('.pm-manager-fold').count()) return;
+    await page.locator('.pm-manager-tabbody .pm-manager-btn', { hasText: /^설정$/ }).first().click();
+    await page.waitForTimeout(120);
+}
+
 async function openPanel(page) {
     await page.click('#pm-quickbar');
     await page.waitForTimeout(150);
@@ -218,8 +225,8 @@ async function tour(width, label, light) {
     // selected and document.execCommand('copy') is called within the tap.
     const copyBox = await copyButton.boundingBox();
     const currentBox = await page.locator('.pm-quickbar-currentrow').boundingBox();
-    expect(`${label} [설명문 복사] is one line, 44px tall, inside the current block`,
-        copyBox.height >= 44 && copyBox.height < 60 && copyBox.x + copyBox.width <= currentBox.x + currentBox.width + 0.5, [copyBox, currentBox]);
+    expect(`${label} [설명문 복사] is one line, 36px tall, inside the current block`,
+        copyBox.height >= 36 && copyBox.height < 60 && copyBox.x + copyBox.width <= currentBox.x + currentBox.width + 0.5, [copyBox, currentBox]);
     await page.evaluate(() => { window.__restoreClipboard = window.__clipboardOff(); window.__copied = null; window.__toasts.length = 0; });
     await copyButton.click();
     await page.waitForTimeout(100);
@@ -601,7 +608,8 @@ async function tour(width, label, light) {
     expect(`${label} a tab pressed while the screen redraws still switches`, await page.locator('.pm-manager-tab-active', { hasText: '버전' }).count() === 1);
     await page.locator('.pm-manager-tab', { hasText: '편집' }).click();
     await page.waitForTimeout(200);
-    // The edit tab leads with search and 전문 편집, then the items; tools and settings fold below.
+    // The edit tab leads with one row of list actions; [설정] shows the setting rows under it.
+    await showFolds(page);
     const composeOrder = await page.evaluate(() => {
         const body = document.querySelector('.pm-manager-tabbody');
         const list = body.querySelector('[data-pm-list="compose"]');
@@ -613,7 +621,7 @@ async function tour(width, label, light) {
         return {
             top: [...body.firstElementChild.querySelectorAll('.pm-manager-btn')].map(n => n.textContent),
             folds: [...body.querySelectorAll(':scope > .pm-manager-fold .pm-manager-rowtop')].map(n => n.textContent),
-            foldsAfterList: [...body.querySelectorAll(':scope > .pm-manager-fold')].every(n => !before(n)),
+            foldsBeforeList: [...body.querySelectorAll(':scope > .pm-manager-fold')].every(n => before(n)),
             pickOneLine: kids.every(r => r.top < kids[0].bottom && r.bottom > kids[0].top && r.left >= row.left - 0.5 && r.right <= row.right + 0.5),
             pickInside: row.right <= panel.right + 0.5,
             editHeight: kids[kids.length - 1].height,
@@ -621,11 +629,11 @@ async function tour(width, label, light) {
             previews: [...document.querySelectorAll('.pm-manager-preview')].map(n => n.textContent),
         };
     });
-    expect(`${label} the edit tab starts with 검색 and 전문 편집, then the items, then six folds`,
-        JSON.stringify(composeOrder.top) === '["검색","전문 편집"]' && composeOrder.foldsAfterList
+    expect(`${label} the edit tab's top row holds every list action, and [설정] shows six setting rows over the items`,
+        JSON.stringify(composeOrder.top) === '["검색","전문 편집","+ 항목 추가","설정"]' && composeOrder.foldsBeforeList
         && JSON.stringify(composeOrder.folds) === '["항목 정리","항목 제목","태그","페르소나","언어별 이름","프롬프트 배치"]', composeOrder);
     expect(`${label} an item's live choice, its select and [편집] share one line, with a body preview under it`,
-        composeOrder.pickOneLine && composeOrder.pickInside && composeOrder.editHeight >= 40 && composeOrder.selectWidth >= 150
+        composeOrder.pickOneLine && composeOrder.pickInside && composeOrder.editHeight >= 36 && composeOrder.selectWidth >= 150
         && composeOrder.previews.length >= 2 && composeOrder.previews.every(text => text.trim() !== ''), composeOrder);
     // An item's name unfolds its choices only; move, rename and delete wait behind [⋯].
     const firstItem = page.locator('.pm-manager-section').first();
@@ -651,9 +659,9 @@ async function tour(width, label, light) {
         primary: document.querySelector('[data-pm-save]')?.classList.contains('pm-manager-primary'),
         foot: [...document.querySelectorAll('.pm-manager-editorfoot .pm-manager-btn')].map(n => n.textContent),
     }));
-    expect(`${label} an untouched editor shows no unsaved mark and offers 저장, 본문 복사, 목록으로`,
+    expect(`${label} an untouched editor shows no unsaved mark and offers 저장, 목록으로`,
         !cleanEditor.line.includes('저장 전 변경 있음') && cleanEditor.primary === false
-        && JSON.stringify(cleanEditor.foot) === '["저장","본문 복사","목록으로"]', cleanEditor);
+        && JSON.stringify(cleanEditor.foot) === '["저장","목록으로"]', cleanEditor);
     await page.locator('.pm-manager-editor-text').pressSequentially('가');
     const dirtyEditor = await page.evaluate(() => ({
         line: document.querySelector('.pm-size-editor')?.textContent ?? '',
@@ -662,12 +670,7 @@ async function tour(width, label, light) {
     }));
     expect(`${label} typing marks the size line and the save button without touching the field`,
         dirtyEditor.line.includes('저장 전 변경 있음') && dirtyEditor.primary === true && dirtyEditor.focused, dirtyEditor);
-    // [본문 복사] takes the box as typed, before any save.
     await page.fill('.pm-manager-editor-text', '복사할 임시 본문');
-    await page.evaluate(() => { window.__copied = null; });
-    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '본문 복사' }).click();
-    await page.waitForTimeout(100);
-    expect(`${label} [본문 복사] copies the unsaved editor text`, await page.evaluate(() => window.__copied) === '복사할 임시 본문');
     // Closing with only the editor unsaved asks nothing and keeps the text as a draft.
     await page.evaluate(() => { window.__lastPopup = null; window.__toasts.length = 0; });
     await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
@@ -728,13 +731,16 @@ async function tour(width, label, light) {
     await page.waitForTimeout(100);
 
     for (const t of ['항목 정리', '항목 제목', '태그']) {
+        await showFolds(page);
         await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: t }).first().click();
         await page.waitForTimeout(80);
     }
+    await showFolds(page);
     await page.evaluate(() => { document.querySelector('.pm-manager-foldfirst')?.scrollIntoView({ block: 'start' }); });
     await page.waitForTimeout(80);
     await shot('07a-item-tools');
     for (const t of ['페르소나', '언어별 이름', '프롬프트 배치']) {
+        await showFolds(page);
         await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: t }).first().click();
         await page.waitForTimeout(80);
     }
@@ -746,13 +752,14 @@ async function tour(width, label, light) {
         return {
             buttons: buttons.map(n => n.textContent),
             notes: [...fold.querySelectorAll('.pm-manager-tools > .pm-manager-hint')].map(n => n.textContent),
-            inside: buttons.every(n => { const r = n.getBoundingClientRect(); return r.left >= panel.left && r.right <= panel.right + 0.5 && r.height >= 40; }),
+            inside: buttons.every(n => { const r = n.getBoundingClientRect(); return r.left >= panel.left && r.right <= panel.right + 0.5 && r.height >= 36; }),
         };
     });
     expect(`${label} 항목 정리 lists its four tools, each with a written note`,
         JSON.stringify(toolsFold.buttons) === '["기본 항목 채우기","제목별 분류","원래 항목으로 재구성","여러 항목 삭제"]'
         && toolsFold.notes.length === 4 && toolsFold.notes.every(Boolean) && toolsFold.inside, toolsFold);
     for (const t of ['항목 정리', '항목 제목', '태그']) {
+        await showFolds(page);
         await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: t }).first().click();
         await page.waitForTimeout(80);
     }
@@ -796,6 +803,7 @@ async function tour(width, label, light) {
     if (!openAfterDouble) {
         await openPanel(page);
         await openManager(page);
+        await showFolds(page);
         await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first().click();
         await page.waitForTimeout(100);
     }
@@ -815,6 +823,7 @@ async function tour(width, label, light) {
     if (!afterFailedPopup.open) {
         await openPanel(page);
         await openManager(page);
+        await showFolds(page);
         await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first().click();
         await page.waitForTimeout(100);
     }
@@ -848,7 +857,7 @@ async function tour(width, label, light) {
     await page.locator('.pm-manager-btn', { hasText: /^전문 편집$/ }).first().click();
     await page.waitForTimeout(150);
     await shot('08-fulltext');
-    // The view row: caption, the two views, 전문 복사. Clears sit under the boxes; the undo is in the foot only.
+    // The view row: caption and the two views. Clears sit under the boxes; the undo is in the foot only.
     const fullLayout = await page.evaluate(() => {
         const views = document.querySelector('.pm-full-views');
         const areas = [...document.querySelectorAll('.pm-full-text')];
@@ -865,21 +874,17 @@ async function tour(width, label, light) {
             allLast: !!all && after(areas[areas.length - 1], all) && after(all, foot),
         };
     });
-    expect(`${label} the full-text view row holds the caption, both views and 전문 복사 only`,
-        JSON.stringify(fullLayout.views) === '["보기","항목별","전문","전문 복사"]', fullLayout);
+    expect(`${label} the full-text view row holds the caption and both views only`,
+        JSON.stringify(fullLayout.views) === '["보기","항목별","전문"]', fullLayout);
     expect(`${label} each item's 비우기 sits under its box and 전체 비우기 under the last one`,
         fullLayout.clears === fullLayout.areas && fullLayout.clearsUnder && fullLayout.headButtons === 0 && fullLayout.allLast, fullLayout);
-    // 전문 복사 takes the boxes as typed; the size line counts the unsaved bodies.
+    // The size line counts the unsaved bodies.
     const firstBox = page.locator('.pm-full-text').first();
     const firstValue = await firstBox.inputValue();
     await firstBox.fill(`${firstValue} PM-COPY`);
     await page.waitForTimeout(650);
-    await page.evaluate(() => { window.__copied = null; });
-    await page.locator('.pm-full-views .pm-manager-btn', { hasText: '전문 복사' }).click();
-    await page.waitForTimeout(100);
-    const fullCopy = await page.evaluate(() => ({ copied: window.__copied, line: document.querySelector('.pm-size-full')?.textContent ?? '' }));
-    expect(`${label} 전문 복사 includes unsaved typing and the size line counts it`,
-        (fullCopy.copied ?? '').includes('PM-COPY') && fullCopy.line.includes('저장 전 변경 1건'), fullCopy);
+    const fullCopy = await page.evaluate(() => ({ line: document.querySelector('.pm-size-full')?.textContent ?? '' }));
+    expect(`${label} the full-text size line counts unsaved typing`, fullCopy.line.includes('저장 전 변경 1건'), fullCopy);
     await firstBox.fill(firstValue);
     await page.waitForTimeout(650);
     expect(`${label} the full-text unsaved mark goes when the text is put back`,
@@ -979,13 +984,7 @@ async function tour(width, label, light) {
             }, ALICE);
             expect(`${label} the history tab opens on the choice changed last with its newest snapshot`,
                 entered.picked !== '' && entered.snapshots > 0 && entered.rows === entered.snapshots && entered.ticked[0] === true
-                && entered.detail === 1 && entered.times.every(t => /^\d\d-\d\d \d\d:\d\d$/.test(t))
-                && entered.buttons.includes('이전 본문 복사'), entered);
-            await page.evaluate(() => { window.__toasts.length = 0; });
-            await page.locator('.pm-manager-historydetail .pm-manager-btn', { hasText: '이전 본문 복사' }).click();
-            await page.waitForTimeout(150);
-            const oldCopy = await page.evaluate(() => window.__toasts.map(t => t.join(': ')));
-            expect(`${label} a snapshot's body is copied without restoring it`, oldCopy.some(t => t.startsWith('success: 복사 완료')), oldCopy);
+                && entered.detail === 1 && entered.times.every(t => /^\d\d-\d\d \d\d:\d\d$/.test(t)), entered);
             // A choice the user cleared stays cleared across draws.
             await page.locator('.pm-manager-tabbody select').first().selectOption({ index: 0 });
             await page.waitForTimeout(150);
@@ -1070,20 +1069,6 @@ async function tour(width, label, light) {
     }), ALICE);
     expect(`${label} the manager's restore puts the unsaved combination back and goes`,
         afterRestore.pick && afterRestore.toasts.includes('success: 직전 구성 복원 완료. 이미지는 유지') && await restoreBtn.count() === 0, afterRestore);
-    // A version's description is copied from its open row without applying it.
-    await page.evaluate(() => { window.__toasts.length = 0; window.__copied = null; });
-    if (await page.locator('.pm-manager-version.pm-manager-rowopen').count() === 0) {
-        await page.locator('.pm-manager-version .pm-manager-rowname').first().click();
-        await page.waitForTimeout(150);
-    }
-    await page.locator('.pm-manager-version.pm-manager-rowopen .pm-manager-btn', { hasText: '설명문 복사' }).click();
-    await page.waitForTimeout(150);
-    const versionCopy = await page.evaluate(a => ({
-        pick: Object.values(window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[a].activePicks).includes('smoke-same'),
-        toasts: window.__toasts.map(t => t.join(': ')),
-    }), ALICE);
-    expect(`${label} a version row copies its description without applying`,
-        versionCopy.pick && versionCopy.toasts.some(t => t.startsWith('success: 복사 완료')), versionCopy);
     // Back to the saved combination, without the extra choice.
     await page.evaluate(([a, before]) => {
         const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[a];
@@ -1103,6 +1088,7 @@ async function tour(width, label, light) {
     // and does not wait to reappear on the way back (0.3.16 kept it, unseen).
     await page.locator('.pm-manager-tab').nth(0).click();
     await page.waitForTimeout(200);
+    await showFolds(page);
     const personaFold = page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first();
     if ((await personaFold.getAttribute('aria-expanded')) !== 'true') {
         await personaFold.click();
@@ -1132,6 +1118,7 @@ async function tour(width, label, light) {
     const asked = await page.evaluate(() => window.__lastPopup?.message?.textContent ?? String(window.__lastPopup?.message ?? ''));
     await switchTo(0);
     // A switch folds the persona box, which alone would hide the editor: it is opened again first.
+    await showFolds(page);
     if ((await personaFold.getAttribute('aria-expanded')) !== 'true') {
         await personaFold.click();
         await page.waitForTimeout(150);
@@ -1173,7 +1160,7 @@ async function tour(width, label, light) {
             oneRow: tops.every(top => top === tops[0]),
             headerButtons: [...document.querySelectorAll('.pm-manager-header > .pm-manager-btn')].every(btn => {
                 const r = btn.getBoundingClientRect();
-                return r.right <= head.right + 0.5 && r.height >= 40 && r.height < 60;
+                return r.right <= head.right + 0.5 && r.height >= 36 && r.height < 60;
             }),
         };
     });
@@ -1487,6 +1474,7 @@ async function tour(width, label, light) {
     /* Several items deleted at once; deleting all of them leaves one empty item */
     await openPanel(page);
     await openManager(page);
+    await showFolds(page);
     await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '항목 정리' }).first().click();
     await page.waitForTimeout(100);
     await page.locator('.pm-manager-fold .pm-manager-btn', { hasText: '여러 항목 삭제' }).click();
@@ -1594,7 +1582,7 @@ async function tour(width, label, light) {
     await shot('15ba-delete-undo');
     expect(`${label} a delete leaves a banner with [삭제 취소] over the tab body, on one line`,
         !!armed && armed.text === `항목 ${itemCount}개 삭제 완료` && armed.button === '삭제 취소' && armed.oneLine && armed.inside
-        && armed.height >= 40 && armed.aboveTab, armed);
+        && armed.height >= 36 && armed.aboveTab, armed);
     await page.locator('.pm-manager-undo .pm-manager-btn', { hasText: '삭제 취소' }).click();
     await page.waitForTimeout(250);
     const undone = await recordOf();
@@ -1605,7 +1593,9 @@ async function tour(width, label, light) {
         && undoToasts.includes('success: 삭제 취소 완료') && await undoBanner() === null
         && await page.locator('.pm-manager-section').count() === itemCount, { beforeDrop, undone, undoToasts });
     // Deleted again for the rest of the tour; any other save then ends the offer.
+    await showFolds(page);
     if (!(await page.locator('.pm-manager-fold .pm-manager-btn', { hasText: '여러 항목 삭제' }).count())) {
+        await showFolds(page);
         await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '항목 정리' }).first().click();
         await page.waitForTimeout(100);
     }
@@ -2129,6 +2119,7 @@ async function tour(width, label, light) {
         await c.eventSource.emit(c.event_types.PERSONA_CHANGED, id);
     }, key);
     const openPersonaFold = async () => {
+        await showFolds(page);
         const fold = page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first();
         if ((await fold.getAttribute('aria-expanded')) !== 'true') { await fold.click(); await page.waitForTimeout(100); }
     };
@@ -2459,7 +2450,7 @@ async function tour(width, label, light) {
             ['백업', ['설정 내보내기', '설정 가져오기', '정규식으로 내보내기'], false],
             ['진단', ['사용량 새로고침'], false],
             ['정리 (복구 불가)', ['빈 페르소나 정리', '이력 전체 비우기', '변경 기록 전체 비우기'], true],
-        ]) && dataRows.rows.every(row => row.inside && row.heights.every(h => h >= 40 && h <= 48))
+        ]) && dataRows.rows.every(row => row.inside && row.heights.every(h => h >= 36 && h <= 48))
         && dataRows.rows[2].ruled === '1px' && dataRows.gap >= 12
         && dataRows.rows[0].hints.includes('가져오기 전 [설정 내보내기] 권장'), dataRows);
     await page.evaluate(() => document.querySelector('#persona-manager_settings .pm-settings-actions')?.scrollIntoView());
@@ -2544,7 +2535,7 @@ async function tour(width, label, light) {
     await browser.close();
 }
 
-// The quick panel footer: at the usual size every label keeps one line (항목 검색 included), and
+// The quick panel footer: at the usual size every label keeps one line, and
 // at a large font on a narrow phone the row stays inside the panel with no label past two lines
 // (a label broken inside a word runs to four).
 async function footerFit() {

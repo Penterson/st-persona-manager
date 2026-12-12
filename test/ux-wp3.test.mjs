@@ -64,7 +64,6 @@ test('strings: unsaved marks append to a size line', () => {
 test('strings: the full-text entry and its view toggle no longer share a label', () => {
     assert.equal(STRINGS.manager.fullTextOpen, '전문 편집');
     assert.equal(STRINGS.manager.fullViewRaw, '전문');
-    assert.notEqual(STRINGS.manager.copyFull, STRINGS.manager.fullViewRaw);
     assert.equal(STRINGS.manager.itemSelect, '여러 항목 삭제');
 });
 

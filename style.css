@@ -273,22 +273,6 @@
 }
 
 /* The icon goes to the far end of the row it belongs to. */
-.pm-manager-editorfoot .pm-iconbtn,
-.pm-full-views .pm-iconbtn {
-    margin-left: auto;
-    order: 99;
-}
-
-.pm-manager-picksrow {
-    display: flex;
-    align-items: flex-start;
-    gap: 4px;
-}
-
-.pm-manager-picksrow > :first-child {
-    flex: 1 1 auto;
-    min-width: 0;
-}
 
 /* The header's buttons keep their width; the persona picker beside them shrinks. */
 .pm-manager-header > .pm-manager-btn {
@@ -1616,17 +1600,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     padding: var(--pm-pair) 12px 0;
 }
 
-/* The same rhythm around a tab's heading and its description. */
-.pm-manager-group > .pm-manager-head + .pm-manager-tabdesc {
-    padding-top: var(--pm-pair);
-    padding-bottom: var(--pm-rhythm);
-}
-
-.pm-manager-group > .pm-manager-head:has(+ .pm-manager-tabdesc) {
-    padding-top: var(--pm-rhythm);
-    padding-bottom: 0;
-}
-
 /* Local-name rows: a fixed language column so the names line up. */
 .pm-quickbar-namerow {
     gap: 10px;
@@ -1910,22 +1883,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     position: absolute;
 }
 
-.pm-grain::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 0;
-    opacity: 0.5;
-    background-image:
-        repeating-linear-gradient(0deg, color-mix(in srgb, currentColor 5%, transparent) 0 1px, transparent 1px 3px),
-        repeating-linear-gradient(90deg, color-mix(in srgb, currentColor 4%, transparent) 0 1px, transparent 1px 4px);
-}
-
-@media (prefers-contrast: more) {
-    .pm-grain::before { display: none; }
-}
-
 /* Children sit above the z-index 0 grain. */
 .pm-grain > * {
     position: relative;
@@ -2162,15 +2119,12 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     .pm-dragging { opacity: 0.7; }
 }
 
-/* Six shortcuts into the manager's tabs, pinned to the bottom in one row of cells. The last label
-   (항목 검색, quickbar.js keeps it last) is the long one: its cell takes the label's width first
-   and the five short ones share the rest, as equal cells would. Where that does not fit, the long
-   label wraps at its space instead of pushing the row out of the panel; the footer is a size
-   container for the font cap below. */
+/* Six shortcuts into the manager's tabs, pinned to the bottom in one row of six equal cells; the
+   footer is a size container for the font cap below. */
 .pm-quickbar-footer {
     container-type: inline-size;
     display: grid;
-    grid-template-columns: repeat(5, minmax(min-content, 1fr)) minmax(0, auto);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 0;
     border-top: var(--pm-rule-strong);
     position: sticky;
@@ -2182,14 +2136,15 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 .pm-quickbar-footer .pm-quickbar-btn {
     border: none;
     border-left: var(--pm-rule);
-    min-height: 46px;
-    padding: 4px 2px;
+    min-height: 36px;
+    padding: 2px;
+    font-weight: 500;
     /* Six cells of two letters plus 5px of padding and rule each always fit, so no label breaks
        inside a word: only a large font on a narrow phone (20px at 280px wide) is scaled down. */
     font-size: min(1em, calc(100cqi / 12 - 3px));
 }
 
-/* No reach: the cells tile the row and are 46px on their own. */
+/* No reach: the cells tile the row. */
 .pm-quickbar-footer .pm-quickbar-btn::before {
     content: none;
 }
@@ -2968,4 +2923,232 @@ input[type="range"].pm-framing-zoom {
 .pm-manager-undo .pm-manager-actions,
 .pm-manager-undo .pm-manager-actionswrap {
     flex: none;
+}
+
+/* ── Density and alignment ───────────────────────────────────────────────────
+   One left and right edge for every line (--pm-gutter from the panel's edge), one height for every
+   button, select and field (--pm-ctl), and no more air than a line needs. These rules come last
+   and replace the sizes the sections above gave. */
+.pm-panel,
+.pm-settings {
+    --pm-gutter: 12px;
+    --pm-ctl: 36px;
+    --pm-rhythm: 8px;
+}
+
+/* Taps answer at once: without this a browser set to allow zoom waits about 300ms after every
+   tap to rule out a double tap, before the click and before the caret moves. Pinch zoom stays. */
+.pm-quickbar,
+.pm-quickbar-host,
+.pm-manager-host,
+.pm-settings {
+    touch-action: manipulation;
+}
+
+/* A panel's inside never moves the page outside it. */
+.pm-quickbar-panel,
+.pm-manager-panel {
+    contain: layout style;
+}
+
+.pm-quickbar-btn,
+.pm-manager-btn {
+    min-height: var(--pm-ctl);
+    padding: 4px 12px;
+}
+
+.pm-manager-btn {
+    min-width: var(--pm-ctl);
+}
+
+.pm-manager-select,
+.pm-quickbar-sort,
+.pm-search-input,
+.pm-quickbar-newlabel-input {
+    min-height: var(--pm-ctl);
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+
+.pm-iconbtn {
+    width: var(--pm-ctl) !important;
+    min-width: var(--pm-ctl) !important;
+    height: var(--pm-ctl);
+    min-height: var(--pm-ctl) !important;
+}
+
+.pm-row {
+    min-height: 40px;
+    padding: 6px var(--pm-gutter);
+}
+
+.pm-quickbar-panel .pm-quickbar-row {
+    min-height: 44px;
+    padding-block: 4px;
+}
+
+.pm-quickbar-head,
+.pm-manager-head {
+    padding: 8px var(--pm-gutter) 2px;
+}
+
+.pm-quickbar-foldhead {
+    min-height: var(--pm-ctl);
+}
+
+.pm-quickbar-note,
+.pm-manager-note {
+    padding: 2px var(--pm-gutter) 6px;
+}
+
+.pm-quickbar-rosterhead-controls {
+    padding: 2px var(--pm-gutter) 6px;
+}
+
+.pm-quickbar-currentrow > .pm-quickbar-btn {
+    min-height: var(--pm-ctl);
+}
+
+.pm-quickbar-vtools > .pm-quickbar-btn {
+    min-height: var(--pm-ctl);
+}
+
+/* Manager: header, tabs and every tab body on the same edge. */
+.pm-manager-header {
+    padding: 8px var(--pm-gutter);
+}
+
+.pm-manager-target {
+    min-height: 40px;
+    padding: 2px 8px;
+}
+
+.pm-manager-tab {
+    min-height: 40px;
+}
+
+.pm-manager-tabbody {
+    padding: 0 0 8px;
+}
+
+.pm-manager-section,
+.pm-manager-version {
+    padding: 4px var(--pm-gutter);
+}
+
+.pm-manager-rowname {
+    min-height: var(--pm-ctl);
+    padding: 2px 0;
+}
+
+.pm-manager-tabbody > .pm-manager-pickrow,
+.pm-manager-picker > .pm-manager-pickrow {
+    padding-left: var(--pm-gutter);
+    padding-right: var(--pm-gutter);
+}
+
+.pm-manager-pickrow {
+    gap: 8px;
+    padding: 2px 0 4px;
+}
+
+.pm-manager-preview {
+    min-height: 0;
+    padding: 0 0 6px;
+}
+
+/* One level in: everything a row opens sits on one inner edge. */
+.pm-manager-expand {
+    padding: 4px 0 6px var(--pm-gutter);
+}
+
+.pm-manager-expand .pm-manager-picks,
+.pm-manager-expand .pm-manager-tagshead,
+.pm-manager-expand .pm-manager-note,
+.pm-manager-expand .pm-manager-actions,
+.pm-manager-expand .pm-manager-actionswrap {
+    padding-left: 0;
+    padding-right: 0;
+}
+
+/* A fold's name and its summary share one line. */
+.pm-manager-fold > .pm-manager-rowhead > .pm-manager-rowname {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.pm-manager-fold > .pm-manager-rowhead > .pm-manager-rowname > .pm-manager-rowsummary {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pm-manager-editorscreen,
+.pm-full {
+    padding: 4px var(--pm-gutter) 0;
+}
+
+.pm-manager-editorhead {
+    padding: 6px 9px;
+}
+
+.pm-manager-editorfoot {
+    padding: 6px 0;
+}
+
+.pm-manager-size {
+    padding: 2px 0 6px;
+}
+
+.pm-manager-assetrow,
+.pm-manager-grouprow {
+    padding: 4px var(--pm-gutter);
+}
+
+.pm-manager-tabbody > .pm-manager-actions,
+.pm-manager-picker > .pm-manager-actions,
+.pm-manager-picker > [data-pm-picker-select] > .pm-manager-actions,
+.pm-manager-tabbody > div:not(.pm-manager-upload):not(.pm-manager-historydetail):not(.pm-manager-actionswrap) > .pm-manager-actions,
+.pm-manager-tabbody > .pm-manager-actionswrap,
+.pm-manager-tabbody > div:not(.pm-manager-upload):not(.pm-manager-historydetail) > .pm-manager-actionswrap {
+    padding: 4px var(--pm-gutter);
+}
+
+.pm-empty {
+    align-items: flex-start;
+    gap: 0;
+    padding: 10px var(--pm-gutter);
+}
+
+.pm-empty-text {
+    font-size: 0.9em;
+    font-weight: 400;
+    color: var(--pm-muted-2);
+}
+
+.pm-manager-fold {
+    padding: 2px var(--pm-gutter);
+}
+
+/* What a version row opens stays on the row's own edge, and its tools share lines. */
+.pm-manager-version > .pm-manager-expand,
+.pm-manager-version .pm-manager-picks,
+.pm-manager-version .pm-manager-assetsel,
+.pm-manager-version .pm-tag-chips,
+.pm-manager-version .pm-manager-tagshead {
+    padding-left: 0;
+    padding-right: 0;
+}
+
+.pm-manager-expand > .pm-manager-stack {
+    flex-direction: row;
+    flex-wrap: wrap;
+}
+
+.pm-manager-assetsel > .pm-manager-valuerow {
+    padding-left: 0;
+    padding-right: 0;
 }

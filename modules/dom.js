@@ -494,12 +494,10 @@ export function checkMark(active) {
     return el('span', 'pm-check', active ? '✓' : '');
 }
 
-// Large glyph plus text; the glyph is aria-hidden decoration.
+// One quiet line where a list has nothing to show.
 export function emptyBlock(text) {
     const box = el('div', 'pm-empty');
-    const mark = el('div', 'pm-empty-mark', '✳');
-    mark.setAttribute('aria-hidden', 'true');
-    box.append(mark, el('div', 'pm-empty-text', text));
+    box.append(el('div', 'pm-empty-text', text));
     return box;
 }
 

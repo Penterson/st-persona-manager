@@ -75,6 +75,8 @@ let popupNeedsDrop = false;
 
 // toastr is not guaranteed; without it the message still reaches the console.
 export function notify(kind, message) {
+    // The user's switch covers what merely reports; a failure or a warning is always said.
+    if ((kind === 'info' || kind === 'success') && getState()?.settings?.showToasts === false) return;
     const t = globalThis.toastr;
     if (t && typeof t[kind] === 'function') { t[kind](message); liftToasts(); }
     else console.warn(`[${MODULE_NAME}] ${message}`);
@@ -1075,6 +1077,10 @@ export function commandArg(value) {
 
 // Bumped by every switchPersona call; an older number means that call was overtaken.
 let switchSeq = 0;
+// Switches this panel or the manager started and has not finished (index.js reads it: a tap
+// here is followed by no generation, so SillyTavern need not wait for the asset listing).
+let switchesRunning = 0;
+export function uiSwitchRunning() { return switchesRunning > 0; }
 
 /* Also how a rename reaches the chat: name1 ({{user}}) keeps the old name until the persona is
    re-selected or, for the persona in use, the name is set again (switchPlan). quiet silences
@@ -1086,9 +1092,11 @@ async function switchPersona(avatar, name, { closeOnDone = true, quiet = false, 
     // A quiet call shows no mark, and the call it overtook no longer owns one.
     switchingAvatar = quiet ? null : avatar;
     markSwitching(switchingAvatar);
+    switchesRunning++;
     try {
         return await runSwitch(avatar, name, { closeOnDone, quiet, announce }, current);
     } finally {
+        switchesRunning--;
         // An overtaken call leaves the mark to the call that overtook it.
         if (current()) { switchingAvatar = null; markSwitching(null); }
     }

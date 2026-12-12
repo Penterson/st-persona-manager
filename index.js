@@ -6,7 +6,7 @@ import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
     listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath,
 } from './modules/assets.js';
-import { mountQuickbar, unmountQuickbar, notify, scheduleAutoName } from './modules/quickbar.js';
+import { mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning } from './modules/quickbar.js';
 import { STRINGS } from './modules/strings.js';
 import { mountManager, unmountManager } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
@@ -24,8 +24,16 @@ const folders = new Map();
 
 /* How long a persona or chat event may hold SillyTavern while the new persona's asset listing
    finishes: a generation started right after a switch (an STscript /persona-set, then /trigger)
-   then reads the new {{persona_assets}}, and a stalled server costs at most this. */
+   then reads the new {{persona_assets}}, and a stalled server costs at most this.
+   Not held (needsHold): a switch tapped in our own screens, which no generation follows, and a
+   persona whose folder was listed empty this session, which has nothing for the macro to say.
+   Every held switch kept SillyTavern's own switch waiting for one server round trip. */
 const EVENT_HOLD_MS = 1000;
+const emptyFolders = new Set();
+
+function needsHold(avatar) {
+    return !uiSwitchRunning() && !emptyFolders.has(avatar);
+}
 
 /* Nothing here keeps a context (see freshContext): every handler asks for its own.
    SillyTavern awaits each listener in turn (EventEmitter.emit), so a handler still waiting on the
@@ -321,9 +329,21 @@ async function init() {
             lastAvatar = avatar;
             // Repaint first: the listing is a slow round trip nothing on pm:changed reads.
             document.dispatchEvent(new CustomEvent('pm:changed'));
-            await refreshAssets();
-            // Tags unresolved under the previous persona may resolve now.
-            renderAll();
+            const listing = refreshAssets().then(() => {
+                const s = getState();
+                if (s?.avatar === avatar && s.assetsListed) {
+                    if (s.assetPaths.size) emptyFolders.delete(avatar);
+                    else emptyFolders.add(avatar);
+                }
+                // Tags unresolved under the previous persona may resolve now.
+                renderAll();
+            });
+            if (needsHold(avatar)) await listing;
+            else {
+                // The screens show the listing when it lands.
+                void listing.then(() => document.dispatchEvent(new CustomEvent('pm:changed')),
+                    e => console.error(`[${MODULE_NAME}] asset listing failed`, e));
+            }
         }
         if (!viewChanged() && origin === 'settings') return;
         document.dispatchEvent(new CustomEvent('pm:changed'));
@@ -402,6 +422,7 @@ function destroy() {
     }
     listeners.length = 0;
     folders.clear();
+    emptyFolders.clear();
     greetingSync.cancel();
     mendGreeting = false;
     absorb.cancel();

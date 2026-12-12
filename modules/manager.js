@@ -149,6 +149,8 @@ let placementOpen = false;
 let namesOpen = false;
 let personaOpen = false;
 let toolsOpen = false;
+// The edit tab's [설정]: the six setting rows under the top row (also shown while one is open).
+let composeSettingsOpen = false;
 let headingOpen = false;
 let tagsOpen = false;
 // What a picker row tap does: 'target' moves this screen's target, 'copy' copies onto it,
@@ -693,6 +695,8 @@ function itemSelectActions(persona, writable, reason) {
         }, true),
         actionButton(STRINGS.manager.itemDropSelected(count), () => dropSelectedSections(), writable && count > 0, '',
             count > 0 ? reason : STRINGS.manager.itemDropNothing),
+        // The way out, here too: the tools row that started the selection is hidden meanwhile.
+        actionButton(STRINGS.manager.itemSelectEnd, () => { resetItemSelect(); scheduleDraw(); }, true),
     ]);
     row.dataset.pmItemSelect = '1';
     return row;
@@ -1277,6 +1281,7 @@ function moveTarget(avatar) {
     toolsOpen = false;
     headingOpen = false;
     tagsOpen = false;
+    composeSettingsOpen = false;
     resetRevise();
     resetLists();
     targetAvatar = avatar;
@@ -1617,11 +1622,7 @@ function variantEditor(section, variant, writable, reason) {
     // Read by refreshSizeLines, which paints the unsaved state on it.
     save.dataset.pmSave = '1';
     save.classList.toggle('pm-manager-primary', editorDirty);
-    const buttons = [
-        save,
-        // Reads only, so it copies on a read-only persona too; unsaved typing included.
-        asIcon(actionButton(STRINGS.manager.copyBody, () => { void copyAndSay(readEditorText() ?? ''); }, true)),
-    ];
+    const buttons = [save];
     const snapshots = historyCount(variant.id);
     // Only with something to show; typing goes into the draft store on the way (openHistoryFor).
     if (snapshots > 0) buttons.push(actionButton(STRINGS.manager.historyOpen(snapshots), () => openHistoryFor(variant.id), true));
@@ -2374,13 +2375,6 @@ function fullTextScreen(s, writable, reason) {
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
         toggles.append(btn);
     }
-    // What the boxes hold now, unsaved typing included; reads only, so it works read-only too.
-    toggles.append(asIcon(actionButton(STRINGS.manager.copyFull, () => {
-        harvestFullTexts();
-        const now = targetState()?.persona;
-        if (!now) return;
-        void copyAndSay(fullView === 'raw' && fullRaw ? fullRaw.text : composeFrom(now, fullBlocks ?? [], fullTexts));
-    }, true)));
     const undoButton = () => actionButton(STRINGS.manager.fullClearUndo(fullUndo.length), () => undoFullClear(), writable, '', reason);
     // Clear-all sits alone under the last box, away from the view switch and the save.
     const clearAll = () => buttonStack(
@@ -3573,28 +3567,47 @@ function composeTab(s, writable, reason) {
         editorDirty = false;
     }
 
-    // The item list comes first; one-off tools and settings fold under it.
+    /* Everything that acts on the whole list sits in the top row, so no number of items pushes
+       it out of reach. [설정] shows the persona's setting rows right under the row; they also
+       show while one of them is open (the picker's rename opens 페르소나 itself). */
+    const settingsShown = composeSettingsOpen || toolsOpen || headingOpen || tagsOpen || personaOpen || namesOpen || placementOpen;
+    const settingsButton = actionButton(STRINGS.manager.composeSettings, () => {
+        composeSettingsOpen = !settingsShown;
+        if (settingsShown) {
+            toolsOpen = false;
+            headingOpen = false;
+            tagsOpen = false;
+            personaOpen = false;
+            namesOpen = false;
+            placementOpen = false;
+        }
+        scheduleDraw();
+    }, true);
+    settingsButton.setAttribute('aria-pressed', settingsShown && !itemSelecting ? 'true' : 'false');
+    settingsButton.setAttribute('aria-label', STRINGS.manager.composeSettingsAria);
     box.append(actionsRow([
         listSearchButton('compose'),
         actionButton(STRINGS.manager.fullTextOpen, () => openFullText(), true),
+        actionButton(STRINGS.manager.addItem, () => addSection(), writable, '', reason),
+        settingsButton,
     ]));
     if (lists.compose.open) box.append(listSearchRow('compose'));
+    // Not while items are being picked: the select bar and the list take the place under the row.
+    if (settingsShown && !itemSelecting) {
+        const live = freshContext();
+        box.append(itemToolsBox(writable, reason));
+        box.append(headingFormatBox(persona, writable, reason));
+        box.append(tagsBox(persona, writable, reason));
+        box.append(personaBox(live, s, writable, reason));
+        box.append(localNamesBox(live, s, writable, reason));
+        box.append(placementBox(s, writable, reason));
+    }
     if (itemSelecting) box.append(itemSelectActions(persona, writable, reason));
 
     const list = el('div');
     list.dataset.pmList = 'compose';
     fillComposeList(list, s, writable, reason);
     box.append(list);
-
-    box.append(actionsRow([actionButton(STRINGS.manager.addItem, () => addSection(), writable, '', reason)]));
-
-    const live = freshContext();
-    box.append(itemToolsBox(writable, reason));
-    box.append(headingFormatBox(persona, writable, reason));
-    box.append(tagsBox(persona, writable, reason));
-    box.append(personaBox(live, s, writable, reason));
-    box.append(localNamesBox(live, s, writable, reason));
-    box.append(placementBox(s, writable, reason));
     return box;
 }
 
@@ -3717,11 +3730,7 @@ function versionRow(persona, version, writable, reason) {
         picks.append(line);
     }
     if (!picks.childElementCount) picks.append(noteOf(STRINGS.manager.noItemsInVersion));
-    // This version's description, without applying it: a quiet icon beside its picks.
-    const picksRow = el('div', 'pm-manager-picksrow');
-    picksRow.append(picks, asIcon(actionButton(STRINGS.common.copyDescription,
-        () => { void copyAndSay(composePicked(persona, version.picks).text); }, true)));
-    box.append(picksRow);
+    box.append(picks);
     box.append(versionImageBlock(version, writable, reason));
     box.append(versionAssetBlock(version, writable));
     box.append(el('div', 'pm-manager-tagshead', STRINGS.manager.personaTagsHead));
@@ -4164,8 +4173,6 @@ function historyDetail(persona, variantId, snapshotText, writable, reason) {
 
     box.append(actionsRow([
         actionButton(STRINGS.manager.historyRestore, () => restoreSnapshot(variantId, historyIndex), writable, '', reason),
-        // Reads only: the old body without restoring it.
-        actionButton(STRINGS.manager.copyOldBody, () => { void copyAndSay(snapshotText); }, true),
     ]));
     box.append(noteOf(STRINGS.manager.historyRestoreNote));
     return box;
@@ -4291,9 +4298,7 @@ function assetRow(item, key, writable, reason, styleClass) {
     if (open) {
         // The tag [입력창에 넣기] inserts, to read and to copy without closing the screen.
         const tag = insertTagText(key, item.label);
-        const drawer = expansionOf([
-            actionButton(STRINGS.manager.copyTag, () => { void copyAndSay(tag); }, true),
-        ], [
+        const drawer = expansionOf([], [
             actionButton(busyLabel('assetDelete', item.label, STRINGS.common.remove, STRINGS.manager.assetDeleteBusy),
                 () => dropAsset(item.label), writable && !isBusy('assetDelete'), '', reason),
         ]);
@@ -5143,7 +5148,6 @@ function drawManager() {
     if (!s.persona && managerTab === 'labels') {
         // No heading: the tab strip and the band already name the tab.
         const group = el('div', 'pm-manager-group');
-        group.append(el('div', 'pm-manager-tabdesc', STRINGS.manager.tabDescriptions.labels));
         group.append(labelsTab(s));
         body.append(group);
         if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
@@ -5174,7 +5178,6 @@ function drawManager() {
     if (undo && !overTab) body.append(undoBox(undo, writable, reason));
 
     const group = el('div', 'pm-manager-group');
-    group.append(el('div', 'pm-manager-tabdesc', STRINGS.manager.tabDescriptions[managerTab] ?? ''));
     if (managerTab === 'versions') group.append(versionsTab(s, writable, reason));
     else if (managerTab === 'history') group.append(historyTab(s, writable, reason));
     else if (managerTab === 'assets') group.append(assetsTab(s, writable, reason));
