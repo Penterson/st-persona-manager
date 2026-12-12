@@ -6,6 +6,7 @@ import {
     writeSetting, autoAbsorbRefused,
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
+import { tokensOf } from './tokens.js';
 import { compose, planAbsorb } from './compose.js';
 import { addLog } from './history.js';
 import { toggleMember, SORT_KEYS, livingLabels } from './roster.js';
@@ -15,7 +16,7 @@ import {
     popupVerdict, shouldSelfCorrect, POPUP_STUCK_MS, POPUP_STUCK_CHECKS, rosterVersionLine,
     pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable, chatIsOpen, switchPlan, switchLanded,
     planPersonaDelete, namesForQuestion, CREATE_WAIT_TURNS, nextVersionName,
-    selectionSaved, rememberCombo, peekCombo, clearCombo, restoreCombo,
+    selectionSaved, rememberCombo, peekCombo, clearCombo, restoreCombo, toastRepeated,
 } from './quickbar-pure.js';
 import { STRINGS } from './strings.js';
 import {
@@ -73,10 +74,14 @@ let popupNeedsDrop = false;
 /* No handler closes over a context: each calls freshContext() when it runs, and only a
    synchronous draw passes ctx down. notify, the ask* popups and closePanel serve manager.js too. */
 
+// The toasts just shown, so a repeat is not stacked on the one still on screen (toastRepeated).
+const shownToasts = new Map();
+
 // toastr is not guaranteed; without it the message still reaches the console.
 export function notify(kind, message) {
     // The user's switch covers what merely reports; a failure or a warning is always said.
     if ((kind === 'info' || kind === 'success') && getState()?.settings?.showToasts === false) return;
+    if (toastRepeated(shownToasts, kind, String(message), Date.now())) return;
     const t = globalThis.toastr;
     if (t && typeof t[kind] === 'function') { t[kind](message); liftToasts(); }
     else console.warn(`[${MODULE_NAME}] ${message}`);
@@ -1085,7 +1090,7 @@ export function uiSwitchRunning() { return switchesRunning > 0; }
 /* Also how a rename reaches the chat: name1 ({{user}}) keeps the old name until the persona is
    re-selected or, for the persona in use, the name is set again (switchPlan). quiet silences
    toasts but still returns the result. */
-async function switchPersona(avatar, name, { closeOnDone = true, quiet = false, announce = !closeOnDone } = {}) {
+async function switchPersona(avatar, name, { closeOnDone = true, closeFirst = false, quiet = false, announce = !closeOnDone } = {}) {
     // The latest call wins: a superseded one stops without retrying, reporting or closing.
     const my = ++switchSeq;
     const current = () => my === switchSeq;
@@ -1094,7 +1099,7 @@ async function switchPersona(avatar, name, { closeOnDone = true, quiet = false, 
     markSwitching(switchingAvatar);
     switchesRunning++;
     try {
-        return await runSwitch(avatar, name, { closeOnDone, quiet, announce }, current);
+        return await runSwitch(avatar, name, { closeOnDone, closeFirst, quiet, announce }, current);
     } finally {
         switchesRunning--;
         // An overtaken call leaves the mark to the call that overtook it.
@@ -1130,7 +1135,7 @@ function markSwitching(avatar) {
     if (cleared) scheduleDraw();
 }
 
-async function runSwitch(avatar, name, { closeOnDone, quiet, announce }, current) {
+async function runSwitch(avatar, name, { closeOnDone, closeFirst, quiet, announce }, current) {
     const say = (kind, message) => { if (!quiet) notify(kind, message); };
     // Read now: the row's name is from its draw, which a rename can outdate.
     const wanted = freshContext()?.powerUserSettings?.personas?.[avatar] ?? name;
@@ -1144,6 +1149,11 @@ async function runSwitch(avatar, name, { closeOnDone, quiet, announce }, current
         if (closeOnDone) closePanel();
         return true;
     }
+    /* A row tapped in the panel (closeFirst): the panel goes at the tap. It used to sit with its
+       list held until SillyTavern had finished the switch, which waits for the server and for
+       every extension listening, and that read as the screen freezing. A failure is still said. */
+    const closeLate = closeOnDone && !closeFirst;
+    if (closeOnDone && closeFirst) closePanel();
 
     const finish = () => {
         if (!current()) return true;
@@ -1152,7 +1162,8 @@ async function runSwitch(avatar, name, { closeOnDone, quiet, announce }, current
         if (api?.user_avatar !== avatar && (getState()?.duplicateNames ?? []).includes(wanted)) {
             say('warning', STRINGS.quick.switchAmbiguous(wanted));
         }
-        if (closeOnDone) closePanel();
+        // Not a panel closed at the tap: it may have been opened again since.
+        if (closeLate) closePanel();
         // The screen stays, so the switch is said; a rename words its own result.
         else if (announce) say('success', STRINGS.common.switchedTo(wanted));
         return true;
@@ -1471,6 +1482,11 @@ function currentGroup(ctx, s) {
     const tail = s.persona ? describeSelection(s.persona) : STRINGS.manager.notAdoptedTag;
     const row = el('div', 'pm-quickbar-currentrow');
     row.append(el('div', 'pm-quickbar-current', `${name}${STRINGS.common.dotSeparator}${tail}`));
+    /* What [설명문 복사] beside it would take, in tokens; absent until the count arrives, and
+       for an empty description or a counter that fails. Never the blocking counter (tokens.js). */
+    const described = s.avatar ? storedDescription(s.avatar) : '';
+    const tokens = described ? tokensOf(described, scheduleDraw) : null;
+    if (tokens !== null) row.append(el('span', 'pm-quickbar-tokens', STRINGS.quick.currentTokens(tokens)));
     // Reads only, so it stays on for a read-only root and a doubled name.
     const copy = button('pm-quickbar-btn pm-quickbar-copy', STRINGS.common.copyDescription,
         () => { void copyAndSay(storedDescription(getState()?.avatar ?? null)); }, !!s.avatar);
@@ -2259,6 +2275,13 @@ function markPickable(node, avatar) {
     node.setAttribute('aria-checked', picked ? 'true' : 'false');
 }
 
+// The setting 전환 후 패널 닫기, read at the tap. On: the panel closes at the tap. Off: it stays,
+// its row marked until the switch ends, and the switch is said.
+function tapSwitch(entry) {
+    const closes = getState()?.settings?.quickCloseOnSwitch !== false;
+    return switchPersona(entry.avatar, entry.name, { closeOnDone: closes, closeFirst: closes });
+}
+
 // version is rosterVersionLine's answer, null for a persona with no data here.
 function personaRow(ctx, entry, s, version) {
     const onClick = selectMode
@@ -2266,7 +2289,7 @@ function personaRow(ctx, entry, s, version) {
         : editMode
             ? () => toggleEditRow(entry.avatar)
             // Enabled even when ambiguous: switching is the way out and writes none of our data.
-            : () => switchPersona(entry.avatar, entry.name);
+            : () => tapSwitch(entry);
     const row = el('div', 'pm-row pm-quickbar-row');
     markPickable(row, entry.avatar);
     // Every row carries the thumbnail: names cannot tell same-named personas apart.
@@ -2323,7 +2346,7 @@ function personaTile(ctx, entry, s, named) {
     }
     tile.addEventListener('click', () => {
         if (selectMode) { toggleSelected(entry.avatar); return; }
-        switchPersona(entry.avatar, entry.name);
+        tapSwitch(entry);
     });
     return tile;
 }
@@ -2626,7 +2649,8 @@ function drawPanel() {
             : [['adopt', () => adoptGroup(s, writable)]];
         for (const [name, build] of [
             ['current', () => currentGroup(ctx, s)], ...middle, ['roster', () => rosterGroup(ctx, s, writable)],
-            ['footer', () => footer()],
+            // The setting 바로가기 줄 표시.
+            ...(s.settings?.showQuickFooter === false ? [] : [['footer', () => footer()]]),
         ]) {
             try {
                 const node = build();
@@ -2674,6 +2698,7 @@ export function unmountQuickbar() {
     resetPanelState();
     probePromise = null;
     focusRosterSearch = false;
+    shownToasts.clear();
     popupNeedsDrop = false;
     thumbBumps.clear();
 }

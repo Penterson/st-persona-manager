@@ -20,6 +20,7 @@ import {
     readPlacement, writePlacement, splitFullText, fullTextSplittable, untitledIds, planAbsorb,
 } from './compose.js';
 import { addLog, snapshot, capHistory, restore, diffWords } from './history.js';
+import { tokensOf, resetTokens } from './tokens.js';
 import { toggleMember, modifiedAt } from './roster.js';
 import { itemsWithText, planResplit, applyResplit, splitOwnSections, seedOwnSections, sameText } from './classify.js';
 import {
@@ -355,6 +356,7 @@ function closeManager(reopenPanel = true) {
     assetState = { avatar: null, list: [], error: null, loading: false };
     pickerMode = 'target';
     focusSearch = null;
+    focusSection = null;
     clearListFrames();
     enumCache = null;
     // A stale frame would make the schedulers skip every later draw.
@@ -593,8 +595,24 @@ function addSection() {
         const persona = ensureShape(after.persona);
         const { sectionId, variantId } = appendSection(persona, { name }, freshContext()?.uuidv4, '', Date.now());
         pickInEveryVersion(persona, sectionId, variantId);
-        commit('section-add', name, startAvatar);
+        // The button is in the top row and the item lands at the end of the list.
+        if (commit('section-add', name, startAvatar)) focusSection = sectionId;
     });
+}
+
+// The item just added, brought into view by the draw that shows it; consumed once.
+let focusSection = null;
+
+/* Centred like a search field (focusMarked), and focus goes to the item's name button, so the
+   keyboard and a screen reader land on it. The name was asked before the item existed, so no
+   field waits for a caret. */
+function takeSectionFocus(panel) {
+    const id = focusSection;
+    focusSection = null;
+    const box = [...panel.querySelectorAll('[data-pm-section]')].find(node => node.dataset.pmSection === id);
+    if (!box) return;
+    box.scrollIntoView?.({ block: 'center' });
+    box.querySelector('.pm-manager-rowname')?.focus?.({ preventScroll: true });
 }
 
 function renameSection(sectionId, current) {
@@ -1298,6 +1316,30 @@ function moveTarget(avatar) {
 function closeRows() {
     expandedRow = null;
     menuRow = null;
+    compareVersion = null;
+}
+
+// The version whose open row shows its text against the description in use ([현재와 비교]).
+let compareVersion = null;
+
+function toggleCompare(versionId) {
+    compareVersion = compareVersion === versionId ? null : versionId;
+    if (!redrawRows([rowKey('version', versionId)])) scheduleDraw();
+}
+
+/* What applying the version would change: the composed text in use against the version's own,
+   drawn like a history diff (struck through leaves, underlined comes in). */
+function versionCompareBlock(persona, version) {
+    const box = el('div', 'pm-manager-compare');
+    const current = compose(persona).text;
+    const theirs = composePicked(persona, version.picks).text;
+    if (current === theirs) {
+        box.append(noteOf(STRINGS.manager.compareSame));
+        return box;
+    }
+    box.append(noteOf(STRINGS.manager.compareNote));
+    box.append(diffBlock(current, theirs));
+    return box;
 }
 
 // Straight to one choice's history, its newest snapshot open as a diff.
@@ -1765,13 +1807,16 @@ function sectionBlock(persona, section, index, writable, reason) {
     if (active) editBtn.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
     pick.append(editBtn);
     box.append(pick);
-    const preview = el('div', `pm-manager-preview${active ? '' : ' pm-disabled'}`,
-        active ? (previewText(active.text, 60) || STRINGS.manager.previewEmpty) : STRINGS.manager.editNeedsPick);
-    if (active) {
-        makeRowActivatable(preview, edit);
-        preview.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
+    // The setting 본문 미리보기 줄 표시.
+    if (getRoot()?.settings?.showItemPreview !== false) {
+        const preview = el('div', `pm-manager-preview${active ? '' : ' pm-disabled'}`,
+            active ? (previewText(active.text, 60) || STRINGS.manager.previewEmpty) : STRINGS.manager.editNeedsPick);
+        if (active) {
+            makeRowActivatable(preview, edit);
+            preview.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
+        }
+        box.append(preview);
     }
-    box.append(preview);
 
     if (showChoices) {
         for (const variant of variants) box.append(variantRow(persona, section, variant, writable, reason));
@@ -2049,52 +2094,12 @@ function doOwnSplit() {
     });
 }
 
-/* Size. Tokens come from SillyTavern's getTokenCountAsync. Its synchronous getTokenCount posts a
-   blocking request for server tokenizers and Chat Completion (jQuery async: false), which froze
-   the whole page at every typing pause, so it is never called. A count arrives later, one at a
-   time, and is shown only while the line still measures that text. */
-const TOKEN_MEMO = 8;
-// A count that has not answered by then is given up, or it would hold back every later one.
-const TOKEN_TIMEOUT_MS = 15000;
-/* text -> tokens, or TOKEN_FAILED. A failed text is not asked again: a failing counter was
-   called in a loop, and one that rejected at once looped in microtasks and froze the tab. */
-const TOKEN_FAILED = -1;
-const tokenCounts = new Map();
-let tokenPending = null;
-
-function rememberTokens(text, count) {
-    tokenCounts.delete(text);
-    tokenCounts.set(text, count);
-    while (tokenCounts.size > TOKEN_MEMO) tokenCounts.delete(tokenCounts.keys().next().value);
-}
-
-function requestTokens(text) {
-    if (tokenPending !== null || tokenCounts.has(text)) return;
-    const count = freshContext()?.getTokenCountAsync;
-    if (typeof count !== 'function') return;
-    const request = { text };
-    tokenPending = request;
-    let timer = 0;
-    const giveUp = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), TOKEN_TIMEOUT_MS); });
-    Promise.race([Promise.resolve().then(() => count(text)), giveUp])
-        // A counter that fails drops the number, not the line.
-        .then(n => (Number.isFinite(n) && n >= 0 ? Math.round(n) : TOKEN_FAILED), () => TOKEN_FAILED)
-        .then(result => {
-            clearTimeout(timer);
-            // Torn down meanwhile (unmountManager resets tokenPending): nothing to show.
-            if (tokenPending !== request) return;
-            tokenPending = null;
-            rememberTokens(text, result);
-            // Remembered first, so this asks only for a text typed meanwhile, never this one again.
-            refreshSizeLines();
-        });
-}
-
+/* Size. Tokens come from tokens.js (SillyTavern's getTokenCountAsync, never the blocking
+   counter): a count arrives later and is shown only while the line still measures that text. */
 function sizeTextOf(text) {
     const key = String(text ?? '');
-    const stored = tokenCounts.has(key) ? tokenCounts.get(key) : null;
-    if (stored === null) requestTokens(key);
-    const known = stored !== null && stored >= 0 ? stored : null;
+    // Asks only for a text typed meanwhile, never one already counted or failed.
+    const known = tokensOf(key, refreshSizeLines);
     const size = countSize(key, known === null ? null : () => known);
     return size.tokens === null
         ? STRINGS.manager.sizeLine(size.chars, size.bytes)
@@ -3736,16 +3741,24 @@ function versionRow(persona, version, writable, reason) {
     box.append(el('div', 'pm-manager-tagshead', STRINGS.manager.personaTagsHead));
     box.append(tagChipsRow(version.tags ?? [], writable, reason, version.name ?? '',
         p => findVersion(p, version.id)));
-    box.append(expansionOf([
+    // Reads only, so it stays on for a read-only root.
+    const comparing = compareVersion === version.id;
+    const compareButton = actionButton(STRINGS.manager.compareOpen, () => toggleCompare(version.id), true);
+    compareButton.setAttribute('aria-pressed', comparing ? 'true' : 'false');
+    const drawer = expansionOf([
         actionButton(STRINGS.common.rename, () => renameVersion(version.id, version.name ?? ''), writable, '', reason),
         actionButton(STRINGS.common.duplicate, () => duplicateVersion(version.id), writable, '', reason),
         actionButton(STRINGS.manager.overwrite, () => overwriteVersion(version.id, version.name ?? ''), writable,
             STRINGS.manager.overwriteTitle, reason),
         actionButton(STRINGS.manager.moveUp, () => shiftVersion(version.id, -1), writable && !atTop, '', atTop ? '' : reason),
         actionButton(STRINGS.manager.moveDown, () => shiftVersion(version.id, 1), writable && !atEnd, '', atEnd ? '' : reason),
+        compareButton,
     ], [
         actionButton(STRINGS.common.remove, () => dropVersion(version.id, version.name ?? ''), writable, '', reason),
-    ]));
+    ]);
+    // Right under its button, above the delete block.
+    if (comparing) drawer.insertBefore(versionCompareBlock(persona, version), drawer.querySelector('.pm-manager-danger'));
+    box.append(drawer);
     return box;
 }
 
@@ -5199,6 +5212,7 @@ function drawManager() {
     }
     // Last, so it moves the finished panel rather than one still being built.
     if (focusSearch) takeSearchFocus();
+    if (focusSection) takeSectionFocus(panel);
 }
 
 /* Lifecycle */
@@ -5249,8 +5263,7 @@ export function unmountManager() {
     runCleanups(cleanups);
     clearDrafts();
     clearUndo();
-    tokenCounts.clear();
-    tokenPending = null;
+    resetTokens();
     mounted = false;
     managerTab = 'compose';
     historyMode = 'diff';

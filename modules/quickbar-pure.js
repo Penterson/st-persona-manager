@@ -200,6 +200,19 @@ export function namesForQuestion(names, shown = 3, more = n => `+${n}`) {
 
 // Whether our data may be written at all: not while the active persona is ambiguous or the root is
 // a newer build's. Writes not tied to one persona (labels, settings) check only this.
+/* Whether a toast repeats one shown at most windowMs ago, of the same kind and text: repeats
+   stacked up and covered the manager's top row. shown (kind and text -> when) is the caller's;
+   an entry lasts from the toast that was shown, so a steady repeat shows one per window. */
+export const TOAST_REPEAT_MS = 2000;
+
+export function toastRepeated(shown, kind, message, now, windowMs = TOAST_REPEAT_MS) {
+    for (const [key, at] of shown) if (now - at >= windowMs || now < at) shown.delete(key);
+    const key = `${kind}\n${message}`;
+    if (shown.has(key)) return true;
+    shown.set(key, now);
+    return false;
+}
+
 export function rosterWritable(s) {
     return !!s && !s.ambiguous && !s.readOnly;
 }

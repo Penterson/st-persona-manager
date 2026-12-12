@@ -85,7 +85,7 @@ export const STRINGS = deepFreeze({
         },
         // An outside edit kept as a choice before a write replaced it.
         outsideKept: section => `SillyTavern에서 고친 설명문을 '${section}' 항목의 선택지로 보관`,
-        savedActiveUnknown: '저장 완료. 활성 페르소나 미확인으로 프롬프트 반영 보류. SillyTavern에서 페르소나 재선택 필요',
+        savedActiveUnknown: '저장 완료. 사용 중인 페르소나 미확인으로 프롬프트 반영 보류. SillyTavern에서 페르소나 재선택 필요',
         outsideKeptLabel: stamp => {
             const d = new Date(Number(stamp) || 0);
             const two = n => String(n).padStart(2, '0');
@@ -180,6 +180,7 @@ export const STRINGS = deepFreeze({
         },
         autoNameApplied: name => `대화 언어에 맞춰 이름 변경: ${name}`,
         headCurrent: '현재',
+        currentTokens: tokens => `토큰 ${num(tokens)}`,
         headVersion: '버전',
         headPersona: '페르소나',
         headAdopt: '관리 시작',
@@ -359,10 +360,10 @@ export const STRINGS = deepFreeze({
         notAdopted: '아직 관리를 시작하지 않은 페르소나',
         refusalNoRoot: '설정 불러오기 실패로 저장 불가',
         refusalReadOnly: '더 새로운 판이 만든 데이터라 관리자에서 저장 불가',
-        refusalAmbiguous: '이름이 같은 페르소나가 여럿이라 활성 대상 판별 불가. 저장 취소',
+        refusalAmbiguous: '이름이 같은 페르소나가 여럿이라 사용 중인 페르소나 판별 불가. 저장 취소',
         refusalUnknownPersona: 'SillyTavern에 존재하지 않는 페르소나',
         stateUnread: '상태 미확인',
-        ambiguous: '이름이 같은 페르소나가 여럿이라 활성 대상 판별 불가. 이름 변경 전까지 편집 잠금',
+        ambiguous: '이름이 같은 페르소나가 여럿이라 사용 중인 페르소나 판별 불가. 이름 변경 전까지 편집 잠금',
         personaGone: 'SillyTavern에 존재하지 않는 페르소나. 위에서 다른 페르소나 고르기',
         divergedBanner: 'SillyTavern에서 설명문 직접 수정. 관리자 내용과 불일치. 저장 시 SillyTavern 수정은 선택지로 보관',
         divergeReverted: '관리자 내용 복원 완료',
@@ -574,8 +575,8 @@ export const STRINGS = deepFreeze({
         // restore).
         busyAlready: '같은 작업 진행 중',
         applyScopeHint: '[목록]은 페르소나 목록 이름만. [채팅]은 {{user}}와 새 메시지 이름까지. 지난 메시지는 어느 쪽도 변경 없음',
-        applyListOnlyActive: '활성 페르소나는 목록 이름과 채팅 이름이 같아야 대상 판별 가능',
-        applyChatOnlyActive: '활성 페르소나가 아니라 채팅 반영 불가. 먼저 전환 필요',
+        applyListOnlyActive: '사용 중인 페르소나는 목록 이름과 채팅 이름이 같아야 대상 판별 가능',
+        applyChatOnlyActive: '사용 중인 페르소나가 아니라 채팅 반영 불가. 먼저 전환 필요',
         confirmApplyNameList: (from, to) => `목록 이름 "${from}" → "${to}"`,
         confirmApplyNameChat: (from, to) => `채팅 이름 "${from}" → "${to}" ({{user}} 포함)`,
         confirmApplyNameClash: to => `채팅 이름 "${to}" 적용 (대화 속 동명 인물 있음)`,
@@ -697,6 +698,9 @@ export const STRINGS = deepFreeze({
         confirmDropVersion: name => `버전 "${name}" 삭제 (태그와 이미지 지정 포함). 직후 [삭제 취소] 가능`,
         overwrite: '덮어쓰기',
         overwriteTitle: '현재 구성을 해당 버전에 덮어쓰기',
+        compareOpen: '현재와 비교',
+        compareNote: '적용 때 바뀌는 글. 취소선은 현재 설명문에서 빠지는 글, 밑줄은 새로 들어오는 글',
+        compareSame: '현재 설명문과 차이 없음',
         // A version slot with a dead pick or none (NO_PICK_LABEL).
         noPick: '없음',
         // A disabled control says why and what to do next: the repair select is in the
@@ -857,6 +861,12 @@ export const STRINGS = deepFreeze({
         readOnlyBanner: '더 새로운 확장 버전의 데이터라 읽기 전용. 설정 변경 불가',
         showToasts: '알림 표시',
         showToastsHint: '끄면 완료와 안내 알림 숨김. 오류와 경고는 계속 표시',
+        quickCloseOnSwitch: '전환 후 패널 닫기',
+        quickCloseOnSwitchHint: '끄면 빠른 패널에서 페르소나를 전환한 뒤에도 패널 유지',
+        showQuickFooter: '바로가기 줄 표시',
+        showQuickFooterHint: '끄면 빠른 패널 아래의 관리자 바로가기 여섯 칸 숨김. 관리자는 설정의 [관리자 열기]로 진입',
+        showItemPreview: '본문 미리보기 줄 표시',
+        showItemPreviewHint: '끄면 편집 탭 항목마다 있는 본문 한 줄 미리보기 숨김',
         showQuickBar: '입력창 아이콘 표시',
         showQuickBarHint: '끄면 입력창의 페르소나 아이콘과 빠른 전환 패널 숨김. 저장한 내용은 그대로 유지',
         rosterShowVersionCount: '목록에 버전 개수 표시',
@@ -978,7 +988,7 @@ export const STRINGS = deepFreeze({
         noDownload: '현재 브라우저에서 파일 내려받기 불가',
         noFileRead: '현재 브라우저에서 파일 읽기 불가',
         noRoot: '설정 불러오기 실패',
-        noActivePersona: '활성 페르소나가 없어 대상 폴더 확정 불가',
+        noActivePersona: '사용 중인 페르소나가 없어 대상 폴더 확정 불가',
         regexScriptName: (folderKey) => `페르소나 관리자 이미지 (${folderKey}, 표시 전용)`,
         regexExported: (key, n) => `${key} 폴더의 그림 ${n}개로 정규식 생성. 다른 페르소나에는 부적합`,
         regexNoFiles: key => `${key} 폴더에 그림이 없어 내보낼 정규식 없음`,
@@ -994,7 +1004,7 @@ export const STRINGS = deepFreeze({
         importNoContext: '설정 불러오기 실패로 가져오기 불가',
         confirmImport: `가져온 파일로 전체 덮어쓰기 (현재 항목·버전·이력·그룹 삭제, 복구 불가)`,
         importDone: '설정 가져오기 완료',
-        regexHint: `[정규식으로 내보내기]는 현재 활성 페르소나의 폴더 하나에 고정된 표시 전용 정규식. ${APP_NAME}의 이미지 표시 기능과 병용 금지, 둘 중 하나만 사용. ST 정규식 화면에 넣은 뒤 확인 필요`,
+        regexHint: `[정규식으로 내보내기]는 현재 사용 중인 페르소나의 폴더 하나에 고정된 표시 전용 정규식. ${APP_NAME}의 이미지 표시 기능과 병용 금지, 둘 중 하나만 사용. ST 정규식 화면에 넣은 뒤 확인 필요`,
         importHint: `[설정 가져오기]는 ${APP_NAME}가 저장한 내용을 통째로 교체`,
         importAdvice: '가져오기 전 [설정 내보내기] 권장',
         // Captions of the three button rows under 진단과 데이터.

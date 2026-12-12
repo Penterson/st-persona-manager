@@ -227,6 +227,8 @@ async function tour(width, label, light) {
     const currentBox = await page.locator('.pm-quickbar-currentrow').boundingBox();
     expect(`${label} [설명문 복사] is one line, 36px tall, inside the current block`,
         copyBox.height >= 36 && copyBox.height < 60 && copyBox.x + copyBox.width <= currentBox.x + currentBox.width + 0.5, [copyBox, currentBox]);
+    // Past the window in which the same toast is not shown twice (0.4.3).
+    await page.waitForTimeout(2100);
     await page.evaluate(() => { window.__restoreClipboard = window.__clipboardOff(); window.__copied = null; window.__toasts.length = 0; });
     await copyButton.click();
     await page.waitForTimeout(100);
@@ -1942,20 +1944,15 @@ async function tour(width, label, light) {
         await c.eventSource.emit(c.event_types.PERSONA_CHANGED);
     }, ALICE);
     await openPanel(page);
-    // The tap marks its row and holds the list at once, before SillyTavern answers.
-    const switchMark = await page.evaluate(alice => {
+    // The tap closes the panel at once, before SillyTavern answers (0.4.3; the row's 전환 중
+    // mark is checked where the panel stays open, in release043).
+    const tapClosed = await page.evaluate(alice => {
         const row = [...document.querySelectorAll('#pm-quickbar-panel [data-pm-avatar]')].find(node => node.dataset.pmAvatar === alice);
         row?.click();
-        return {
-            switching: !!row?.classList.contains('pm-switching'),
-            busy: row?.getAttribute('aria-busy'),
-            // A tile has no check column; its ring and label carry the mark.
-            check: row?.querySelector('.pm-check')?.textContent ?? null,
-            held: !!document.querySelector('[data-pm-roster-list].pm-disabled'),
-        };
+        return { found: !!row, open: !!document.getElementById('pm-quickbar-panel') };
     }, ALICE);
-    expect(`${label} a tapped persona says 전환 중 and holds the list`,
-        switchMark.switching && switchMark.busy === 'true' && (switchMark.check === null || switchMark.check === '전환 중') && switchMark.held, switchMark);
+    expect(`${label} a tapped persona closes the panel at the tap, without waiting for the switch`,
+        tapClosed.found && !tapClosed.open, tapClosed);
     await page.waitForTimeout(700);
     const reselect = await page.evaluate(() => ({
         name1: window.SillyTavern.getContext().name1,
@@ -2683,12 +2680,350 @@ async function pinchZoom() {
     await browser.close();
 }
 
+// 0.4.3 on a phone: the fixes (a hand-tapped switch in SillyTavern's list is not held, a cancelled
+// greeting edit is followed, repeated toasts are not stacked, an added item is brought into view)
+// and the three display switches, each tapped in the settings drawer.
+async function release043() {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    const shot = name => page.screenshot({ path: path.join(OUT, `phone-043-${name}.png`) });
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+
+    /* A persona tapped in SillyTavern's own list: no script follows a finger, so the switch does
+       not wait for the listing. One no press explains (a slash command) still waits, and the
+       macro reads the new listing the moment it returns. */
+    const hold = await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        const [ALICE, BOB] = ['1700000000000-alice.png', '1700000000001-bob.png'];
+        const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const switchTo = async id => {
+            window.__selectAvatar(id);
+            const started = performance.now();
+            await c.eventSource.emit(c.event_types.PERSONA_CHANGED, id);
+            return performance.now() - started;
+        };
+        await switchTo(BOB);
+        await wait(200);
+        window.__spriteDelay = 800;
+        const tile = document.querySelector(`#user_avatar_block [data-avatar-id="${ALICE}"]`);
+        tile.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'touch' }));
+        tile.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }));
+        const tapped = await switchTo(ALICE);
+        await wait(1000);
+        const listed = window.__macros.persona_assets?.();
+        // Past the window a press explains.
+        await wait(1600);
+        window.__spriteDelay = 0;
+        await switchTo(BOB);
+        await wait(200);
+        window.__spriteDelay = 300;
+        const scripted = await switchTo(ALICE);
+        const macro = window.__macros.persona_assets?.();
+        window.__spriteDelay = 0;
+        await wait(200);
+        return { tapped, listed, scripted, macro };
+    });
+    expect('a persona tapped in SillyTavern\'s own list is not held for the asset listing', hold.tapped < 200 && hold.listed === 'Walk, 포즈 1.5', hold);
+    expect('a switch no press explains still waits for the listing the macro reads', hold.scripted >= 250 && hold.macro === 'Walk, 포즈 1.5', hold);
+
+    /* The greeting's edit cancelled after a rename: SillyTavern announces nothing, and the sync
+       held back for the edit box runs once the box is gone. */
+    const cancelled = await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        const node = document.querySelector('#chat [mesid="0"] .mes_text');
+        const shownBefore = node.textContent;
+        const saved = c.chat.splice(0, c.chat.length, { name: 'Char', is_user: false, mes: 'Hello Alice!' });
+        node.textContent = '';
+        const box = document.createElement('textarea');
+        box.className = 'edit_textarea';
+        box.value = 'Hello Alice! typed';
+        node.append(box);
+        c.powerUserSettings.personas['1700000000000-alice.png'] = 'Alicia';
+        window.__setName1('Alicia');
+        await c.eventSource.emit(c.event_types.PERSONA_RENAMED, { avatarId: '1700000000000-alice.png' });
+        await new Promise(r => setTimeout(r, 300));
+        const during = { mes: window.SillyTavern.getContext().chat[0].mes, box: node.querySelector('.edit_textarea')?.value ?? null };
+        // Cancelled: SillyTavern puts the message text back and announces nothing.
+        node.textContent = 'Hello Alice!';
+        await new Promise(r => setTimeout(r, 400));
+        const after = { mes: window.SillyTavern.getContext().chat[0].mes, shown: node.textContent };
+        c.chat.splice(0, c.chat.length, ...saved);
+        node.textContent = shownBefore;
+        c.powerUserSettings.personas['1700000000000-alice.png'] = 'Alice';
+        window.__setName1('Alice');
+        await c.eventSource.emit(c.event_types.PERSONA_RENAMED, { avatarId: '1700000000000-alice.png' });
+        return { during, after };
+    });
+    expect('a greeting open in the editor waits with its edit box',
+        cancelled.during.mes === 'Hello Alice!' && cancelled.during.box === 'Hello Alice! typed', cancelled);
+    expect('the greeting follows the rename once a cancelled edit closes the box',
+        cancelled.after.mes === 'Hello Alicia!' && cancelled.after.shown === 'Hello Alicia!', cancelled);
+    await page.waitForTimeout(300);
+
+    /* The current block says the description's size in tokens, from the async counter only,
+       between the name and [설명문 복사]; a failing counter leaves the line as it was. */
+    await page.evaluate(() => { window.__tokenFail = true; });
+    await openPanel(page);
+    await page.waitForTimeout(200);
+    const failedTokens = await page.locator('.pm-quickbar-tokens').count();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await page.evaluate(async () => {
+        window.__tokenFail = false;
+        // Another description, as the failed one is not asked for again.
+        const c = window.SillyTavern.getContext();
+        c.powerUserSettings.persona_description += '\n';
+        c.powerUserSettings.persona_descriptions['1700000000000-alice.png'].description += '\n';
+    });
+    await openPanel(page);
+    await page.waitForTimeout(250);
+    const tokenLine = await page.evaluate(() => {
+        const row = document.querySelector('.pm-quickbar-currentrow');
+        const kids = [...row.children].map(node => node.className.split(' ')[0]);
+        const tokens = row.querySelector('.pm-quickbar-tokens');
+        const box = tokens?.getBoundingClientRect();
+        const rowBox = row.getBoundingClientRect();
+        const expected = Math.ceil(window.SillyTavern.getContext().powerUserSettings.persona_description.length / 3);
+        return {
+            kids, text: tokens?.textContent ?? null, expected,
+            inside: !!box && box.left >= rowBox.left && box.right <= rowBox.right,
+            sync: window.__syncTokenCalls ?? 0, asyncCalls: window.__asyncTokenCalls ?? 0,
+        };
+    });
+    expect('a failing token counter leaves the current line without a count', failedTokens === 0, failedTokens);
+    expect('the current block shows the description\'s token count between the name and [설명문 복사]',
+        tokenLine.text === `토큰 ${tokenLine.expected}` && tokenLine.inside
+        && JSON.stringify(tokenLine.kids) === '["pm-quickbar-current","pm-quickbar-tokens","pm-quickbar-btn"]', tokenLine);
+    expect('the quick panel never calls the blocking token counter', tokenLine.sync === 0 && tokenLine.asyncCalls === 2, tokenLine);
+    await shot('panel-tokens');
+    await page.evaluate(() => {
+        const c = window.SillyTavern.getContext();
+        c.powerUserSettings.persona_description = c.powerUserSettings.persona_description.slice(0, -1);
+        const d = c.powerUserSettings.persona_descriptions['1700000000000-alice.png'];
+        d.description = d.description.slice(0, -1);
+    });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+
+    /* The same toast asked for three times in a row is shown once; after the window it shows again. */
+    await openPanel(page);
+    const copyButton = page.locator('.pm-quickbar-currentrow .pm-quickbar-btn', { hasText: '설명문 복사' });
+    await page.waitForTimeout(2100);
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    for (let tap = 0; tap < 3; tap++) { await copyButton.click(); await page.waitForTimeout(60); }
+    const stacked = await page.evaluate(() => window.__toasts.filter(t => t[1].startsWith('복사 완료')).length);
+    await page.waitForTimeout(2100);
+    await copyButton.click();
+    await page.waitForTimeout(100);
+    const later = await page.evaluate(() => window.__toasts.filter(t => t[1].startsWith('복사 완료')).length);
+    expect('the same toast asked for three times in a row is shown once', stacked === 1, stacked);
+    expect('the toast shows again after the window', later === 2, later);
+
+    /* The settings drawer: the three switches sit in the display section on the rows' own edges. */
+    const toggle = key => page.evaluate(k => document.querySelector(`#persona-manager_settings input[data-pm-key="${k}"]`).click(), key);
+    const stored = key => page.evaluate(k => window.SillyTavern.getContext().extensionSettings['persona-manager'].settings[k], key);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await page.locator('#persona-manager_settings .pm-settings-header').click();
+    await page.waitForTimeout(150);
+    await page.evaluate(() => document.getElementById('persona-manager_settings')?.scrollIntoView());
+    await shot('settings');
+    const rows = await page.evaluate(() => {
+        const keys = ['showToasts', 'quickCloseOnSwitch', 'showQuickFooter', 'showItemPreview', 'rosterShowVersionCount'];
+        return keys.map(key => {
+            const input = document.querySelector(`#persona-manager_settings input[data-pm-key="${key}"]`);
+            const row = input?.closest('.pm-settings-label');
+            const box = input?.getBoundingClientRect();
+            const rowBox = row?.getBoundingClientRect();
+            return input ? { key, checked: input.checked, left: Math.round(rowBox.left), right: Math.round(box.right), size: Math.round(box.width), text: row.textContent } : { key };
+        });
+    });
+    expect('the three new switches are on, in the display section between 알림 표시 and the list switches',
+        rows.every(row => row.size === 24) && rows.slice(0, 4).every(row => row.checked)
+        && rows.every(row => row.left === rows[0].left && row.right === rows[0].right)
+        && rows[1].text.startsWith('전환 후 패널 닫기') && rows[2].text.startsWith('바로가기 줄 표시') && rows[3].text.startsWith('본문 미리보기 줄 표시'), rows);
+
+    /* + 항목 추가 sits in the top row and the new item lands at the end of the list: it is brought
+       into view with focus on its name. */
+    await openPanel(page);
+    await adopt(page);
+    await openManager(page);
+    for (let n = 1; n <= 9; n++) {
+        await page.evaluate(name => window.__popupAnswers.push(name), `추가 ${n}`);
+        await page.locator('.pm-manager-btn', { hasText: '+ 항목 추가' }).first().click();
+        await page.waitForTimeout(250);
+    }
+    const added = await page.evaluate(() => {
+        const panel = document.getElementById('pm-manager-panel');
+        const scroll = panel.querySelector('.pm-scroll').getBoundingClientRect();
+        const sections = [...panel.querySelectorAll('[data-pm-section]')];
+        const last = sections.at(-1);
+        const box = last.getBoundingClientRect();
+        return {
+            count: sections.length, name: last.querySelector('.pm-manager-name')?.textContent,
+            visible: box.top >= scroll.top - 0.5 && box.bottom <= scroll.bottom + 0.5,
+            focused: document.activeElement?.closest?.('[data-pm-section]') === last && document.activeElement.classList.contains('pm-manager-rowname'),
+            scrolled: panel.querySelector('.pm-scroll').scrollTop > 0,
+        };
+    });
+    expect('an added item is brought into view with focus on its name',
+        added.name === '추가 9' && added.visible && added.focused && added.scrolled, added);
+    await shot('add-item');
+
+    /* 본문 미리보기 줄 표시 off: no preview line under the items; on again: back. */
+    const previews = () => page.locator('.pm-manager-preview').count();
+    const withPreview = await previews();
+    await toggle('showItemPreview');
+    await page.waitForTimeout(200);
+    const withoutPreview = await previews();
+    const pickRows = await page.locator('.pm-manager-itempick').count();
+    await shot('no-preview');
+    await toggle('showItemPreview');
+    await page.waitForTimeout(200);
+    expect('the preview line is drawn by default, left out with the switch off, and back with it on',
+        withPreview === 10 && withoutPreview === 0 && pickRows === 10 && await previews() === 10 && await stored('showItemPreview') === true,
+        { withPreview, withoutPreview, pickRows });
+    /* A version row's [현재와 비교]: the version's text against the description in use, as a
+       history diff; a version equal to it says so. Reads only. */
+    await page.locator('.pm-manager-tab', { hasText: '버전' }).click();
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.__popupAnswers.push('비교 시험'));
+    await page.locator('.pm-manager-btn', { hasText: '현재 구성을 버전으로 저장' }).first().click();
+    await page.waitForTimeout(300);
+    const versionRow = page.locator('.pm-manager-version', { hasText: '비교 시험' }).first();
+    await versionRow.locator('.pm-manager-rowname').first().click();
+    await page.waitForTimeout(150);
+    const compareBtn = () => page.locator('.pm-manager-version .pm-manager-btn', { hasText: '현재와 비교' }).first();
+    const savesBeforeCompare = await page.evaluate(() => window.__saveCalls.length);
+    await compareBtn().click();
+    await page.waitForTimeout(150);
+    const same = await page.evaluate(() => ({
+        note: document.querySelector('.pm-manager-compare')?.textContent ?? null,
+        pressed: [...document.querySelectorAll('.pm-manager-version .pm-manager-btn')].find(b => b.textContent === '현재와 비교')?.getAttribute('aria-pressed'),
+    }));
+    // The version now picks another body for the first item, as after an edit made since it was saved.
+    await page.evaluate(alice => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        const section = p.sections[0];
+        const first = p.variants[section.id][0];
+        p.variants[section.id].push({ ...first, id: 'compare-other', label: '비교용', text: first.text.replace('검은 머리', '붉은 머리') });
+        p.versions.find(v => v.name === '비교 시험').picks[section.id] = 'compare-other';
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(250);
+    const differs = await page.evaluate(() => {
+        const box = document.querySelector('.pm-manager-compare');
+        const panel = document.getElementById('pm-manager-panel').getBoundingClientRect();
+        const text = box?.querySelector('.pm-manager-text')?.getBoundingClientRect();
+        return {
+            del: [...(box?.querySelectorAll('.pm-diff-del') ?? [])].map(n => n.textContent).join('|'),
+            add: [...(box?.querySelectorAll('.pm-diff-add') ?? [])].map(n => n.textContent).join('|'),
+            note: box?.querySelector('.pm-manager-note')?.textContent ?? null,
+            inside: !!text && text.left >= panel.left + 12 - 0.5 && text.right <= panel.right - 12 + 0.5,
+            description: window.SillyTavern.getContext().powerUserSettings.persona_description,
+        };
+    });
+    await page.evaluate(() => document.querySelector('.pm-manager-compare')?.scrollIntoView({ block: 'center' }));
+    await shot('version-compare');
+    await compareBtn().click();
+    await page.waitForTimeout(150);
+    const closedCompare = await page.locator('.pm-manager-compare').count();
+    expect('[현재와 비교] on a version equal to the description in use says so',
+        same.note === '현재 설명문과 차이 없음' && same.pressed === 'true', same);
+    expect('[현재와 비교] shows what applying the version would take out and bring in, inside the gutter',
+        differs.del.includes('검은') && differs.add.includes('붉은') && differs.note?.startsWith('적용 때 바뀌는 글') && differs.inside
+        && differs.description.includes('검은 머리'), differs);
+    expect('[현재와 비교] folds on a second tap and saves nothing',
+        closedCompare === 0 && await page.evaluate(() => window.__saveCalls.length) === savesBeforeCompare, closedCompare);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(200);
+
+    /* 전환 후 패널 닫기 off: a switch tapped in the panel leaves it open and is said; on: it closes. */
+    if (!(await page.locator('#pm-quickbar-panel').count())) await openPanel(page);
+    await toggle('quickCloseOnSwitch');
+    await page.waitForTimeout(150);
+    await page.evaluate(() => { window.__toasts.length = 0; });
+    const rowOf = name => page.locator('#pm-quickbar-panel [data-pm-avatar]', { hasText: name }).first();
+    // The panel stays, so the tapped row says 전환 중 and the list is held until the switch ends.
+    const switchMark = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('#pm-quickbar-panel [data-pm-avatar]')].find(node => node.dataset.pmAvatar === '1700000000001-bob.png');
+        row?.click();
+        return {
+            switching: !!row?.classList.contains('pm-switching'), busy: row?.getAttribute('aria-busy'),
+            check: row?.querySelector('.pm-check')?.textContent ?? null,
+            held: !!document.querySelector('[data-pm-roster-list].pm-disabled'),
+        };
+    });
+    expect('with the panel kept open a tapped persona says 전환 중 and holds the list',
+        switchMark.switching && switchMark.busy === 'true' && switchMark.check === '전환 중' && switchMark.held, switchMark);
+    await page.waitForTimeout(500);
+    // SillyTavern marks the tile and announces the switch; the mock's /persona-set moves the name only.
+    await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        window.__selectAvatar('1700000000001-bob.png');
+        await c.eventSource.emit(c.event_types.PERSONA_CHANGED, '1700000000001-bob.png');
+    });
+    await page.waitForTimeout(200);
+    const stays = await page.evaluate(() => ({
+        open: !!document.getElementById('pm-quickbar-panel'), name1: window.SillyTavern.getContext().name1,
+        toasts: window.__toasts.map(t => t.join(': ')),
+        current: document.querySelector('.pm-quickbar-current')?.textContent ?? '',
+    }));
+    expect('with 전환 후 패널 닫기 off the panel stays open after a switch, shows the new persona and says it',
+        stays.open && stays.name1 === 'Bob' && stays.current.startsWith('Bob')
+        && stays.toasts.some(t => t.startsWith('success') && t.includes('전환 완료')), stays);
+    await shot('panel-stays');
+    await toggle('quickCloseOnSwitch');
+    await page.waitForTimeout(150);
+    // On: the panel is gone at the tap, within the same task, whatever the switch still awaits.
+    const atTap = await page.evaluate(() => {
+        const row = [...document.querySelectorAll('#pm-quickbar-panel [data-pm-avatar]')].find(node => node.dataset.pmAvatar === '1700000000000-alice.png');
+        row?.click();
+        return { found: !!row, open: !!document.getElementById('pm-quickbar-panel') };
+    });
+    expect('with 전환 후 패널 닫기 on the panel closes at the tap, without waiting for the switch',
+        atTap.found && !atTap.open, atTap);
+    await page.waitForTimeout(500);
+    await page.evaluate(async () => {
+        const c = window.SillyTavern.getContext();
+        window.__selectAvatar('1700000000000-alice.png');
+        await c.eventSource.emit(c.event_types.PERSONA_CHANGED, '1700000000000-alice.png');
+    });
+    await page.waitForTimeout(200);
+    const closes = await page.evaluate(() => ({ open: !!document.getElementById('pm-quickbar-panel'), name1: window.SillyTavern.getContext().name1 }));
+    expect('the switch tapped with the panel closed still lands', !closes.open && closes.name1 === 'Alice', closes);
+
+    /* 바로가기 줄 표시 off: the six cells are not drawn and the list ends on the panel's edge. */
+    await openPanel(page);
+    const footerOn = await page.locator('.pm-quickbar-footer .pm-quickbar-btn').count();
+    await toggle('showQuickFooter');
+    await page.waitForTimeout(200);
+    const noFooter = await page.evaluate(() => {
+        const panel = document.getElementById('pm-quickbar-panel');
+        const last = panel.querySelector('.pm-scroll').lastElementChild;
+        return { cells: panel.querySelectorAll('.pm-quickbar-footer').length, rule: getComputedStyle(last).borderBottomWidth };
+    });
+    await shot('no-footer');
+    await toggle('showQuickFooter');
+    await page.waitForTimeout(200);
+    expect('the shortcut row is drawn by default, left out with the switch off, and back with it on',
+        footerOn === 6 && noFooter.cells === 0 && noFooter.rule === '0px'
+        && await page.locator('.pm-quickbar-footer .pm-quickbar-btn').count() === 6, { footerOn, noFooter });
+    expect('0.4.3 scenes raise no console or page errors', errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
     await tour(1280, 'desktop', true);
     await footerFit();
     await pinchZoom();
+    await release043();
 } finally {
     server.close();
 }

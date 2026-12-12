@@ -35,6 +35,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
     showQuickBar: true,
     // Off hides the info and success toasts; errors and warnings always show (quickbar.js notify).
     showToasts: true,
+    // Off keeps the quick panel open after a switch tapped in it (quickbar.js closesOnSwitch).
+    quickCloseOnSwitch: true,
+    // Off leaves the quick panel's six shortcuts undrawn.
+    showQuickFooter: true,
+    // Off leaves the edit tab's one-line preview under each item undrawn.
+    showItemPreview: true,
     historyPerVariant: 5,
     historyMaxBytes: 262144,
     // 0 = never: a new setting must not delete existing history by appearing.

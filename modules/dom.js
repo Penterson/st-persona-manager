@@ -562,6 +562,7 @@ function flushPending() {
 }
 
 function onPointerDown(e) {
+    lastPress = { target: e?.target ?? null, at: Date.now() };
     if (releaseTimer) clearTimeout(releaseTimer);
     releaseTimer = 0;
     press = {
@@ -637,6 +638,17 @@ export function pressedInside(node) {
     return !!control && node.contains(control);
 }
 
+// Where and when the last press began; kept after the press ends (pressedWithin).
+let lastPress = null;
+
+/* Whether the last press began inside selector at most ms ago. index.js asks it of SillyTavern's
+   own persona list: a persona event right after a finger went down there is a switch made by
+   hand, which no script follows. A click from a script (element.click()) is no press. */
+export function pressedWithin(selector, ms) {
+    if (!lastPress || Date.now() - lastPress.at > ms) return false;
+    return !!lastPress.target?.closest?.(selector);
+}
+
 // Teardown: listeners and timers off, and callbacks queued behind a press that never ended
 // dropped.
 export function resetGestureTracking() {
@@ -653,5 +665,6 @@ export function resetGestureTracking() {
     limitTimer = 0;
     trackerInstalled = false;
     press = null;
+    lastPress = null;
     pending.length = 0;
 }

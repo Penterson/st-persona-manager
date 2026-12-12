@@ -10,7 +10,7 @@ import { mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunni
 import { STRINGS } from './modules/strings.js';
 import { mountManager, unmountManager } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
-import { installGestureTracking, resetGestureTracking, debounced } from './modules/dom.js';
+import { installGestureTracking, resetGestureTracking, debounced, pressedWithin } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
 import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
 import { saveSettings } from './modules/ctx.js';
@@ -25,14 +25,20 @@ const folders = new Map();
 /* How long a persona or chat event may hold SillyTavern while the new persona's asset listing
    finishes: a generation started right after a switch (an STscript /persona-set, then /trigger)
    then reads the new {{persona_assets}}, and a stalled server costs at most this.
-   Not held (needsHold): a switch tapped in our own screens, which no generation follows, and a
-   persona whose folder was listed empty this session, which has nothing for the macro to say.
-   Every held switch kept SillyTavern's own switch waiting for one server round trip. */
+   Not held (needsHold): a switch tapped in our own screens or in SillyTavern's own persona
+   list, which no generation follows, and a persona whose folder was listed empty this session,
+   which has nothing for the macro to say. Every held switch kept SillyTavern's own switch
+   waiting for one server round trip.
+   Still held: a switch no press in those lists explains (a slash command, a quick reply) and a
+   chat open that brings its locked persona, since a script may generate right after either. */
 const EVENT_HOLD_MS = 1000;
 const emptyFolders = new Set();
+// SillyTavern's persona list, and how long after a press there a persona event counts as its own.
+const HAND_LIST = '#user_avatar_block';
+const HAND_SWITCH_MS = 1500;
 
 function needsHold(avatar) {
-    return !uiSwitchRunning() && !emptyFolders.has(avatar);
+    return !uiSwitchRunning() && !emptyFolders.has(avatar) && !pressedWithin(HAND_LIST, HAND_SWITCH_MS);
 }
 
 /* Nothing here keeps a context (see freshContext): every handler asks for its own.
@@ -244,12 +250,35 @@ function greetingNames(ctx) {
 // Set by a chat open: the one time an answered greeting is looked at, to mend what 0.3.22 left.
 let mendGreeting = false;
 
+/* The sync held back while message 0 is open in SillyTavern's editor runs once the edit box is
+   gone. A confirmed edit also announces MESSAGE_UPDATED; a cancelled one announces nothing, and
+   the greeting kept the old name until the next swipe or chat open. */
+let editorWatch = null;
+
+function stopEditorWatch() {
+    editorWatch?.disconnect();
+    editorWatch = null;
+}
+
+function watchEditor(box) {
+    const chat = document.getElementById('chat');
+    if (editorWatch || !chat || typeof MutationObserver !== 'function') return;
+    editorWatch = new MutationObserver(() => {
+        if (box.isConnected) return;
+        stopEditorWatch();
+        greetingSync.schedule();
+    });
+    editorWatch.observe(chat, { childList: true, subtree: true });
+}
+
 function syncGreeting() {
     const ctx = freshContext();
     if (!ctx) return;
     /* Message 0 open in SillyTavern's editor: a redraw would delete the edit box with the typed
-       text, and confirming the edit overwrites the message anyway. MESSAGE_UPDATED asks again. */
-    if (document.querySelector('#chat .mes[mesid="0"] .edit_textarea')) return;
+       text, and confirming the edit overwrites the message anyway. Asked again once the box is
+       gone (watchEditor) and on MESSAGE_UPDATED. */
+    const box = document.querySelector('#chat .mes[mesid="0"] .edit_textarea');
+    if (box) { watchEditor(box); return; }
     const mend = mendGreeting;
     mendGreeting = false;
     syncGreetingInContext(ctx, greetingNames(ctx), { mend });
@@ -424,6 +453,7 @@ function destroy() {
     folders.clear();
     emptyFolders.clear();
     greetingSync.cancel();
+    stopEditorWatch();
     mendGreeting = false;
     absorb.cancel();
     seenUserNames.clear();

@@ -225,6 +225,15 @@
     min-height: 44px;
 }
 
+/* The description's token count, between the name (which gives way) and [설명문 복사]. */
+.pm-quickbar-tokens {
+    flex: none;
+    font-size: 0.85em;
+    font-variant-numeric: tabular-nums;
+    color: var(--pm-mass-muted);
+    white-space: nowrap;
+}
+
 /* Copy and the like: a glyph with a 44px touch area and no frame, so it reads as a tool of the
    line it sits on, not as a main action. */
 /* !important: a utility on top of the two button styles, whose later and more specific rules
@@ -1053,7 +1062,14 @@
     padding: 6px 12px 10px;
 }
 
+/* A version's text against the description in use, inside the open row's drawer (which has
+   the inner edge). */
+.pm-manager-compare {
+    padding: 0 0 6px;
+}
+
 /* These boxes already have their gutter, so nested notes and heads drop their own. */
+.pm-manager-compare .pm-manager-note,
 .pm-manager-historydetail .pm-manager-note,
 .pm-manager-logbox .pm-manager-loghead,
 .pm-manager-headingbox .pm-manager-note,
@@ -2545,8 +2561,9 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     scroll-padding-bottom: 72px;
 }
 
-/* No doubled rule above the footer. */
-.pm-quickbar-group:has(+ .pm-quickbar-footer) {
+/* No doubled rule above the footer, nor under the last group when the footer is switched off. */
+.pm-quickbar-group:has(+ .pm-quickbar-footer),
+.pm-quickbar-group:last-child {
     border-bottom: none;
 }
 
