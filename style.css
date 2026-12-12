@@ -225,6 +225,71 @@
     min-height: 44px;
 }
 
+/* Copy and the like: a glyph with a 44px touch area and no frame, so it reads as a tool of the
+   line it sits on, not as a main action. */
+/* !important: a utility on top of the two button styles, whose later and more specific rules
+   (frames on the ink block, padding, widths) would otherwise win. */
+.pm-iconbtn {
+    flex: none !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    width: 44px !important;
+    min-width: 44px !important;
+    height: 44px;
+    min-height: 44px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: inherit;
+    opacity: 0.7;
+}
+
+.pm-iconbtn:active {
+    opacity: 1;
+}
+
+.pm-iconbtn:hover,
+.pm-iconbtn:focus-visible {
+    opacity: 1;
+}
+
+.pm-iconbtn > svg {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+}
+
+.pm-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* The icon goes to the far end of the row it belongs to. */
+.pm-manager-editorfoot .pm-iconbtn,
+.pm-full-views .pm-iconbtn {
+    margin-left: auto;
+    order: 99;
+}
+
+.pm-manager-picksrow {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+}
+
+.pm-manager-picksrow > :first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
 /* The header's buttons keep their width; the persona picker beside them shrinks. */
 .pm-manager-header > .pm-manager-btn {
     flex: none;
@@ -2636,6 +2701,7 @@ input[type="range"].pm-framing-zoom {
    (SillyTavern greys a disabled checkbox). */
 :is(.pm-panel, .pm-settings) input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):disabled {
     opacity: 0.7;
+    position: relative;
     color: inherit;
 }
 

@@ -33,6 +33,7 @@ import {
     checkRow, newGroupRow, showHost, openHost, closeHost, trackViewport, typingHold, fieldSnapshot,
     restoreField, focusMarked, track, debounced, viewportFit, typingRoom, pressedInside, afterGesture,
     copyText,
+    asIcon,
 } from './dom.js';
 
 // QuickPersona puts its own icon in the same host: ours carries the pm- prefix and is appended,
@@ -1466,7 +1467,7 @@ function currentGroup(ctx, s) {
     const copy = button('pm-quickbar-btn pm-quickbar-copy', STRINGS.common.copyDescription,
         () => { void copyAndSay(storedDescription(getState()?.avatar ?? null)); }, !!s.avatar);
     copy.setAttribute('aria-label', STRINGS.common.copyDescriptionAria);
-    row.append(copy);
+    row.append(asIcon(copy));
     box.append(row);
     if (s.persona) {
         // A section that fell out of the prompt has to be visible here.

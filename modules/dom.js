@@ -21,6 +21,28 @@ export function button(className, label, onClick, enabled = true) {
     return btn;
 }
 
+/* Turns a labelled button into a quiet icon button (SillyTavern's own persona and message rows use
+   icon buttons for copy, rename and the like). The label stays as the accessible name, the
+   tooltip and hidden text; the glyph is drawn here, so it needs no icon font. */
+const ICONS = {
+    copy: 'M9 3h9a2 2 0 0 1 2 2v11h-2V5H9V3zM6 7h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm0 2v10h8V9H6z',
+};
+export function asIcon(btn, name = 'copy') {
+    const label = btn.textContent;
+    btn.textContent = '';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', ICONS[name]);
+    svg.append(path);
+    btn.append(svg, el('span', 'pm-sr', label));
+    btn.classList.add('pm-iconbtn');
+    if (!btn.title) btn.title = label;
+    if (!btn.getAttribute('aria-label')) btn.setAttribute('aria-label', label);
+    return btn;
+}
+
 export function disable(node) {
     node.disabled = true;
     node.classList.add('pm-disabled');

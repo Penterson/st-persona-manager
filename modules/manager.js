@@ -43,6 +43,7 @@ import {
     frameTask, button, disable, imagePool, selectOf, checkRow, newGroupRow, showHost, openHost, closeHost,
     trackViewport, typingHold, fieldSnapshot, restoreField, focusMarked, lazyImg, bandRow, debounced, viewportFit,
     typingRoom, pressedInside, afterGesture,
+    asIcon,
 } from './dom.js';
 import { rankOf, textContains, detectLanguage, pageOf } from './search-pure.js';
 import {
@@ -1619,7 +1620,7 @@ function variantEditor(section, variant, writable, reason) {
     const buttons = [
         save,
         // Reads only, so it copies on a read-only persona too; unsaved typing included.
-        actionButton(STRINGS.manager.copyBody, () => { void copyAndSay(readEditorText() ?? ''); }, true),
+        asIcon(actionButton(STRINGS.manager.copyBody, () => { void copyAndSay(readEditorText() ?? ''); }, true)),
     ];
     const snapshots = historyCount(variant.id);
     // Only with something to show; typing goes into the draft store on the way (openHistoryFor).
@@ -2374,12 +2375,12 @@ function fullTextScreen(s, writable, reason) {
         toggles.append(btn);
     }
     // What the boxes hold now, unsaved typing included; reads only, so it works read-only too.
-    toggles.append(actionButton(STRINGS.manager.copyFull, () => {
+    toggles.append(asIcon(actionButton(STRINGS.manager.copyFull, () => {
         harvestFullTexts();
         const now = targetState()?.persona;
         if (!now) return;
         void copyAndSay(fullView === 'raw' && fullRaw ? fullRaw.text : composeFrom(now, fullBlocks ?? [], fullTexts));
-    }, true));
+    }, true)));
     const undoButton = () => actionButton(STRINGS.manager.fullClearUndo(fullUndo.length), () => undoFullClear(), writable, '', reason);
     // Clear-all sits alone under the last box, away from the view switch and the save.
     const clearAll = () => buttonStack(
@@ -3716,11 +3717,11 @@ function versionRow(persona, version, writable, reason) {
         picks.append(line);
     }
     if (!picks.childElementCount) picks.append(noteOf(STRINGS.manager.noItemsInVersion));
-    box.append(picks);
-    // This version's description, without applying it.
-    box.append(actionsRow([
-        actionButton(STRINGS.common.copyDescription, () => { void copyAndSay(composePicked(persona, version.picks).text); }, true),
-    ]));
+    // This version's description, without applying it: a quiet icon beside its picks.
+    const picksRow = el('div', 'pm-manager-picksrow');
+    picksRow.append(picks, asIcon(actionButton(STRINGS.common.copyDescription,
+        () => { void copyAndSay(composePicked(persona, version.picks).text); }, true)));
+    box.append(picksRow);
     box.append(versionImageBlock(version, writable, reason));
     box.append(versionAssetBlock(version, writable));
     box.append(el('div', 'pm-manager-tagshead', STRINGS.manager.personaTagsHead));
@@ -4957,7 +4958,7 @@ function headerRow(ctx) {
         () => { void copyAndSay(storedDescription(targetAvatar)); }, !!targetAvatar);
     copy.classList.add('pm-manager-copy');
     copy.setAttribute('aria-label', STRINGS.common.copyDescriptionAria);
-    head.append(copy);
+    head.append(asIcon(copy));
     head.append(actionButton(STRINGS.common.close, () => requestClose(), true));
     return head;
 }
