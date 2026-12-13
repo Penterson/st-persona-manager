@@ -62,8 +62,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
     rosterShowVersionNames: false,
     quickVersionOpen: false,
     quickNamesOpen: false,
+    // The quick panel's item selects, open until the user folds them.
+    quickPicksOpen: true,
     // The manager's picker view; migrate seeds it from rosterViewMode.
     pickerViewMode: 'list',
+    // The manager's picker order, its own setting like its view.
+    pickerSortBy: 'name',
     rosterViewMode: 'list',
     // 0: automatic columns, or everything on one page.
     rosterTileColumns: 0,
@@ -222,6 +226,8 @@ export const SETTING_RANGES = Object.freeze({
     historyMaxBytes: Object.freeze({ min: 65536, max: 2097152, step: 1024 }),
     historyMaxDays: Object.freeze({ min: 0, max: 3650, step: 1 }),
     historyCoalesceMinutes: Object.freeze({ min: 1, max: 30, step: 1 }),
+    // 0 means automatic columns, by the panel's width.
+    rosterTileColumns: Object.freeze({ min: 0, max: 12, step: 1 }),
     // 0 means everything on one page.
     rosterTileRows: Object.freeze({ min: 0, max: 20, step: 1 }),
     pageSizeRoster: Object.freeze({ min: 0, max: 200, step: 1 }),
@@ -234,9 +240,6 @@ export const SETTING_RANGES = Object.freeze({
     warnBytes: Object.freeze({ min: 65536, max: 67108864, step: 1024 }),
 });
 
-// The drawer's fixed column choices (0 is auto).
-export const TILE_COLUMN_CHOICES = Object.freeze([0, 2, 3, 4, 5, 6]);
-
 // Settings limited to a fixed set, with the choices the drawer and screens offer.
 const SETTING_CHOICES = Object.freeze({
     assetStyle: Object.freeze(['plain', 'bordered', 'polaroid']),
@@ -246,6 +249,7 @@ const SETTING_CHOICES = Object.freeze({
     sortBy: SORT_KEYS,
     rosterViewMode: VIEW_MODES,
     pickerViewMode: VIEW_MODES,
+    pickerSortBy: SORT_KEYS,
 });
 
 // Android number inputs accept any paste, and NaN would serialise as null, which readers take
@@ -268,10 +272,6 @@ export function normalizeSetting(key, value) {
     if (!Object.hasOwn(DEFAULT_SETTINGS, key)) return value;
     const fallback = DEFAULT_SETTINGS[key];
     if (Object.hasOwn(SETTING_RANGES, key)) return clampSetting(key, value);
-    if (key === 'rosterTileColumns') {
-        const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
-        return TILE_COLUMN_CHOICES.includes(n) ? n : fallback;
-    }
     if (Object.hasOwn(SETTING_CHOICES, key)) return SETTING_CHOICES[key].includes(value) ? value : fallback;
     if (typeof fallback === 'boolean') return typeof value === 'boolean' ? value : fallback;
     if (key === 'assetPromptTemplate') return typeof value === 'string' ? value : fallback;

@@ -349,6 +349,7 @@ function resetPanelState() {
     bannerDismissed = false;
     versionFold.reset();
     namesFold.reset();
+    picksFold.reset();
     editMode = false;
     selectMode = false;
     selectedAvatars = [];
@@ -496,8 +497,8 @@ export function pagerRow({ page, pages }, ui, redraw) {
 
 // Asks manager.js to open a tab. The dispatch is synchronous, so a mounted manager has marked
 // it handled by the time this answers; the caller words the failure.
-export function requestManager(tab, search = false) {
-    const detail = { tab, search, handled: false };
+export function requestManager(tab, search = false, full = false) {
+    const detail = { tab, search, full, handled: false };
     document.dispatchEvent(new CustomEvent('pm:open-manager', { detail }));
     return detail.handled;
 }
@@ -1492,12 +1493,6 @@ function currentGroup(ctx, s) {
         () => { void copyAndSay(storedDescription(getState()?.avatar ?? null)); }, !!s.avatar);
     copy.setAttribute('aria-label', STRINGS.common.copyDescriptionAria);
     row.append(asIcon(copy));
-    // The one way from the panel into the manager: its edit tab, on the persona in use.
-    const manage = button('pm-quickbar-btn pm-quickbar-manage', STRINGS.quick.openManager, () => {
-        if (!requestManager('compose')) notify('info', STRINGS.quick.managerMissing);
-    });
-    manage.setAttribute('aria-label', STRINGS.quick.openManagerAria);
-    row.append(manage);
     box.append(row);
     if (s.persona) {
         // A section that fell out of the prompt has to be visible here.
@@ -1534,6 +1529,7 @@ function foldState(key, group) {
 
 const versionFold = foldState('quickVersionOpen', 'version');
 const namesFold = foldState('quickNamesOpen', 'names');
+const picksFold = foldState('quickPicksOpen', 'picks');
 
 /* One group or one row, redrawn in place: a fold, a version's [⋯] and a select-mode tick rebuild
    only their own group or row, unless a full draw is queued or held, or the persona changed
@@ -1676,7 +1672,11 @@ function itemPicksGroup(s, writable) {
     const persona = s.persona;
     const items = (persona?.sections ?? []).filter(section => section && (persona.variants?.[section.id] ?? []).length > 1);
     if (!items.length) return null;
-    const box = groupOf('pm-quickbar', STRINGS.quick.headItems);
+    // Folds like the version and name groups, open unless the user shut it.
+    const box = el('div', 'pm-quickbar-group');
+    const open = picksFold.isOpen(s);
+    box.append(foldHead(STRINGS.quick.headItems, open, () => picksFold.toggle(), STRINGS.quick.foldCount(items.length)));
+    if (!open) return box;
     const grid = el('div', 'pm-quickbar-picks');
     for (const section of items) {
         const variants = persona.variants[section.id];
@@ -2307,10 +2307,6 @@ function modeLine() {
         expandedAvatar = null;
         scheduleDraw();
     }));
-    // Renaming, deleting and reordering groups is the manager's group screen (no tab of its own).
-    line.append(button('pm-quickbar-btn', STRINGS.quick.groupManage, () => {
-        if (!requestManager('labels')) notify('info', STRINGS.quick.managerMissing);
-    }));
     return line;
 }
 
@@ -2513,7 +2509,7 @@ function fillRosterList(container, prebuilt) {
     if (!s) return;
     const writable = rosterWritable(s);
     const view = prebuilt
-        ?? buildRosterView({ personas: personaNames(ctx) }, s.root, LIST_COLLATOR);
+        ?? buildRosterView({ personas: personaNames(ctx), descriptions: ctx?.powerUserSettings?.persona_descriptions }, s.root, LIST_COLLATOR);
 
     // An editor whose row is filtered out closes for good, not to spring back later.
     if (expandedAvatar != null && !view.entries.some(entry => entry.avatar === expandedAvatar)) {
@@ -2555,7 +2551,7 @@ function fillRosterList(container, prebuilt) {
     const viewMode = settings.rosterViewMode;
     const cols = Number(settings.rosterTileColumns ?? 0);
     const rows = Number(settings.rosterTileRows ?? 0);
-    const perPage = viewMode !== 'list' && cols >= 2 && rows >= 1
+    const perPage = viewMode !== 'list' && cols >= 1 && rows >= 1
         ? cols * rows
         : (settings.pageSizeRoster ?? 20);
     const paged = pageOf(entries, roster.page, perPage);
@@ -2572,7 +2568,7 @@ function fillRosterList(container, prebuilt) {
     // Edit mode uses the list layout: the editor unfolds under a full-width row.
     if ((viewMode === 'tiles' || viewMode === 'tilesNamed') && !editMode) {
         const grid = el('div', 'pm-quickbar-tiles');
-        if (cols >= 2) grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        if (cols >= 1) grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
         for (const entry of paged.slice) grid.append(personaTile(ctx, entry, s, viewMode === 'tilesNamed'));
         container.append(grid);
     } else {
@@ -2600,7 +2596,7 @@ function rosterGroup(ctx, s, writable) {
     if (!writable && editMode) { editMode = false; expandedAvatar = null; }
     if (!writable && selectMode) { selectMode = false; selectedAvatars = []; }
 
-    const view = buildRosterView({ personas: personaNames(ctx) }, s.root, LIST_COLLATOR);
+    const view = buildRosterView({ personas: personaNames(ctx), descriptions: ctx?.powerUserSettings?.persona_descriptions }, s.root, LIST_COLLATOR);
 
     // A dead group filter falls back to everyone; stored only when writable.
     const storedActiveLabelId = s.root?.settings?.activeLabelId ?? null;
@@ -2665,6 +2661,30 @@ function rosterGroup(ctx, s, writable) {
     return box;
 }
 
+/* The ways into the manager, in one row pinned to the panel's bottom edge, where a thumb
+   reaches them: each named for where it lands. [편집] (a managed persona only) opens the whole
+   description in its boxes, ready to type in; 버전, 이력, 에셋 and 그룹 open those tabs; [관리자]
+   the edit tab. */
+function footer(s) {
+    const box = el('div', 'pm-quickbar-footer');
+    const cells = [
+        ...(s.persona ? [[STRINGS.quick.footerEdit, STRINGS.quick.openFullTextAria, 'pm-quickbar-fulltext', () => requestManager('compose', false, true)]] : []),
+        [STRINGS.manager.tabs.versions, STRINGS.quick.footerAria(STRINGS.manager.tabs.versions), '', () => requestManager('versions')],
+        [STRINGS.manager.tabs.history, STRINGS.quick.footerAria(STRINGS.manager.tabs.history), '', () => requestManager('history')],
+        [STRINGS.manager.tabs.assets, STRINGS.quick.footerAria(STRINGS.manager.tabs.assets), '', () => requestManager('assets')],
+        [STRINGS.manager.tabs.labels, STRINGS.quick.footerAria(STRINGS.manager.tabs.labels), '', () => requestManager('labels')],
+        [STRINGS.quick.openManager, STRINGS.quick.openManagerAria, 'pm-quickbar-manage', () => requestManager('compose')],
+    ];
+    for (const [label, aria, extra, open] of cells) {
+        const btn = button(`pm-quickbar-btn${extra ? ` ${extra}` : ''}`, label, () => {
+            if (!open()) notify('info', STRINGS.quick.managerMissing);
+        });
+        btn.setAttribute('aria-label', aria);
+        box.append(btn);
+    }
+    return box;
+}
+
 // A draw replaces every control in the panel, so one asked for while a control is pressed waits
 // for the release and its click; this flag queues one such draw however many are asked for.
 let drawAfterPress = false;
@@ -2721,6 +2741,7 @@ function drawPanel() {
             : [['adopt', () => adoptGroup(s, writable)]];
         for (const [name, build] of [
             ['current', () => currentGroup(ctx, s)], ...middle, ['roster', () => rosterGroup(ctx, s, writable)],
+            ['footer', () => footer(s)],
         ]) {
             try {
                 const node = build();
@@ -2729,6 +2750,7 @@ function drawPanel() {
                 scroll.append(node);
                 if (name === 'version') groupNodes.set(name, { node, build: () => versionGroup(...liveGroupArgs()) });
                 if (name === 'names') groupNodes.set(name, { node, build: () => namesGroup(...liveGroupArgs()) });
+                if (name === 'picks') groupNodes.set(name, { node, build: () => itemPicksGroup(...liveGroupArgs()) });
             } catch (e) { console.error(`[${MODULE_NAME}] quick panel group`, e); }
         }
     }

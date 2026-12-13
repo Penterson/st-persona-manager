@@ -14,7 +14,9 @@ test('a setting takes only the values the screens offer', () => {
     assert.equal(normalizeSetting('pageSizeRoster', 'abc'), DEFAULT_SETTINGS.pageSizeRoster);
     assert.equal(normalizeSetting('warnBytes', -5), 65536);
     assert.equal(normalizeSetting('rosterTileColumns', '3'), 3);
-    assert.equal(normalizeSetting('rosterTileColumns', 7), DEFAULT_SETTINGS.rosterTileColumns);
+    assert.equal(normalizeSetting('rosterTileColumns', 7), 7);
+    assert.equal(normalizeSetting('rosterTileColumns', 40), 12);
+    assert.equal(normalizeSetting('rosterTileColumns', 'abc'), DEFAULT_SETTINGS.rosterTileColumns);
     assert.equal(normalizeSetting('sortBy', 'created'), 'created');
     assert.equal(normalizeSetting('sortBy', 'bogus'), DEFAULT_SETTINGS.sortBy);
     assert.equal(normalizeSetting('adoptSplitMode', 'own'), 'own');

@@ -21,13 +21,13 @@ import {
 } from './compose.js';
 import { addLog, snapshot, capHistory, restore, diffWords } from './history.js';
 import { tokensOf, resetTokens } from './tokens.js';
-import { toggleMember, modifiedAt } from './roster.js';
+import { toggleMember, modifiedAt, sortEntries, SORT_KEYS } from './roster.js';
 import { itemsWithText, planResplit, applyResplit, splitOwnSections, seedOwnSections, sameText } from './classify.js';
 import {
     validCrop, clampView, cropFromView, viewFromCrop, previewBox, cropPixels, MAX_ZOOM as MAX_FRAMING_ZOOM,
 } from './framing.js';
 import {
-    isTextEntry, pickApplicable, versionApplicable, versionAlreadyApplied, commandSafeKey, commandSafeText, keyShadowed, waitFor, nameCollides, rosterWritable,
+    isTextEntry, pickApplicable, sortLabel, versionApplicable, versionAlreadyApplied, commandSafeKey, commandSafeText, keyShadowed, waitFor, nameCollides, rosterWritable,
     CREATE_WAIT_TURNS, conversationLanguage, pickPersonaCommand, NAME_LANGUAGES, nextVersionName,
     describeSelection, selectionSaved, rememberCombo, peekCombo, clearCombo, restoreCombo,
 } from './quickbar-pure.js';
@@ -50,6 +50,7 @@ import { rankOf, textContains, detectLanguage, pageOf } from './search-pure.js';
 import {
     resolveFolderKey, claimFolderKey, listAssets, uploadAsset, deleteAsset, withoutBackups,
     replacePersonaAvatar, feedPersonaImage, restoreAvatarBackup, findAsset, imageSize, assetClass,
+    cropImageFile, cropTypeOf, fileNameOfPath,
     pinAssetSelections, pendingImageKey, labelOf,
 } from './assets.js';
 import {
@@ -76,10 +77,9 @@ const HOST_ID = 'pm-manager-host';
 const PANEL_ID = 'pm-manager-panel';
 
 const TAB_KEYS = Object.freeze(['compose', 'versions', 'history', 'assets', 'labels']);
-/* The tab row. History belongs to one choice and is reached from its body editor ([이력 (N)]);
-   groups sort the persona list and are reached from the quick panel's group assignment
-   ([그룹 관리]). Both are still screens here, named by the band, with no tab lit. */
-const TAB_ROW = Object.freeze(['compose', 'versions', 'assets']);
+/* The tab row holds every screen. 0.4.5 took history and groups out of it, and neither could
+   be found afterwards. */
+const TAB_ROW = TAB_KEYS;
 
 const LOG_ROWS = 50;
 
@@ -151,8 +151,6 @@ let itemSelecting = false;
 let selectedItems = new Set();
 // Folded blocks under the compose tab's item list.
 let placementOpen = false;
-let namesOpen = false;
-let personaOpen = false;
 let toolsOpen = false;
 // The edit tab's [설정]: the six setting rows under the top row (also shown while one is open).
 let composeSettingsOpen = false;
@@ -1288,8 +1286,6 @@ function moveTarget(avatar) {
     resetFullText();
     resetItemSelect();
     placementOpen = false;
-    namesOpen = false;
-    personaOpen = false;
     toolsOpen = false;
     headingOpen = false;
     tagsOpen = false;
@@ -1791,15 +1787,23 @@ function sectionBlock(persona, section, index, writable, reason) {
         target.append(check);
         head.append(target);
     }
-    const headParts = [
-        markedText('pm-manager-name', section.name ?? '', listQuery('compose')),
-        el('span', 'pm-manager-count', STRINGS.manager.choiceCount(variants.length)),
-    ];
+    const headParts = [markedText('pm-manager-name', section.name ?? '', listQuery('compose'))];
     // A closed item hides its choices, so their unsaved-typing mark moves up to it.
     if (!showChoices && variants.some(variant => pendingDraft(section.id, variant) !== null)) {
         headParts.push(el('span', 'pm-manager-count', STRINGS.manager.pendingDraft));
     }
     head.append(rowName(key, headParts));
+    /* The live choice on the item's own line: its select only when there is something to pick
+       (a second choice, or a pick naming a deleted one), then [편집]. The caption, the choice
+       count and a line of their own took a second row per item. */
+    const active = variants.find(variant => variant.id === persona.activePicks?.[section.id]) ?? null;
+    const edit = () => openEditor(section.id, active?.id);
+    const pick = el('span', 'pm-manager-itempick');
+    if (variants.length > 1 || !active) pick.append(pickSelect(persona, section, writable));
+    const editBtn = actionButton(STRINGS.manager.editorOpen, edit, !!active, '', STRINGS.manager.editNeedsPick);
+    if (active) editBtn.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
+    pick.append(editBtn);
+    head.append(pick);
     head.append(dragHandle(section.id, writable, reason));
     // The name unfolds the choices; move, rename and delete wait behind [⋯] alone.
     head.append(foldMark(menu, () => toggleMenu(key)));
@@ -1821,16 +1825,6 @@ function sectionBlock(persona, section, index, writable, reason) {
         ]));
     }
 
-    // The live choice's body, one tap away: the select, [편집] and a one-line preview of the text.
-    const active = variants.find(variant => variant.id === persona.activePicks?.[section.id]) ?? null;
-    const edit = () => openEditor(section.id, active?.id);
-    const pick = el('div', 'pm-manager-pickrow pm-manager-itempick');
-    pick.append(el('span', 'pm-manager-picklabel', STRINGS.manager.activeChoice));
-    pick.append(pickSelect(persona, section, writable));
-    const editBtn = actionButton(STRINGS.manager.editorOpen, edit, !!active, '', STRINGS.manager.editNeedsPick);
-    if (active) editBtn.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
-    pick.append(editBtn);
-    box.append(pick);
     /* The body being edited opens here, under its item's own line, with the list around it: it
        used to replace the whole tab, and the way back was a button of its own. */
     const editing = openVariant?.sectionId === section.id ? findVariant(persona, section.id, openVariant.variantId) : null;
@@ -2833,9 +2827,15 @@ function scopePair(buttons) {
     return box;
 }
 
+/* 페르소나 and 언어별 이름 are always in the edit tab, each as its folded title line (name and
+   summary), opened by a tap: they used to wait behind [설정] with the four rarer rows.
+   pm-manager-pinned marks the two apart from those four. */
+let personaOpen = false;
+let namesOpen = false;
+
 function personaBox(ctx, s, writable, reason) {
     const name = ctx?.powerUserSettings?.personas?.[s.avatar] ?? s.avatar ?? '';
-    const box = foldBox('pm-manager-fold', STRINGS.manager.personaHead, name, personaOpen,
+    const box = foldBox('pm-manager-fold pm-manager-pinned', STRINGS.manager.personaHead, name, personaOpen,
         () => { personaOpen = !personaOpen; scheduleDraw(); });
     if (!personaOpen) return box;
 
@@ -2909,7 +2909,7 @@ function localNamesBox(ctx, s, writable, reason) {
         .filter(lang => stored[lang])
         .map(lang => `${STRINGS.common.languageNames[lang]} ${stored[lang]}`);
     const summary = parts.length ? parts.join(STRINGS.common.dotSeparator) : STRINGS.manager.localNamesEmpty;
-    const box = foldBox('pm-manager-fold', STRINGS.manager.localNamesHead, summary, namesOpen,
+    const box = foldBox('pm-manager-fold pm-manager-pinned', STRINGS.manager.localNamesHead, summary, namesOpen,
         () => { namesOpen = !namesOpen; scheduleDraw(); });
     if (!namesOpen) return box;
     const base = ctx?.powerUserSettings?.personas?.[s.avatar] ?? '';
@@ -3180,7 +3180,7 @@ let framing = null;
 let framingBusy = false;
 
 function dropFraming() {
-    if (framing?.mode === 'upload' && framing.path) {
+    if ((framing?.mode === 'upload' || framing?.revoke) && framing.path) {
         try { URL.revokeObjectURL(framing.path); } catch { /* already gone */ }
     }
     framing = null;
@@ -3234,6 +3234,7 @@ function framingEditor(writable, reason) {
     const state = framing;
     const box = el('div', 'pm-framing');
     if (state.mode === 'upload') box.append(el('div', 'pm-manager-picklabel', STRINGS.manager.framingUploadHead));
+    if (state.mode.startsWith('asset')) box.append(el('div', 'pm-manager-picklabel', STRINGS.manager.framingAssetHead(state.name)));
     const frame = el('div', 'pm-framing-frame');
     frame.style.width = `${FRAME_WIDTH}px`;
     const img = el('img', 'pm-framing-img');
@@ -3342,6 +3343,19 @@ function framingEditor(writable, reason) {
             actionButton(STRINGS.manager.framingWhole, () => saveUploadFraming(false), writable && !framingBusy, '', busyReason),
             reset, cancel,
         ]));
+    } else if (state.mode === 'asset-upload') {
+        const busyReason = framingBusy ? STRINGS.manager.framingUploading : reason;
+        box.append(actionsRow([
+            actionButton(STRINGS.manager.framingApply, () => saveAssetFraming(true), writable && !framingBusy, '', busyReason),
+            actionButton(STRINGS.manager.framingWhole, () => saveAssetFraming(false), writable && !framingBusy, '', busyReason),
+            reset, cancel,
+        ]));
+    } else if (state.mode === 'asset') {
+        box.append(actionsRow([
+            actionButton(STRINGS.manager.framingApply, () => saveAssetFraming(true), writable && !framingBusy, '',
+                framingBusy ? STRINGS.manager.framingUploading : reason),
+            reset, cancel,
+        ]));
     } else {
         box.append(actionsRow([
             actionButton(STRINGS.common.save, () => saveFraming(), writable, '', reason),
@@ -3349,6 +3363,81 @@ function framingEditor(writable, reason) {
         ]));
     }
     return box;
+}
+
+/* Asset pictures, placed like the persona's own. The sprite endpoint takes no crop, so the cut
+   is made here on a canvas and the result goes up under the file's own name. A new upload can
+   also go up whole; a picture already in the folder is replaced by its cut, after a question,
+   as the original is not kept. Formats a canvas cannot write back (GIF and others) go up whole. */
+async function frameAssetUpload(file) {
+    const s = guardTarget();
+    if (!s || refusedWrite(s)) return;
+    if (framingBusy) { notify('info', STRINGS.manager.framingUploading); return; }
+    const startAvatar = targetAvatar;
+    const type = cropTypeOf(file?.name);
+    const size = type ? await imageSize(file) : null;
+    if (!guardTarget(startAvatar)) return;
+    if (!size) { uploadAssets([file]); return; }
+    dropFraming();
+    framing = {
+        mode: 'asset-upload', avatar: startAvatar, file, name: file.name, type,
+        path: URL.createObjectURL(file), revoke: true,
+        nw: size.width, nh: size.height, view: viewFromCrop(size.width, size.height, null),
+    };
+    scheduleDraw();
+    revealFraming();
+}
+
+function openAssetFraming(item) {
+    if (closeAsked || !guardTarget()) return;
+    const avatar = targetAvatar;
+    const name = fileNameOfPath(item.path);
+    const type = cropTypeOf(name);
+    if (!name || !type) { notify('info', STRINGS.manager.framingTypeUnsupported); return; }
+    const probe = new Image();
+    probe.onload = () => {
+        if (targetAvatar !== avatar || !probe.naturalWidth) return;
+        const nw = probe.naturalWidth;
+        const nh = probe.naturalHeight;
+        dropFraming();
+        framing = { mode: 'asset', avatar, label: item.label, name, type, path: item.path, nw, nh, view: viewFromCrop(nw, nh, null) };
+        closeRows();
+        scheduleDraw();
+        revealFraming();
+    };
+    probe.onerror = () => notify('error', STRINGS.manager.framingLoadFailed);
+    probe.src = item.path;
+}
+
+async function saveAssetFraming(cropped) {
+    const state = framing;
+    if (!state || !state.mode.startsWith('asset') || framingBusy) return;
+    if (!guardTarget(state.avatar)) return;
+    if (state.mode === 'asset') {
+        if (!(await askConfirm(STRINGS.manager.confirmCropAsset(state.label)))) return;
+        if (framing !== state || !guardTarget(state.avatar)) return;
+    }
+    framingBusy = true;
+    scheduleDraw();
+    try {
+        let file = state.file ?? null;
+        if (cropped || !file) {
+            const source = file ?? await (await fetch(state.path, { cache: 'no-store' })).blob();
+            const crop = cropPixels(cropFromView(state.nw, state.nh, state.view), state.nw, state.nh);
+            file = await cropImageFile(source, crop, state.name, state.type);
+        }
+        if (!file) { notify('error', STRINGS.manager.framingCropFailed); return; }
+        // Says its own result and lists the folder again.
+        await uploadAssets([file]);
+        if (framing === state) dropFraming();
+    } catch (e) {
+        console.warn(`[${MODULE_NAME}] asset crop failed`, e);
+        notify('error', STRINGS.manager.framingCropFailed);
+    } finally {
+        framingBusy = false;
+        gestureHeld = false;
+        scheduleDraw();
+    }
 }
 
 // Stores the crop on the version; rewrites the avatar now only if that version is active.
@@ -3606,15 +3695,13 @@ function composeTab(s, writable, reason) {
     /* Everything that acts on the whole list sits in the top row, so no number of items pushes
        it out of reach. [설정] shows the persona's setting rows right under the row; they also
        show while one of them is open (the picker's rename opens 페르소나 itself). */
-    const settingsShown = composeSettingsOpen || toolsOpen || headingOpen || tagsOpen || personaOpen || namesOpen || placementOpen;
+    const settingsShown = composeSettingsOpen || toolsOpen || headingOpen || tagsOpen || placementOpen;
     const settingsButton = actionButton(STRINGS.manager.composeSettings, () => {
         composeSettingsOpen = !settingsShown;
         if (settingsShown) {
             toolsOpen = false;
             headingOpen = false;
             tagsOpen = false;
-            personaOpen = false;
-            namesOpen = false;
             placementOpen = false;
         }
         scheduleDraw();
@@ -3630,13 +3717,17 @@ function composeTab(s, writable, reason) {
     if (lists.compose.open) box.append(listSearchRow('compose'));
     // Not while items are being picked: the select bar and the list take the place under the row.
     if (settingsShown && !itemSelecting) {
-        const live = freshContext();
         box.append(itemToolsBox(writable, reason));
         box.append(headingFormatBox(persona, writable, reason));
         box.append(tagsBox(persona, writable, reason));
+        box.append(placementBox(s, writable, reason));
+    }
+    // Always there, each as its folded title line: the persona's own name and picture, and its
+    // names by language.
+    if (!itemSelecting) {
+        const live = freshContext();
         box.append(personaBox(live, s, writable, reason));
         box.append(localNamesBox(live, s, writable, reason));
-        box.append(placementBox(s, writable, reason));
     }
     if (itemSelecting) box.append(itemSelectActions(persona, writable, reason));
 
@@ -4111,8 +4202,8 @@ function versionsTab(s, writable, reason) {
             actionButton(STRINGS.common.restorePrevious(combo.label), () => restorePreviousTarget(), writable, '', reason),
         ]));
     }
-    box.append(actionsRow([actionButton(STRINGS.manager.reviseOpen, () => openRevise(), writable, '', reason)]));
-    box.append(noteOf(STRINGS.manager.reviseOpenNote));
+    // What it does is its title: the line that said so under it cost a row on every visit.
+    box.append(actionsRow([actionButton(STRINGS.manager.reviseOpen, () => openRevise(), writable, STRINGS.manager.reviseOpenNote, reason)]));
     if (lists.versions.open) box.append(listSearchRow('versions'));
     const list = el('div');
     list.dataset.pmList = 'versions';
@@ -4375,7 +4466,9 @@ function assetRow(item, key, writable, reason, styleClass) {
     if (open) {
         // The tag [입력창에 넣기] inserts, to read and to copy without closing the screen.
         const tag = insertTagText(key, item.label);
-        const drawer = expansionOf([], [
+        const drawer = expansionOf([
+            actionButton(STRINGS.manager.versionImageFrame, () => openAssetFraming(item), writable && !framingBusy, '', reason),
+        ], [
             actionButton(busyLabel('assetDelete', item.label, STRINGS.common.remove, STRINGS.manager.assetDeleteBusy),
                 () => dropAsset(item.label), writable && !isBusy('assetDelete'), '', reason),
         ]);
@@ -4452,7 +4545,7 @@ function avatarCycleBlock(s, writable, reason) {
 
 // Our button over a hidden file input: a phone draws a bare input as a second control
 // with a label of the browser's choosing.
-function uploadRow(writable, reason) {
+function uploadRow(writable, reason, more = []) {
     const row = el('div', 'pm-manager-upload');
     const input = el('input', 'pm-manager-file pm-hidden');
     input.type = 'file';
@@ -4465,10 +4558,13 @@ function uploadRow(writable, reason) {
         const files = [...(input.files ?? [])];
         // Cleared first so picking the same file again still fires change.
         input.value = '';
-        if (files.length) uploadAssets(files);
+        // One picture is placed first, as the persona's own picture is; several go up as they are.
+        if (files.length === 1) void frameAssetUpload(files[0]);
+        else if (files.length) uploadAssets(files);
     });
+    // Upload, search and refresh share the tab's one top row.
     row.append(actionsRow([actionButton(busyLabel('upload', null, STRINGS.manager.assetUpload, STRINGS.manager.assetUploadBusy),
-        () => input.click(), writable && !uploading, '', reason)]), input);
+        () => input.click(), writable && !uploading, '', reason), ...more]), input);
     return row;
 }
 
@@ -4498,19 +4594,22 @@ function assetsTab(s, writable, reason) {
     }
 
     const key = resolveFolderKey(s.root, targetAvatar);
-    box.append(noteOf(STRINGS.manager.assetFolder(key)));
-    if (!visibleAssets().length) box.append(emptyBlock(STRINGS.manager.assetNone));
-    box.append(uploadRow(writable, reason));
-    if (visibleAssets().length) box.append(avatarCycleBlock(s, writable, reason));
-    if (visibleAssets().length) {
-        box.append(actionsRow([listSearchButton('assets')]));
-        if (lists.assets.open) box.append(listSearchRow('assets'));
-    }
+    const any = visibleAssets().length > 0;
+    // One top row: upload, search (with something to search) and refresh.
+    box.append(uploadRow(writable, reason, [
+        ...(any ? [listSearchButton('assets')] : []),
+        actionButton(STRINGS.manager.assetRefresh, () => refreshAssetViews(targetAvatar), true),
+    ]));
+    if (any && lists.assets.open) box.append(listSearchRow('assets'));
+    // A picture being placed (a new upload, or one of the rows) opens right under the row.
+    if (framing && framing.mode.startsWith('asset') && framing.avatar === targetAvatar) box.append(framingEditor(writable, reason));
+    if (!any) box.append(emptyBlock(STRINGS.manager.assetNone));
+    if (any) box.append(avatarCycleBlock(s, writable, reason));
     const list = el('div');
     list.dataset.pmList = 'assets';
     fillAssetList(list, s, writable, reason);
     box.append(list);
-    box.append(actionsRow([actionButton(STRINGS.manager.assetRefresh, () => refreshAssetViews(targetAvatar), true)]));
+    box.append(noteOf(STRINGS.manager.assetFolder(key)));
     box.append(noteOf(STRINGS.manager.assetVersionNote));
     return box;
 }
@@ -4664,6 +4763,19 @@ function personaPickerButton(ctx) {
     return btn;
 }
 
+// The picker's order: its own setting, like its view.
+function pickerSortSelect() {
+    const stored = getRoot()?.settings?.pickerSortBy;
+    const select = selectOf('pm-manager-select', SORT_KEYS.map(key => [key, sortLabel(key)]),
+        SORT_KEYS.includes(stored) ? stored : 'name', value => {
+            writeSetting('pickerSortBy', value);
+            lists.picker.page = 1;
+            scheduleDraw();
+        });
+    select.setAttribute('aria-label', STRINGS.quick.sortCaption);
+    return select;
+}
+
 // The picker's view mode: its own setting, separate from the quick panel's.
 function pickerViewSelect() {
     const stored = getRoot()?.settings?.pickerViewMode;
@@ -4815,8 +4927,9 @@ function personaPicker(ctx) {
     if (pickerMode === 'copy') box.append(actionsRow([listSearchButton('picker')]));
     else box.append(pickerSelectBox());
     if (lists.picker.open) box.append(listSearchRow('picker'));
-    const viewRow = el('div', 'pm-manager-pickrow');
-    viewRow.append(el('span', 'pm-manager-picklabel', STRINGS.quick.viewCaption));
+    // Order and view on one line, each its own setting, apart from the quick panel's.
+    const viewRow = el('div', 'pm-manager-pickrow pm-manager-pickerorder');
+    viewRow.append(pickerSortSelect());
     viewRow.append(pickerViewSelect());
     box.append(viewRow);
     box.append(list);
@@ -4834,13 +4947,15 @@ function fillPickerList(container, ctx) {
         container.append(noteOf(STRINGS.manager.personasUnavailable));
         return;
     }
-    // The avatar id breaks ties so same-named personas keep their order between draws.
-    entries.sort((a, b) => {
-        const byName = PICKER_COLLATOR.compare(String(a[1] ?? ''), String(b[1] ?? ''));
-        if (byName !== 0) return byName;
-        return a[0] < b[0] ? -1 : (a[0] > b[0] ? 1 : 0);
-    });
     const root = getRoot();
+    // The picker's own order (pickerSortBy), by the measures the quick panel's list sorts on;
+    // the avatar id breaks ties so same-named personas keep their order between draws.
+    entries = sortEntries(entries.map(([avatar, name]) => ({ avatar, name: String(name ?? '') })), root?.settings?.pickerSortBy, {
+        personas: root?.personas,
+        lastUsed: root?.lastUsed,
+        descriptions: ctx?.powerUserSettings?.persona_descriptions,
+        collator: PICKER_COLLATOR,
+    }).map(entry => [entry.avatar, entry.name]);
     const ui = lists.picker;
     const query = ui.open ? ui.query.trim() : '';
     if (query) {
@@ -4857,7 +4972,7 @@ function fillPickerList(container, ctx) {
         const grid = el('div', 'pm-quickbar-tiles');
         // A chosen column count wins; otherwise the CSS auto fill decides.
         const columns = Number(root?.settings?.rosterTileColumns ?? 0);
-        if (columns >= 2) grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+        if (columns >= 1) grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
         for (const [avatar, name] of paged.slice) {
             grid.append(pickerTile(ctx, avatar, String(name ?? ''), query, viewMode === 'tilesNamed'));
         }
@@ -5072,19 +5187,6 @@ function tabsRow(current) {
     return row;
 }
 
-/* History and groups have no tab, and a phone hides the band: one line names the screen and
-   holds the way back to the tab row's first tab. */
-function screenHead() {
-    const row = el('div', 'pm-manager-screenhead');
-    row.append(el('span', 'pm-manager-name', STRINGS.manager.tabs[managerTab]));
-    row.append(actionButton(STRINGS.manager.backToEdit, () => {
-        managerTab = 'compose';
-        closeRows();
-        scheduleDraw();
-    }, true));
-    return row;
-}
-
 /* The outside-edit banner with its two ways out, as in the quick panel. Absorb is off, with the
    reason under it, when the text cannot be divided over the items: it overwrites bodies before
    commit could refuse. */
@@ -5124,9 +5226,10 @@ function useTargetInChat() {
 // Where the sticky rows end on screen, for the toast offset in style.css; measured after the draw.
 const stickyTask = frameTask(() => {
     const host = document.getElementById(HOST_ID);
-    const sticky = host?.querySelector('.pm-manager-sticky');
-    if (!sticky) return;
-    host.style.setProperty('--pm-sticky-h', `${Math.max(0, Math.round(sticky.getBoundingClientRect().bottom))}px`);
+    // Where the scrolling body starts: under the header, and under the tab row where that is on top.
+    const scroll = host?.querySelector('.pm-manager-panel > .pm-scroll');
+    if (!scroll) return;
+    host.style.setProperty('--pm-sticky-h', `${Math.max(0, Math.round(scroll.getBoundingClientRect().top))}px`);
 });
 
 // A draw replaces every control on the screen, so one asked for while a control is pressed waits
@@ -5190,10 +5293,15 @@ function drawManager() {
         : (managerTab === 'compose' && fullActive) ? STRINGS.manager.fullTextOpen
             : (managerTab === 'versions' && reviseActive) ? STRINGS.manager.reviseOpen
                 : STRINGS.manager.tabs[managerTab];
-    sticky.append(headerRow(ctx), tabsRow(pickerOpen ? null : managerTab), bandRow(bandWord));
+    sticky.append(headerRow(ctx));
+    /* The tab row and the band are the panel's own children, placed by style.css: under the
+       header on a mouse screen, and the tab row under the scrolling body on a phone, where the
+       thumb reaches it. */
+    const tabs = tabsRow(pickerOpen ? null : managerTab);
+    const band = bandRow(bandWord);
     const scroll = keepScroll ? oldScroll : el('div', 'pm-scroll');
-    if (keepScroll) panel.insertBefore(sticky, scroll);
-    else panel.append(sticky, scroll);
+    if (keepScroll) { panel.insertBefore(sticky, scroll); panel.insertBefore(band, scroll); panel.append(tabs); }
+    else panel.append(sticky, band, scroll, tabs);
 
     const body = el('div', 'pm-manager-body');
     scroll.append(body);
@@ -5238,7 +5346,7 @@ function drawManager() {
     if (!s.persona && managerTab === 'labels') {
         // No heading: the tab strip and the band already name the tab.
         const group = el('div', 'pm-manager-group');
-        group.append(screenHead(), labelsTab(s));
+        group.append(labelsTab(s));
         body.append(group);
         if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
         // Returns before the tail too.
@@ -5268,7 +5376,6 @@ function drawManager() {
     if (undo && !overTab) body.append(undoBox(undo, writable, reason));
 
     const group = el('div', 'pm-manager-group');
-    if (!TAB_ROW.includes(managerTab)) group.append(screenHead());
     if (managerTab === 'versions') group.append(versionsTab(s, writable, reason));
     else if (managerTab === 'history') group.append(historyTab(s, writable, reason));
     else if (managerTab === 'assets') group.append(assetsTab(s, writable, reason));
@@ -5302,6 +5409,8 @@ function onOpenRequest(e) {
     // First: the dispatch is synchronous and the quick panel reads this right after it.
     detail.handled = true;
     openManager(detail.tab);
+    // The quick panel's [전문 편집]: straight to the whole description in its boxes.
+    if (detail.full && detail.tab === 'compose' && targetState()?.persona) openFullText();
     // The quick panel's search shortcut also asks for the search row. Set after
     // openManager, which resets the lists.
     if (detail.search && lists[detail.tab]) {

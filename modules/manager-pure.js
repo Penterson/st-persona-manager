@@ -398,7 +398,7 @@ export function missingSignature(missing) {
 
 /* Settings ranges live in store.js, which holds every stored setting to them; re-exported here
    for the settings screen and older imports. */
-export { SETTING_RANGES, TILE_COLUMN_CHOICES, clampSetting } from './store.js';
+export { SETTING_RANGES, clampSetting } from './store.js';
 
 /* Settings export and import */
 

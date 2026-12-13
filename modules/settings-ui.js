@@ -9,7 +9,7 @@ import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets, resetBackup
 import { notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager } from './quickbar.js';
 import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button, applyGround } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
-import { clampSetting, SETTING_RANGES, TILE_COLUMN_CHOICES } from './store.js';
+import { clampSetting, SETTING_RANGES } from './store.js';
 import { serializeRoot, parseImportedRoot } from './manager-pure.js';
 import { STRINGS } from './strings.js';
 
@@ -523,9 +523,7 @@ function buildPanel() {
 
     // Columns and rows act as one setting: either at 0 falls back to the page size.
     content.append(sectionHead(sections.list));
-    content.append(selectField('rosterTileColumns',
-        TILE_COLUMN_CHOICES.map(value => [value, value === 0 ? STRINGS.settings.tileColumnsAuto : String(value)]),
-        STRINGS.settings.rosterTileColumns, STRINGS.settings.rosterTileColumnsHint, value => Number(value) || 0));
+    content.append(numberField('rosterTileColumns', STRINGS.settings.rosterTileColumns, STRINGS.settings.rosterTileColumnsHint));
     content.append(numberField('rosterTileRows', STRINGS.settings.rosterTileRows, STRINGS.settings.rosterTileRowsHint));
     content.append(selectField('rosterTileShape', named(TILE_SHAPES, STRINGS.settings.tileShapeNames),
         STRINGS.settings.rosterTileShape, STRINGS.settings.rosterTileShapeHint));
@@ -534,6 +532,8 @@ function buildPanel() {
     content.append(numberField('pageSizeVersions', STRINGS.settings.pageSizeVersions, ''));
 
     content.append(sectionHead(sections.history));
+    // Where the things these settings keep are read: the drawer itself shows none of them.
+    content.append(el('div', 'pm-settings-hint', STRINGS.settings.historyWhere));
     content.append(numberField('historyPerVariant', STRINGS.settings.historyPerVariant, STRINGS.settings.historyPerVariantHint));
     content.append(numberField('historyMaxBytes', STRINGS.settings.historyMaxBytes, STRINGS.settings.historyMaxBytesHint));
     content.append(numberField('historyMaxDays', STRINGS.settings.historyMaxDays, STRINGS.settings.historyMaxDaysHint));

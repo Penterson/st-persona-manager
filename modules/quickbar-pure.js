@@ -363,7 +363,7 @@ export function sortLabel(sortBy) {
 // The chip row and persona list. personas is ST's avatar -> name map; root is only read, so
 // this never creates an entry. A missing or memberless active label falls back to showing
 // all; the caller persists that, since only it knows whether writing is allowed.
-export function buildRosterView({ personas } = {}, root, collator) {
+export function buildRosterView({ personas, descriptions } = {}, root, collator) {
     const stPersonas = personas ?? {};
     const settings = root?.settings ?? {};
     const chips = livingLabels(root?.labels, stPersonas);
@@ -379,6 +379,7 @@ export function buildRosterView({ personas } = {}, root, collator) {
     const entries = sortEntries(filtered, settings.sortBy, {
         personas: root?.personas,
         lastUsed: root?.lastUsed,
+        descriptions,
         collator,
     });
 

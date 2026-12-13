@@ -291,7 +291,15 @@
             });
             return new Response(JSON.stringify(listing), { status: 200 });
         }
-        if (u.startsWith('/api/sprites/upload')) return new Response('{}', { status: 200 });
+        if (u.startsWith('/api/sprites/upload')) {
+            // What went up, for the smoke test: the file's name, format and pixel size.
+            const file = opts?.body instanceof FormData ? [...opts.body.values()].find(value => value instanceof File) : null;
+            if (file) {
+                const bitmap = await createImageBitmap(file).catch(() => null);
+                (window.__uploads ??= []).push({ name: file.name, type: file.type, width: bitmap?.width ?? null, height: bitmap?.height ?? null });
+            }
+            return new Response('{}', { status: 200 });
+        }
         if (u.startsWith('/api/sprites/delete')) return new Response('{}', { status: 200 });
         if (u.startsWith('/api/avatars/upload')) return new Response('{}', { status: 200 });
         if (u.startsWith('/thumb/') || u.startsWith('/characters/') || u.startsWith('User Avatars/')) {

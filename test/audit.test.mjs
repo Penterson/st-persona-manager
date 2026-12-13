@@ -27,7 +27,7 @@ test('import refuses array-shaped containers and holds caps and columns to their
     const ok = parseImportedRoot('{"schemaVersion":2,"personas":{},"settings":{"lastUsedCap":-1,"rosterTileColumns":40},"labels":[null]}');
     assert.equal(ok.ok, true);
     assert.equal(ok.root.settings.lastUsedCap, 10);
-    assert.equal(ok.root.settings.rosterTileColumns, 0);
+    assert.equal(ok.root.settings.rosterTileColumns, 12);
     assert.deepEqual(ok.root.labels, []);
 });
 

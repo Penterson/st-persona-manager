@@ -66,9 +66,18 @@ function expect(label, condition, detail) {
 const ALICE = '1700000000000-alice.png';
 const ctxEval = page => page.evaluate(() => window.SillyTavern.getContext());
 
+// 페르소나 and 언어별 이름 are always in the edit tab as folded title lines (0.4.6), outside
+// [설정]: a tap on one opens it, and the tour leaves it open for the steps that follow.
+const PINNED = ['페르소나', '언어별 이름'];
+async function tapFold(page, title) {
+    const head = page.locator('.pm-manager-fold > .pm-manager-rowhead > .pm-manager-rowname', { hasText: title }).first();
+    if (PINNED.includes(title) && (await head.getAttribute('aria-expanded')) === 'true') return;
+    await head.click();
+}
+
 // The edit tab's setting rows sit behind [설정] in its top row.
 async function showFolds(page) {
-    if (await page.locator('.pm-manager-fold').count()) return;
+    if (await page.locator('.pm-manager-fold:not(.pm-manager-pinned)').count()) return;
     await page.locator('.pm-manager-tabbody .pm-manager-btn', { hasText: /^설정$/ }).first().click();
     await page.waitForTimeout(120);
 }
@@ -643,20 +652,22 @@ async function tour(width, label, light) {
         const kids = [...pick.children].map(n => n.getBoundingClientRect());
         return {
             top: [...body.firstElementChild.querySelectorAll('.pm-manager-btn')].map(n => n.textContent),
-            folds: [...body.querySelectorAll(':scope > .pm-manager-fold .pm-manager-rowtop')].map(n => n.textContent),
+            folds: [...body.querySelectorAll(':scope > .pm-manager-fold:not(.pm-manager-pinned) .pm-manager-rowtop')].map(n => n.textContent),
+            pinned: [...body.querySelectorAll(':scope > .pm-manager-pinned > .pm-manager-rowhead .pm-manager-rowtop')].map(n => n.textContent),
             foldsBeforeList: [...body.querySelectorAll(':scope > .pm-manager-fold')].every(n => before(n)),
             pickOneLine: kids.every(r => r.top < kids[0].bottom && r.bottom > kids[0].top && r.left >= row.left - 0.5 && r.right <= row.right + 0.5),
             pickInside: row.right <= panel.right + 0.5,
             editHeight: kids[kids.length - 1].height,
-            selectWidth: kids[1].width,
+            pickInHead: !!pick.closest('.pm-manager-rowhead'),
             previews: [...document.querySelectorAll('.pm-manager-preview')].map(n => n.textContent),
         };
     });
-    expect(`${label} the edit tab's top row holds every list action, and [설정] shows six setting rows over the items`,
+    expect(`${label} the edit tab's top row holds every list action, [설정] shows four setting rows, and 페르소나 and 언어별 이름 are always there`,
         JSON.stringify(composeOrder.top) === '["검색","전문 편집","+ 항목 추가","설정"]' && composeOrder.foldsBeforeList
-        && JSON.stringify(composeOrder.folds) === '["항목 정리","항목 제목","태그","페르소나","언어별 이름","프롬프트 배치"]', composeOrder);
-    expect(`${label} an item's live choice, its select and [편집] share one line, with a body preview under it`,
-        composeOrder.pickOneLine && composeOrder.pickInside && composeOrder.editHeight >= 36 && composeOrder.selectWidth >= 150
+        && JSON.stringify(composeOrder.folds) === '["항목 정리","항목 제목","태그","프롬프트 배치"]'
+        && JSON.stringify(composeOrder.pinned) === '["페르소나","언어별 이름"]', composeOrder);
+    expect(`${label} an item's [편집] sits on the item's own line, with a body preview under it`,
+        composeOrder.pickOneLine && composeOrder.pickInside && composeOrder.editHeight >= 36 && composeOrder.pickInHead
         && composeOrder.previews.length >= 2 && composeOrder.previews.every(text => text.trim() !== ''), composeOrder);
     // An item's name unfolds its choices only; move, rename and delete wait behind [⋯].
     const firstItem = page.locator('.pm-manager-section').first();
@@ -755,7 +766,7 @@ async function tour(width, label, light) {
 
     for (const t of ['항목 정리', '항목 제목', '태그']) {
         await showFolds(page);
-        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: t }).first().click();
+        await tapFold(page, t);
         await page.waitForTimeout(80);
     }
     await showFolds(page);
@@ -764,7 +775,7 @@ async function tour(width, label, light) {
     await shot('07a-item-tools');
     for (const t of ['페르소나', '언어별 이름', '프롬프트 배치']) {
         await showFolds(page);
-        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: t }).first().click();
+        await tapFold(page, t);
         await page.waitForTimeout(80);
     }
     await shot('07-folds');
@@ -783,7 +794,7 @@ async function tour(width, label, light) {
         && toolsFold.notes.length === 4 && toolsFold.notes.every(Boolean) && toolsFold.inside, toolsFold);
     for (const t of ['항목 정리', '항목 제목', '태그']) {
         await showFolds(page);
-        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: t }).first().click();
+        await tapFold(page, t);
         await page.waitForTimeout(80);
     }
 
@@ -827,7 +838,7 @@ async function tour(width, label, light) {
         await openPanel(page);
         await openManager(page);
         await showFolds(page);
-        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first().click();
+        await tapFold(page, '페르소나');
         await page.waitForTimeout(100);
     }
 
@@ -847,7 +858,7 @@ async function tour(width, label, light) {
         await openPanel(page);
         await openManager(page);
         await showFolds(page);
-        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first().click();
+        await tapFold(page, '페르소나');
         await page.waitForTimeout(100);
     }
 
@@ -1045,7 +1056,7 @@ async function tour(width, label, light) {
     });
     expect(`${label} the versions tab leads with the save button, the applied version and the revise entry`,
         JSON.stringify(versionsTop.labels) === JSON.stringify(['현재 구성을 버전으로 저장', '검색', '일부 수정 후 새 버전 저장'])
-        && versionsTop.primary && versionsTop.notes[0] === '적용 버전: v1' && versionsTop.notes[1].startsWith('현재 본문에서 고칠 부분만')
+        && versionsTop.primary && versionsTop.notes[0] === '적용 버전: v1' && versionsTop.notes.length === 1
         && versionsTop.aboveList && versionsTop.inside && versionsTop.oneLine, versionsTop);
     expect(`${label} the section band shows on a desktop only`, versionsTop.band === (width <= 480 ? 'none' : 'flex'), versionsTop.band);
     const comboBefore = await page.evaluate(a => {
@@ -1077,10 +1088,10 @@ async function tour(width, label, light) {
     // The toast starts under the sticky header and tabs, clear of their buttons.
     const toastPlace = await page.evaluate(() => {
         const box = document.getElementById('toast-container');
-        const sticky = document.querySelector('.pm-manager-sticky').getBoundingClientRect();
-        return { inHost: !!box.closest('#pm-manager-host'), top: box.getBoundingClientRect().top, stickyBottom: sticky.bottom, toasts: box.children.length };
+        const body = document.querySelector('#pm-manager-panel > .pm-scroll').getBoundingClientRect();
+        return { inHost: !!box.closest('#pm-manager-host'), top: box.getBoundingClientRect().top, stickyBottom: body.top, toasts: box.children.length };
     });
-    expect(`${label} manager toasts start under the sticky rows`,
+    expect(`${label} manager toasts start where the body starts, under any rows above it`,
         toastPlace.inHost && toastPlace.toasts > 0 && toastPlace.top >= toastPlace.stickyBottom, toastPlace);
     await shot('11a-versions-restore');
     await page.evaluate(() => { window.__toasts.length = 0; });
@@ -1111,12 +1122,8 @@ async function tour(width, label, light) {
     // and does not wait to reappear on the way back (0.3.16 kept it, unseen).
     await page.locator('.pm-manager-tab').nth(0).click();
     await page.waitForTimeout(200);
-    await showFolds(page);
-    const personaFold = page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first();
-    if ((await personaFold.getAttribute('aria-expanded')) !== 'true') {
-        await personaFold.click();
-        await page.waitForTimeout(100);
-    }
+    await tapFold(page, '페르소나');
+    await page.waitForTimeout(100);
     await page.evaluate(async () => {
         const canvas = document.createElement('canvas');
         canvas.width = 120; canvas.height = 80;
@@ -1141,11 +1148,8 @@ async function tour(width, label, light) {
     const asked = await page.evaluate(() => window.__lastPopup?.message?.textContent ?? String(window.__lastPopup?.message ?? ''));
     await switchTo(0);
     // A switch folds the persona box, which alone would hide the editor: it is opened again first.
-    await showFolds(page);
-    if ((await personaFold.getAttribute('aria-expanded')) !== 'true') {
-        await personaFold.click();
-        await page.waitForTimeout(150);
-    }
+    await tapFold(page, '페르소나');
+    await page.waitForTimeout(150);
     const framingLeft = await page.locator('.pm-framing').count();
     expect(`${label} switching persona asks about a picked picture and drops it`,
         framingOpened && asked.includes('고른 이미지 버리고 다른 페르소나로 이동') && framingLeft === 0,
@@ -1499,7 +1503,7 @@ async function tour(width, label, light) {
     await openPanel(page);
     await openManager(page);
     await showFolds(page);
-    await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '항목 정리' }).first().click();
+    await tapFold(page, '항목 정리');
     await page.waitForTimeout(100);
     await page.locator('.pm-manager-fold .pm-manager-btn', { hasText: '여러 항목 삭제' }).click();
     await page.waitForTimeout(150);
@@ -1620,7 +1624,7 @@ async function tour(width, label, light) {
     await showFolds(page);
     if (!(await page.locator('.pm-manager-fold .pm-manager-btn', { hasText: '여러 항목 삭제' }).count())) {
         await showFolds(page);
-        await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '항목 정리' }).first().click();
+        await tapFold(page, '항목 정리');
         await page.waitForTimeout(100);
     }
     await page.locator('.pm-manager-fold .pm-manager-btn', { hasText: '여러 항목 삭제' }).click();
@@ -2137,11 +2141,7 @@ async function tour(width, label, light) {
         window.__selectAvatar(id);
         await c.eventSource.emit(c.event_types.PERSONA_CHANGED, id);
     }, key);
-    const openPersonaFold = async () => {
-        await showFolds(page);
-        const fold = page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '페르소나' }).first();
-        if ((await fold.getAttribute('aria-expanded')) !== 'true') { await fold.click(); await page.waitForTimeout(100); }
-    };
+    const openPersonaFold = () => tapFold(page, '페르소나');
     const screenName = () => page.evaluate(() => document.querySelector('.pm-manager-target .pm-manager-name')?.textContent ?? '');
     await activate(TEMPS[1][0]);
     await page.waitForTimeout(150);
@@ -2630,16 +2630,25 @@ async function pinchZoom() {
     expect('a keyboard opened while zoomed shrinks the manager to the height left, and closing it restores it',
         typing.height === typing.expected && typing.back === before.height, typing);
 
-    // A tab tapped under the zoom, inside the zoomed view. Under page scale emulation a CDP touch
-    // takes page (client) coordinates.
+    // A control tapped under the zoom, inside the zoomed view: a tab where the tab row is in
+    // view, else the body's first button (on a phone the tab row sits at the bottom, outside the
+    // zoomed top of the screen). Under page scale emulation a CDP touch takes page (client)
+    // coordinates.
     const target = await page.evaluate(() => {
         const vv = window.visualViewport;
-        const tabs = [...document.querySelectorAll('.pm-manager-tab')].filter(btn => !btn.classList.contains('pm-manager-tab-active'));
-        for (const btn of tabs) {
+        const inView = btn => {
             const r = btn.getBoundingClientRect();
             const x = r.left + r.width / 2;
             const y = r.top + r.height / 2;
-            if (x > vv.offsetLeft && y > vv.offsetTop && x < vv.offsetLeft + vv.width && y < vv.offsetTop + vv.height) return { label: btn.textContent, x, y };
+            return (x > vv.offsetLeft && y > vv.offsetTop && x < vv.offsetLeft + vv.width && y < vv.offsetTop + vv.height) ? { x, y } : null;
+        };
+        for (const btn of [...document.querySelectorAll('.pm-manager-tab')].filter(node => !node.classList.contains('pm-manager-tab-active'))) {
+            const at = inView(btn);
+            if (at) return { kind: 'tab', label: btn.textContent, ...at };
+        }
+        for (const btn of document.querySelectorAll('#pm-manager-panel .pm-scroll button.pm-manager-btn:not([disabled])')) {
+            const at = inView(btn);
+            if (at) { btn.dataset.smokeTapped = '0'; btn.addEventListener('click', () => { btn.dataset.smokeTapped = '1'; }, { once: true, capture: true }); window.__zoomTapped = btn; return { kind: 'button', label: btn.textContent, ...at }; }
         }
         return null;
     });
@@ -2647,7 +2656,9 @@ async function pinchZoom() {
         await page.touchscreen.tap(target.x, target.y);
         await page.waitForTimeout(400);
     }
-    const active = await page.evaluate(() => document.querySelector('.pm-manager-tab-active')?.textContent ?? null);
+    const active = await page.evaluate(kind => (kind === 'tab'
+        ? (document.querySelector('.pm-manager-tab-active')?.textContent ?? null)
+        : (window.__zoomTapped?.dataset.smokeTapped === '1' ? window.__zoomTapped.textContent : null)), target?.kind ?? 'tab');
     expect('a tap under the zoom lands on the control shown there', !!target && active === target.label, { target, active });
 
     // Opened while zoomed: measured as the view at scale 1, not the zoomed quarter.
@@ -2778,9 +2789,9 @@ async function release043() {
         };
     });
     expect('a failing token counter leaves the current line without a count', failedTokens === 0, failedTokens);
-    expect('the current block shows the description\'s token count between the name and [설명문 복사], [편집] last',
+    expect('the current block shows the description\'s token count between the name and [설명문 복사]',
         tokenLine.text === `토큰 ${tokenLine.expected}` && tokenLine.inside
-        && JSON.stringify(tokenLine.kids) === '["pm-quickbar-current","pm-quickbar-tokens","pm-quickbar-btn","pm-quickbar-btn"]', tokenLine);
+        && JSON.stringify(tokenLine.kids) === '["pm-quickbar-current","pm-quickbar-tokens","pm-quickbar-btn"]', tokenLine);
     expect('the quick panel never calls the blocking token counter', tokenLine.sync === 0 && tokenLine.asyncCalls === 2, tokenLine);
     await shot('panel-tokens');
     await page.evaluate(() => {
@@ -2981,42 +2992,36 @@ async function release043() {
     const closes = await page.evaluate(() => ({ open: !!document.getElementById('pm-quickbar-panel'), name1: window.SillyTavern.getContext().name1 }));
     expect('the switch tapped with the panel closed still lands', !closes.open && closes.name1 === 'Alice', closes);
 
-    /* 0.4.4, the panel's layout: no shortcut row; the current block's [편집] is the way into the
-       manager; the list's heading line carries 검색 and [⋯], and sort, view, select and group
+    /* The panel's layout: the ways into the manager in its bottom row (0.4.6); the list's heading line carries 검색 and [⋯], and sort, view, select and group
        assignment wait behind [⋯]. */
     const shot44 = name => page.screenshot({ path: path.join(OUT, `phone-044-${name}.png`) });
     await openPanel(page, { tools: false });
     const layout = await page.evaluate(() => {
         const panel = document.getElementById('pm-quickbar-panel');
         const box = panel.getBoundingClientRect();
-        const row = panel.querySelector('.pm-quickbar-currentrow');
-        const manage = row.querySelector('.pm-quickbar-manage');
+        const foot = panel.querySelector('.pm-quickbar-footer');
+        const manage = foot.querySelector('.pm-quickbar-manage');
         const m = manage.getBoundingClientRect();
-        const copy = row.querySelector('.pm-quickbar-copy').getBoundingClientRect();
         const head = panel.querySelector('.pm-quickbar-rosterhead');
         const tools = [...head.querySelectorAll('.pm-quickbar-btn')];
         const last = tools.at(-1).getBoundingClientRect();
         const label = head.querySelector('.pm-quickbar-headlabel').getBoundingClientRect();
         return {
-            footer: panel.querySelectorAll('.pm-quickbar-footer').length,
             manage: [manage.textContent, manage.getAttribute('aria-label')],
-            manageLast: row.lastElementChild === manage,
+            manageLast: foot.lastElementChild === manage,
             manageHeight: Math.round(m.height),
-            manageRight: Math.round(box.right - m.right),
-            manageLevel: Math.abs((m.top + m.bottom) / 2 - (copy.top + copy.bottom) / 2) < 1,
+            footGap: Math.round(panel.querySelector('.pm-scroll').getBoundingClientRect().bottom - foot.getBoundingClientRect().bottom),
             headTools: tools.map(btn => [btn.textContent, btn.getAttribute('aria-expanded')]),
             headOneLine: Math.abs((label.top + label.bottom) / 2 - (last.top + last.bottom) / 2) < 6,
             headRight: Math.round(box.right - last.right),
             toolHeights: tools.map(btn => Math.round(btn.getBoundingClientRect().height)),
             controls: panel.querySelectorAll('.pm-quickbar-rosterhead-controls').length,
-            lastRule: getComputedStyle(panel.querySelector('.pm-scroll').lastElementChild).borderBottomWidth,
         };
     });
     await shot44('panel');
-    expect('the panel has no shortcut row, and its last group ends on the panel edge', layout.footer === 0 && layout.lastRule === '0px', layout);
-    expect('[편집] ends the current line, on the gutter, level with [설명문 복사], 36px tall',
-        JSON.stringify(layout.manage) === '["편집","관리자 화면 열기"]' && layout.manageLast && layout.manageRight === 13
-        && layout.manageLevel && layout.manageHeight >= 36 && layout.manageHeight <= 44, layout);
+    expect('[관리자] ends the row at the panel\'s bottom edge, 44px tall',
+        JSON.stringify(layout.manage) === '["관리자","관리자 화면 열기"]' && layout.manageLast && layout.footGap === 0
+        && layout.manageHeight === 44, layout);
     expect('the list heading carries 검색 and [⋯] on one line, on the gutter, and the other controls are folded',
         JSON.stringify(layout.headTools) === '[["검색",null],["⋯","false"]]' && layout.headOneLine && layout.headRight === 13
         && layout.toolHeights.every(h => h === 36) && layout.controls === 0, layout);
@@ -3065,7 +3070,7 @@ async function release043() {
         manager: !!document.getElementById('pm-manager-panel'), panel: !!document.getElementById('pm-quickbar-panel'),
         dialogs: document.querySelectorAll('dialog[open]').length,
     }));
-    expect('[편집] opens the manager on its edit tab in place of the panel',
+    expect('[관리자] opens the manager on its edit tab in place of the panel',
         inManager.manager && !inManager.panel && inManager.tab === '편집', inManager);
     expect('closing the manager lands on the chat, with no panel left to close',
         !afterClose.manager && !afterClose.panel && afterClose.dialogs === 0, afterClose);
@@ -3253,7 +3258,7 @@ async function redesign045() {
 
     /* Three tabs. History opens from a body's [이력 (N)], with no tab lit and the band naming it. */
     const tabRow = await page.evaluate(() => [...document.querySelectorAll('.pm-manager-tab')].map(tab => tab.textContent));
-    expect('the tab row is 편집, 버전, 에셋', JSON.stringify(tabRow) === '["편집","버전","에셋"]', tabRow);
+    expect('the tab row is 편집, 버전, 이력, 에셋, 그룹', JSON.stringify(tabRow) === '["편집","버전","이력","에셋","그룹"]', tabRow);
     await firstItem.locator('.pm-manager-itempick .pm-manager-btn', { hasText: '편집' }).click();
     await page.waitForTimeout(250);
     const historyButton = page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: /^이력 \(\d+\)$/ });
@@ -3261,7 +3266,7 @@ async function redesign045() {
     await historyButton.click();
     await page.waitForTimeout(250);
     const historyScreen = await page.evaluate(() => ({
-        band: document.querySelector('.pm-manager-sticky .pm-band-word')?.textContent,
+        band: document.querySelector('#pm-manager-panel .pm-band-word')?.textContent,
         lit: document.querySelectorAll('.pm-manager-tab-active').length,
         detail: document.querySelectorAll('.pm-manager-historydetail').length,
         tabs: document.querySelectorAll('.pm-manager-tab').length,
@@ -3269,12 +3274,12 @@ async function redesign045() {
         headHeight: Math.round(document.querySelector('.pm-manager-screenhead .pm-manager-btn')?.getBoundingClientRect().height ?? 0),
     }));
     await shot('history-screen');
-    await page.locator('.pm-manager-screenhead .pm-manager-btn').click();
+    await page.locator('.pm-manager-tab', { hasText: /^편집$/ }).click();
     await page.waitForTimeout(200);
-    expect('[이력 (N)] under an open body shows that choice\'s history, with no tab lit and a line naming the screen',
-        historyOffered === 1 && historyScreen.band === '이력' && historyScreen.lit === 0 && historyScreen.detail === 1 && historyScreen.tabs === 3
-        && JSON.stringify(historyScreen.head) === '["이력","편집 탭으로 이동"]' && historyScreen.headHeight === 36, historyScreen);
-    expect('[편집 탭으로 이동] leaves the history screen', await page.locator('.pm-manager-tab-active', { hasText: '편집' }).count() === 1
+    expect('[이력 (N)] under an open body shows that choice\'s history on the history tab',
+        historyOffered === 1 && historyScreen.band === '이력' && historyScreen.lit === 1 && historyScreen.detail === 1 && historyScreen.tabs === 5
+        && historyScreen.head.length === 0, historyScreen);
+    expect('the edit tab comes back from the history tab', await page.locator('.pm-manager-tab-active', { hasText: '편집' }).count() === 1
         && await page.locator('.pm-manager-section').count() === 2);
 
     /* Version row: its buttons right under the name, picture, assets and tags a line each, delete last. */
@@ -3325,39 +3330,347 @@ async function redesign045() {
     await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
     await page.waitForTimeout(250);
 
-    /* Groups: the manager's group screen is reached from the panel's group assignment. */
-    await openPanel(page);
-    await page.locator('.pm-quickbar-rosterhead-controls .pm-quickbar-btn', { hasText: '그룹 지정' }).click();
-    await page.waitForTimeout(150);
-    const modeLine = await page.evaluate(() => {
-        const panel = document.getElementById('pm-quickbar-panel').getBoundingClientRect();
-        const line = document.querySelector('.pm-quickbar-modeline');
-        const buttons = [...line.querySelectorAll('.pm-quickbar-btn')];
-        return {
-            buttons: buttons.map(b => b.textContent),
-            inside: buttons.every(b => { const r = b.getBoundingClientRect(); return r.left >= panel.left + 12 - 0.5 && r.right <= panel.right - 12 + 0.5; }),
-            oneLine: new Set(buttons.map(b => Math.round(b.getBoundingClientRect().top))).size === 1,
-        };
-    });
-    await shot('panel-group-mode');
-    await page.locator('.pm-quickbar-modeline .pm-quickbar-btn', { hasText: '그룹 관리' }).click();
+    /* Groups: a tab of the manager, and a cell of the panel's bottom row. */
+    await openPanel(page, { tools: false });
+    await page.locator('.pm-quickbar-footer .pm-quickbar-btn', { hasText: /^그룹$/ }).click();
     await page.waitForTimeout(300);
     const groupScreen = await page.evaluate(() => ({
         manager: !!document.getElementById('pm-manager-panel'), panel: !!document.getElementById('pm-quickbar-panel'),
-        band: document.querySelector('.pm-manager-sticky .pm-band-word')?.textContent,
-        lit: document.querySelectorAll('.pm-manager-tab-active').length,
+        lit: document.querySelector('.pm-manager-tab-active')?.textContent,
         create: document.querySelectorAll('#pm-manager-panel .pm-quickbar-newlabel-input').length,
-        head: [...(document.querySelector('.pm-manager-screenhead')?.children ?? [])].map(node => node.textContent),
+        head: document.querySelectorAll('.pm-manager-screenhead').length,
     }));
     await shot('group-screen');
-    expect('group assignment offers 그룹 지정 종료 and 그룹 관리 on one line inside the panel',
-        JSON.stringify(modeLine.buttons) === '["그룹 지정 종료","그룹 관리"]' && modeLine.inside && modeLine.oneLine, modeLine);
-    expect('[그룹 관리] opens the manager\'s group screen, with no tab lit and a line naming the screen',
-        groupScreen.manager && !groupScreen.panel && groupScreen.band === '그룹' && groupScreen.lit === 0 && groupScreen.create === 1
-        && JSON.stringify(groupScreen.head) === '["그룹","편집 탭으로 이동"]', groupScreen);
+    expect('the panel\'s 그룹 cell opens the manager on its group tab',
+        groupScreen.manager && !groupScreen.panel && groupScreen.lit === '그룹' && groupScreen.create === 1 && groupScreen.head === 0, groupScreen);
     await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
     await page.waitForTimeout(200);
     expect('0.4.5 scenes raise no console or page errors', errors.length === 0, errors);
+    await browser.close();
+}
+
+// 0.4.6 on a phone: the panel's two ways into the manager and its folding item selects, the edit
+// tab's always-open blocks and one-line items, the history tab and the drawer's pointer to it, a
+// free tile column count, and asset pictures placed before they go up.
+async function release046() {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    const shot = name => page.screenshot({ path: path.join(OUT, `phone-046-${name}.png`) });
+    const setting = key => page.evaluate(k => window.SillyTavern.getContext().extensionSettings['persona-manager'].settings[k], key);
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+
+    /* Panel: [전문 편집] and [관리자] apart; an unmanaged persona has only [관리자]. */
+    await openPanel(page, { tools: false });
+    const unmanaged = await page.evaluate(() => [...document.querySelectorAll('.pm-quickbar-footer .pm-quickbar-btn')].map(b => b.textContent));
+    await adopt(page);
+    await page.evaluate(alice => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        const section = p.sections[0];
+        const first = p.variants[section.id][0];
+        p.variants[section.id].push({ ...first, id: 'other-body', label: '붉은 머리', text: first.text.replace('검은 머리', '붉은 머리') });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(250);
+    const entries = await page.evaluate(() => {
+        const panel = document.getElementById('pm-quickbar-panel').getBoundingClientRect();
+        const buttons = [...document.querySelectorAll('.pm-quickbar-footer .pm-quickbar-btn')];
+        const boxes = buttons.map(b => b.getBoundingClientRect());
+        return {
+            words: buttons.map(b => b.textContent),
+            aria: buttons.map(b => b.getAttribute('aria-label')),
+            oneLine: new Set(boxes.map(r => Math.round(r.top))).size === 1,
+            atBottom: Math.round(document.querySelector('#pm-quickbar-panel .pm-scroll').getBoundingClientRect().bottom - boxes[0].bottom) === 0,
+            inside: boxes[0].left >= panel.left - 0.5 && boxes.at(-1).right <= panel.right + 0.5,
+            sameWidth: Math.max(...boxes.map(r => r.width)) - Math.min(...boxes.map(r => r.width)) <= 1.5,
+            heights: boxes.map(r => Math.round(r.height)),
+            lines: buttons.map(cell => { const range = document.createRange(); range.selectNodeContents(cell); return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size; }),
+            current: [...document.querySelectorAll('.pm-quickbar-currentrow .pm-quickbar-btn')].map(b => b.textContent),
+        };
+    });
+    await shot('panel');
+    expect('the panel\'s bottom row offers 편집, 버전, 이력, 에셋, 그룹, 관리자 in equal cells 44px tall; an unmanaged persona has no 편집',
+        JSON.stringify(unmanaged) === '["버전","이력","에셋","그룹","관리자"]' && JSON.stringify(entries.words) === '["편집","버전","이력","에셋","그룹","관리자"]'
+        && entries.aria[0] === '전문 편집 화면 열기' && entries.aria[1] === '관리자 화면: 버전' && entries.aria[5] === '관리자 화면 열기'
+        && entries.oneLine && entries.atBottom && entries.inside && entries.sameWidth && entries.heights.every(h => h === 44)
+        && entries.lines.every(n => n === 1) && JSON.stringify(entries.current) === '["설명문 복사"]', { unmanaged, entries });
+    // Each cell lands on its own screen, and the manager's tab row is at the bottom on a phone.
+    await page.locator('.pm-quickbar-footer .pm-quickbar-btn', { hasText: /^이력$/ }).click();
+    await page.waitForTimeout(300);
+    const bottomTabs = await page.evaluate(() => {
+        const panel = document.getElementById('pm-manager-panel');
+        const box = panel.getBoundingClientRect();
+        const tabs = panel.querySelector('.pm-manager-tabs').getBoundingClientRect();
+        const scroll = panel.querySelector('.pm-scroll').getBoundingClientRect();
+        const header = panel.querySelector('.pm-manager-header').getBoundingClientRect();
+        return {
+            lit: panel.querySelector('.pm-manager-tab-active')?.textContent,
+            atBottom: Math.round(box.bottom - tabs.bottom) <= 3,
+            underBody: tabs.top >= scroll.bottom - 0.5,
+            // Body, then the header with the persona picker, then the tab row.
+            bodyUnderHeader: header.top >= scroll.bottom - 0.5 && tabs.top >= header.bottom - 0.5 && Math.round(scroll.top - box.top) <= 3,
+            picker: !!panel.querySelector('.pm-manager-header .pm-manager-target'),
+            tabHeight: Math.round(tabs.height),
+            quickPanel: !!document.getElementById('pm-quickbar-panel'),
+        };
+    });
+    await shot('manager-bottom-tabs');
+    expect('the panel\'s 이력 cell opens the history tab, and on a phone the persona picker\'s row and the tab row sit at the bottom, under the body',
+        bottomTabs.lit === '이력' && bottomTabs.atBottom && bottomTabs.underBody && bottomTabs.bodyUnderHeader && bottomTabs.picker && bottomTabs.tabHeight >= 40
+        && !bottomTabs.quickPanel, bottomTabs);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+    await openPanel(page, { tools: false });
+
+    /* The item selects fold like the groups around them, and stay folded. */
+    const picksHead = page.locator('.pm-quickbar-foldhead', { hasText: '항목 선택지' });
+    const openAtFirst = await page.locator('.pm-quickbar-picks').count();
+    await picksHead.click();
+    await page.waitForTimeout(150);
+    const foldedPicks = await page.evaluate(() => {
+        const head = [...document.querySelectorAll('.pm-quickbar-foldhead')].find(node => node.textContent.includes('항목 선택지'));
+        return { grid: document.querySelectorAll('.pm-quickbar-picks').length, expanded: head?.getAttribute('aria-expanded'), summary: head?.querySelector('.pm-quickbar-foldsummary')?.textContent };
+    });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await openPanel(page, { tools: false });
+    const stillFolded = await page.locator('.pm-quickbar-picks').count();
+    await picksHead.click();
+    await page.waitForTimeout(150);
+    expect('the item selects are open at first, fold on their head, stay folded across panels, and open again',
+        openAtFirst === 1 && foldedPicks.grid === 0 && foldedPicks.expanded === 'false' && foldedPicks.summary === '1개'
+        && stillFolded === 0 && await page.locator('.pm-quickbar-picks').count() === 1 && await setting('quickPicksOpen') === true, { openAtFirst, foldedPicks, stillFolded });
+
+    /* [전문 편집] lands on the whole description in its boxes. */
+    await page.locator('.pm-quickbar-fulltext').click();
+    await page.waitForTimeout(300);
+    const landed = await page.evaluate(() => ({
+        manager: !!document.getElementById('pm-manager-panel'), panel: !!document.getElementById('pm-quickbar-panel'),
+        full: document.querySelectorAll('#pm-manager-panel .pm-full').length,
+        boxes: document.querySelectorAll('#pm-manager-panel .pm-full textarea').length,
+    }));
+    await shot('fulltext-direct');
+    expect('[전문 편집] opens the manager straight on the full-text screen', landed.manager && !landed.panel && landed.full === 1 && landed.boxes >= 1, landed);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+
+    /* Edit tab: 페르소나 and 언어별 이름 are there without [설정] and cannot fold; items are one line. */
+    await openPanel(page, { tools: false });
+    await page.locator('.pm-quickbar-manage').click();
+    await page.waitForTimeout(250);
+    await page.evaluate(() => window.__popupAnswers.push('둘째'));
+    await page.locator('.pm-manager-btn', { hasText: '+ 항목 추가' }).first().click();
+    await page.waitForTimeout(300);
+    const editTab = await page.evaluate(() => {
+        const body = document.querySelector('.pm-manager-tabbody');
+        const pinned = [...body.querySelectorAll(':scope > .pm-manager-pinned')];
+        const items = [...body.querySelectorAll('.pm-manager-section')];
+        const head = items[0].querySelector('.pm-manager-rowhead');
+        const tops = [...head.children].map(node => { const r = node.getBoundingClientRect(); return Math.round((r.top + r.bottom) / 2); });
+        return {
+            pinned: pinned.map(box => box.querySelector(':scope > .pm-manager-rowhead .pm-manager-name')?.textContent),
+            summaries: pinned.map(box => box.querySelector(':scope > .pm-manager-rowhead .pm-manager-rowsummary')?.textContent),
+            folded: pinned.map(box => box.querySelector(':scope > .pm-manager-rowhead .pm-manager-rowname')?.getAttribute('aria-expanded')),
+            bodies: pinned.map(box => box.children.length),
+            rowHeights: pinned.map(box => Math.round(box.getBoundingClientRect().height)),
+            beforeItems: pinned.every(box => !!(box.compareDocumentPosition(items[0]) & Node.DOCUMENT_POSITION_FOLLOWING)),
+            settingsRows: body.querySelectorAll(':scope > .pm-manager-fold:not(.pm-manager-pinned)').length,
+            headWords: [...head.querySelectorAll('.pm-manager-btn, select')].map(node => (node.tagName === 'SELECT' ? 'select' : node.textContent)),
+            headOneLine: Math.max(...tops) - Math.min(...tops) <= 2,
+            selects: items.map(item => item.querySelectorAll('.pm-manager-rowhead select').length),
+            heights: items.map(item => Math.round(item.getBoundingClientRect().height)),
+            captions: body.querySelectorAll('.pm-manager-section .pm-manager-picklabel').length,
+        };
+    });
+    await page.evaluate(() => document.querySelector('.pm-manager-section')?.scrollIntoView({ block: 'center' }));
+    await shot('edit-tab');
+    expect('페르소나 and 언어별 이름 are in the edit tab without [설정], each as its folded title line over the items',
+        JSON.stringify(editTab.pinned) === '["페르소나","언어별 이름"]' && JSON.stringify(editTab.folded) === '["false","false"]'
+        && editTab.summaries[0] === 'Alice' && editTab.summaries[1] === '등록된 다른 이름 없음'
+        && editTab.bodies.every(n => n === 1) && editTab.rowHeights.every(h => h <= 46) && editTab.beforeItems && editTab.settingsRows === 0, editTab);
+    expect('an item is one line (name, its select only with a second choice, 편집, drag, ⋯) plus its preview',
+        editTab.headOneLine && JSON.stringify(editTab.selects) === '[1,0]' && editTab.headWords.includes('편집') && editTab.headWords[0] === 'select'
+        && editTab.captions === 0 && editTab.heights.every(h => h <= 80), editTab);
+    const personaLine = page.locator('.pm-manager-pinned > .pm-manager-rowhead > .pm-manager-rowname', { hasText: '페르소나' });
+    await personaLine.click();
+    await page.waitForTimeout(200);
+    const opened = await page.evaluate(() => {
+        const boxes = [...document.querySelectorAll('.pm-manager-pinned')];
+        return {
+            rows: boxes[0].querySelectorAll('.pm-manager-valuerow').length,
+            buttons: [...boxes[0].querySelectorAll('.pm-manager-btn')].map(b => b.textContent),
+            other: boxes[1].children.length,
+        };
+    });
+    await personaLine.click();
+    await page.waitForTimeout(200);
+    const closedAgain = await page.evaluate(() => document.querySelector('.pm-manager-pinned').children.length);
+    await page.locator('.pm-manager-pinned > .pm-manager-rowhead > .pm-manager-rowname', { hasText: '언어별 이름' }).click();
+    await page.waitForTimeout(200);
+    const namesOpened = await page.locator('.pm-manager-pinned .pm-manager-nameedit').count();
+    await page.locator('.pm-manager-pinned > .pm-manager-rowhead > .pm-manager-rowname', { hasText: '언어별 이름' }).click();
+    await page.waitForTimeout(200);
+    expect('a tap on either title line opens that block alone, and another folds it back',
+        opened.rows >= 2 && opened.buttons.includes('교체') && opened.buttons.includes('현재 페르소나 삭제') && opened.other === 1
+        && closedAgain === 1 && namesOpened === 4 && await page.locator('.pm-manager-pinned .pm-manager-nameedit').count() === 0, { opened, closedAgain, namesOpened });
+
+    /* History is a tab again, and the settings drawer says where its settings' subject is read. */
+    await page.locator('.pm-manager-tab', { hasText: /^이력$/ }).click();
+    await page.waitForTimeout(250);
+    const historyTab = await page.evaluate(() => ({
+        tabs: [...document.querySelectorAll('.pm-manager-tab')].map(tab => tab.textContent),
+        lit: document.querySelector('.pm-manager-tab-active')?.textContent,
+        log: document.querySelectorAll('.pm-manager-logbox').length,
+        head: document.querySelectorAll('.pm-manager-screenhead').length,
+    }));
+    await shot('history-tab');
+    expect('the history tab is in the tab row and shows the change log',
+        JSON.stringify(historyTab.tabs) === '["편집","버전","이력","에셋","그룹"]' && historyTab.lit === '이력' && historyTab.log === 1 && historyTab.head === 0, historyTab);
+
+    /* The manager's persona picker sorts by its own setting, on the measures the panel's list has. */
+    await page.evaluate(alice => {
+        const c = window.SillyTavern.getContext();
+        c.powerUserSettings.persona_descriptions['1700000000001-bob.png'].description = 'x'.repeat(400);
+        c.extensionSettings['persona-manager'].personas[alice].versions.push({ id: 'sort-v', name: '정렬 시험', picks: {} });
+    }, ALICE);
+    await page.locator('.pm-manager-target').click();
+    await page.waitForTimeout(250);
+    const pickerNames = () => page.evaluate(() => [...document.querySelectorAll('.pm-manager-personarow .pm-manager-name')].map(n => n.textContent));
+    const sortSelect = page.locator('.pm-manager-pickerorder select').first();
+    const sortOptions = await sortSelect.evaluate(node => [...node.options].map(o => o.text));
+    const byName = await pickerNames();
+    await sortSelect.selectOption('size');
+    await page.waitForTimeout(250);
+    const bySize = await pickerNames();
+    await sortSelect.selectOption('versions');
+    await page.waitForTimeout(250);
+    const byVersions = await pickerNames();
+    await sortSelect.selectOption('nameDesc');
+    await page.waitForTimeout(250);
+    const byNameDesc = await pickerNames();
+    await shot('picker-sort');
+    const pickerStored = [await setting('pickerSortBy'), await setting('sortBy')];
+    await sortSelect.selectOption('name');
+    await page.waitForTimeout(200);
+    await page.locator('.pm-manager-target').click();
+    await page.waitForTimeout(200);
+    expect('the manager\'s picker offers twelve orders, the two new measures among them',
+        sortOptions.length === 12 && sortOptions.includes('버전 많은 순') && sortOptions.includes('설명문 짧은 순'), sortOptions);
+    expect('the picker sorts by name, description length, version count and name reversed, on a setting of its own',
+        byName[0] === 'Alice' && bySize[0] === 'Bob' && byVersions[0] === 'Alice' && byNameDesc[0].startsWith('Carol')
+        && pickerStored[0] === 'nameDesc' && pickerStored[1] !== 'nameDesc', { byName, bySize, byVersions, byNameDesc, pickerStored });
+
+    /* Assets: one top row; one picked picture is placed first, several go up as they are. */
+    await page.locator('.pm-manager-tab', { hasText: /^에셋$/ }).click();
+    await page.waitForTimeout(400);
+    const assetTop = await page.evaluate(() => {
+        const body = document.querySelector('.pm-manager-tabbody');
+        const buttons = [...body.querySelectorAll('.pm-manager-upload .pm-manager-btn')];
+        return {
+            words: buttons.map(b => b.textContent),
+            oneLine: new Set(buttons.map(b => Math.round(b.getBoundingClientRect().top))).size === 1,
+            firstIsRow: body.firstElementChild?.classList.contains('pm-manager-upload'),
+            otherRows: body.querySelectorAll(':scope > .pm-manager-actions').length,
+        };
+    });
+    expect('upload, search and refresh share the asset tab\'s one top row',
+        JSON.stringify(assetTop.words) === '["이미지 업로드","검색","목록 새로고침"]' && assetTop.oneLine && assetTop.firstIsRow && assetTop.otherRows === 0, assetTop);
+    await page.evaluate(() => { window.__uploads = []; window.__toasts.length = 0; });
+    const fileInput = page.locator('.pm-manager-upload input[type="file"]');
+    await fileInput.setInputFiles({ name: 'crop-test.png', mimeType: 'image/png', buffer: PICTURE });
+    await page.waitForTimeout(500);
+    const placing = await page.evaluate(() => {
+        const box = document.querySelector('.pm-manager-tabbody .pm-framing');
+        return {
+            head: box?.querySelector('.pm-manager-picklabel')?.textContent ?? null,
+            buttons: [...(box?.querySelectorAll('.pm-manager-btn') ?? [])].map(b => b.textContent),
+            uploads: window.__uploads.length,
+        };
+    });
+    await page.evaluate(() => document.querySelector('.pm-framing')?.scrollIntoView({ block: 'center' }));
+    await page.waitForTimeout(150);
+    await shot('asset-framing');
+    await page.locator('.pm-framing .pm-manager-btn', { hasText: '현재 위치로 적용' }).click();
+    await page.waitForTimeout(700);
+    const cropped = await page.evaluate(() => ({ uploads: [...window.__uploads], editor: document.querySelectorAll('.pm-framing').length, toasts: window.__toasts.map(t => t.join(': ')) }));
+    expect('one picked asset picture opens the position and size editor before anything goes up',
+        placing.head === 'crop-test.png 위치·크기' && placing.buttons.includes('현재 위치로 적용') && placing.buttons.includes('원본 그대로 적용')
+        && placing.buttons.includes('취소') && placing.uploads === 0, placing);
+    expect('[현재 위치로 적용] uploads the cut picture under the same name and format, and closes the editor',
+        cropped.uploads.length === 1 && cropped.uploads[0].name === 'crop-test.png' && cropped.uploads[0].type === 'image/png'
+        && cropped.uploads[0].height === 8 && cropped.uploads[0].width < 8 && cropped.uploads[0].width >= 4 && cropped.editor === 0
+        && cropped.toasts.some(t => t.startsWith('success')), cropped);
+    await page.evaluate(() => { window.__uploads = []; });
+    await fileInput.setInputFiles({ name: 'whole-test.png', mimeType: 'image/png', buffer: PICTURE });
+    await page.waitForTimeout(500);
+    await page.locator('.pm-framing .pm-manager-btn', { hasText: '원본 그대로 적용' }).click();
+    await page.waitForTimeout(700);
+    const whole = await page.evaluate(() => [...window.__uploads]);
+    await page.evaluate(() => { window.__uploads = []; });
+    await fileInput.setInputFiles([
+        { name: 'many-1.png', mimeType: 'image/png', buffer: PICTURE },
+        { name: 'many-2.png', mimeType: 'image/png', buffer: PICTURE },
+    ]);
+    await page.waitForTimeout(800);
+    const many = await page.evaluate(() => ({ uploads: window.__uploads.map(u => [u.name, u.width, u.height]), editor: document.querySelectorAll('.pm-framing').length }));
+    expect('[원본 그대로 적용] uploads the picture whole, and several pictures picked at once go up without the editor',
+        whole.length === 1 && whole[0].width === 8 && whole[0].height === 8
+        && JSON.stringify(many.uploads) === '[["many-1.png",8,8],["many-2.png",8,8]]' && many.editor === 0, { whole, many });
+    // A picture already in the folder: its row offers the editor, and the cut replaces the file after a question.
+    await page.evaluate(() => { window.__uploads = []; window.__lastPopup = null; });
+    const assetRow = page.locator('.pm-manager-assetrow', { hasText: 'Walk' }).first();
+    await assetRow.locator('.pm-manager-more').click();
+    await page.waitForTimeout(150);
+    await assetRow.locator('.pm-manager-btn', { hasText: '위치·크기 조절' }).click();
+    await page.waitForTimeout(600);
+    const existing = await page.evaluate(() => ({
+        head: document.querySelector('.pm-framing .pm-manager-picklabel')?.textContent ?? null,
+        buttons: [...document.querySelectorAll('.pm-framing .pm-manager-btn')].map(b => b.textContent),
+    }));
+    await page.locator('.pm-framing .pm-manager-btn', { hasText: '현재 위치로 적용' }).click();
+    await page.waitForTimeout(800);
+    const replaced = await page.evaluate(() => ({
+        asked: window.__lastPopup?.message?.textContent ?? String(window.__lastPopup?.message ?? ''),
+        uploads: window.__uploads.map(u => [u.name, u.type]), editor: document.querySelectorAll('.pm-framing').length,
+    }));
+    expect('an asset row\'s [위치·크기 조절] cuts the picture in the folder and replaces it after a question that says it cannot be undone',
+        existing.head === 'Walk.png 위치·크기' && existing.buttons.includes('현재 위치로 적용') && !existing.buttons.includes('원본 그대로 적용')
+        && replaced.asked.includes('원본 복구 불가') && JSON.stringify(replaced.uploads) === '[["Walk.png","image/png"]]' && replaced.editor === 0, { existing, replaced });
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+
+    /* Settings drawer: any column count, and where history is read. */
+    await page.locator('#persona-manager_settings .pm-settings-header').click();
+    await page.waitForTimeout(150);
+    const columns = page.locator('#persona-manager_settings input[data-pm-key="rosterTileColumns"]');
+    const columnField = await page.evaluate(() => {
+        const input = document.querySelector('#persona-manager_settings input[data-pm-key="rosterTileColumns"]');
+        const hints = [...document.querySelectorAll('#persona-manager_settings .pm-settings-hint')].map(node => node.textContent);
+        return { type: input?.type, min: input?.min, max: input?.max, where: hints.includes('이력과 변경 기록 위치: 관리자 화면 ▸ 이력 탭') };
+    });
+    await columns.fill('7');
+    await columns.blur();
+    await page.waitForTimeout(250);
+    const seven = await setting('rosterTileColumns');
+    await page.evaluate(() => {
+        window.SillyTavern.getContext().extensionSettings['persona-manager'].settings.rosterViewMode = 'tiles';
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    });
+    await openPanel(page, { tools: false });
+    const grid = await page.evaluate(() => getComputedStyle(document.querySelector('#pm-quickbar-panel .pm-quickbar-tiles')).gridTemplateColumns.split(' ').length);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await columns.fill('40');
+    await columns.blur();
+    await page.waitForTimeout(250);
+    expect('the tile column count is a number from 0 to 12, and the panel lays its tiles out in that many',
+        columnField.type === 'number' && columnField.min === '0' && columnField.max === '12' && seven === 7 && grid === 7
+        && await setting('rosterTileColumns') === 12, { columnField, seven, grid });
+    expect('the drawer\'s history section says where history and the change log are read', columnField.where, columnField);
+    expect('0.4.6 scenes raise no console or page errors', errors.length === 0, errors);
     await browser.close();
 }
 
@@ -3368,6 +3681,7 @@ try {
     await pinchZoom();
     await release043();
     await redesign045();
+    await release046();
 } finally {
     server.close();
 }

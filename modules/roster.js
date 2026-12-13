@@ -1,16 +1,19 @@
 // Persona list sorting and label membership. Pure: no DOM, no getContext.
 
-// Four measures, each readable from both ends, in the settings dropdown's order.
+// Six measures, each readable from both ends, in the settings dropdown's order.
 export const SORT_KEYS = Object.freeze([
     'name', 'nameDesc',
     'recent', 'recentOld',
     'modified', 'modifiedOld',
     'created', 'createdOld',
+    'versions', 'versionsFew',
+    'size', 'sizeSmall',
 ]);
 
 // The measure a key sorts on, and whether it reads from the far end.
 const REVERSED = Object.freeze({
     nameDesc: 'name', recentOld: 'recent', modifiedOld: 'modified', createdOld: 'created',
+    versionsFew: 'versions', sizeSmall: 'size',
 });
 
 // Created time from the avatar file name's leading digits: exactly thirteen (a
@@ -59,6 +62,16 @@ function sortValue(sortBy, entry, deps) {
         // 0 means no edits, which must read as missing like the other keys.
         const modified = modifiedAt(deps?.personas?.[entry.avatar]);
         return modified > 0 ? modified : -Infinity;
+    }
+    if (sortBy === 'versions') {
+        // A persona with no record here has no versions to count: last either way.
+        const versions = deps?.personas?.[entry.avatar]?.versions;
+        return Array.isArray(versions) ? versions.length : -Infinity;
+    }
+    if (sortBy === 'size') {
+        // The description SillyTavern keeps, in characters; none listed is missing.
+        const text = deps?.descriptions?.[entry.avatar]?.description;
+        return typeof text === 'string' ? [...text].length : -Infinity;
     }
     const created = createdAtFromAvatar(entry.avatar);
     return created === null ? -Infinity : created;

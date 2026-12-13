@@ -555,6 +555,38 @@ export async function restoreAvatarBackup({ ctx, root, avatarId, label, onWritte
     });
 }
 
+// The formats a canvas writes back as they came, by file extension; null for any other.
+const CROP_TYPES = Object.freeze({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' });
+
+export function cropTypeOf(name) {
+    const ext = /\.([a-z0-9]+)$/i.exec(String(name ?? ''))?.[1]?.toLowerCase();
+    return (ext && Object.hasOwn(CROP_TYPES, ext)) ? CROP_TYPES[ext] : null;
+}
+
+// The file name a listed path ends in, decoded; null without one.
+export function fileNameOfPath(path) {
+    const raw = String(path ?? '').split('?')[0];
+    const file = raw.slice(raw.lastIndexOf('/') + 1);
+    if (!file) return null;
+    try { return decodeURIComponent(file); } catch { return file; }
+}
+
+/* A picture cut to crop ({ x, y, width, height } in its own pixels), as a file of the same name
+   and format: the sprite endpoint has no crop of its own. Null when the browser cannot. */
+export async function cropImageFile(source, crop, name, type) {
+    if (!source || !crop || typeof document === 'undefined' || typeof globalThis.createImageBitmap !== 'function') return null;
+    const bitmap = await globalThis.createImageBitmap(source, crop.x, crop.y, crop.width, crop.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = crop.width;
+    canvas.height = crop.height;
+    const pen = canvas.getContext('2d');
+    if (!pen) { bitmap.close?.(); return null; }
+    pen.drawImage(bitmap, 0, 0);
+    bitmap.close?.();
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.92));
+    return blob ? new File([blob], name, { type }) : null;
+}
+
 // Pixel size read from the file, or null if undecodable.
 export async function imageSize(file) {
     try {

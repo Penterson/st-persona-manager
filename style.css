@@ -2191,10 +2191,70 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     .pm-dragging { opacity: 0.7; }
 }
 
+/* The ways into the manager, pinned to the panel's bottom edge in one row of equal cells; the
+   footer is a size container for the font cap below. */
+.pm-quickbar-footer {
+    container-type: inline-size;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 0;
+    border-top: var(--pm-rule-strong);
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    background-color: var(--pm-on-mass);
+}
+
+.pm-quickbar-footer .pm-quickbar-btn {
+    border: none;
+    border-left: var(--pm-rule);
+    min-height: 44px;
+    padding: 2px;
+    font-weight: 500;
+    white-space: nowrap;
+    /* Six cells, the widest three letters: only a large font on a narrow phone is scaled down. */
+    font-size: min(1em, calc(100cqi / 18 - 2px));
+}
+
+/* A field or button brought into view (focus, scrollIntoView) stops clear of the pinned row. */
+.pm-quickbar-panel .pm-scroll {
+    scroll-padding-bottom: 52px;
+}
+
+/* No reach: the cells tile the row. */
+.pm-quickbar-footer .pm-quickbar-btn::before {
+    content: none;
+}
+
+.pm-quickbar-footer .pm-quickbar-btn:first-child { border-left: none; }
+
 /* While typing on a touch screen (pm-typing, set by quickbar.js and manager.js) the keyboard
-   leaves little height: the section band steps aside for the text. */
+   leaves little height: the bottom rows and the section band step aside for the text. */
+.pm-quickbar-panel.pm-typing .pm-quickbar-footer,
+.pm-manager-panel.pm-typing .pm-manager-tabs,
 .pm-manager-panel.pm-typing .pm-band {
     display: none;
+}
+
+/* The manager's rows, top to bottom on a mouse screen: header, tab row, band, body. */
+.pm-manager-panel > .pm-manager-sticky { order: 0; }
+.pm-manager-panel > .pm-manager-tabs { order: 1; }
+.pm-manager-panel > .pm-band { order: 2; }
+.pm-manager-panel > .pm-scroll { order: 3; }
+
+/* On a phone or any touch screen the header (persona picker, copy, close) and the tab row sit
+   under the body, at the thumb: body, header, tab row. */
+@media (max-width: 600px), (pointer: coarse) {
+    .pm-manager-panel > .pm-manager-sticky {
+        order: 4;
+        border-top: var(--pm-rule-strong);
+    }
+
+    .pm-manager-panel > .pm-manager-tabs {
+        order: 5;
+        border-bottom: none;
+    }
 }
 
 /* A toggle that is on is filled rather than relabelled. */
@@ -2579,7 +2639,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     scroll-padding-bottom: 72px;
 }
 
-/* The last group ends on the panel's own edge. */
+/* No doubled rule above the footer. */
+.pm-quickbar-group:has(+ .pm-quickbar-footer),
 .pm-quickbar-group:last-child {
     border-bottom: none;
 }
@@ -2797,14 +2858,25 @@ input[type="range"].pm-framing-zoom {
 }
 
 /* ── Edit tab: item rows, folded tools, unsaved marks ──────────────────────── */
-/* The live choice's line: caption, select taking the slack, [편집] at the end. */
+/* The live choice on the item's own line: the select (when there is one), then [편집]. The
+   name gives way before the select does. */
 .pm-manager-itempick {
-    gap: 8px;
-    padding-bottom: 2px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 1 auto;
+    min-width: 0;
 }
 
 .pm-manager-itempick > .pm-manager-select {
+    flex: 0 1 132px;
+    min-width: 76px;
+    max-width: none;
     text-overflow: ellipsis;
+}
+
+.pm-manager-itempick > .pm-manager-btn {
+    flex: none;
 }
 
 /* One line of the live body; the whole line opens the editor. */
@@ -3129,13 +3201,11 @@ input[type="range"].pm-framing-zoom {
     padding: 6px 9px;
 }
 
-/* A screen without a tab (history, groups): its name, and the way back at the right end. */
-.pm-manager-screenhead {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px var(--pm-gutter) 2px;
+/* The picker's order and view selects share the line evenly. */
+.pm-manager-pickerorder > .pm-manager-select {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
 }
 
 /* The body editor inside its item's row: the row has the gutter already. */
