@@ -248,7 +248,7 @@ export const STRINGS = deepFreeze({
         newGroupPlaceholder: '새 그룹',
         sortCaption: '정렬:',
         rosterUnavailable: '페르소나 목록 불러오기 실패',
-        // The current block's way into the manager, and the list's [⋯].
+        // The bottom row's way into the manager (its edit tab).
         openManager: '관리자',
         openManagerAria: '관리자 화면 열기',
         footerAria: tab => `관리자 화면: ${tab}`,
@@ -283,7 +283,6 @@ export const STRINGS = deepFreeze({
     /* The manager screen. */
     manager: {
         screenAria: APP_NAME,
-        // Tab descriptions are always drawn, never a title attribute: phones cannot hover.
         tabs: {
             compose: '편집',
             versions: '버전',
@@ -395,7 +394,7 @@ export const STRINGS = deepFreeze({
         // The description's own title style, shown as the pattern it prints.
         headingFormatOwn: open => `원래 형식 (${String(open ?? '').split('{name}').join('이름')})`,
         headingFormatHint: '각 항목 본문 앞에 항목 이름을 넣는 형식. 없음이면 본문만 연결. 원래 형식은 가져온 설명문의 제목 모양 그대로',
-        // One-off tools, folded under the item list; each button's effect is written under it.
+        // One-off tools, a setting row under the edit tab's [설정]; each button's effect is written under it.
         itemToolsHead: '항목 정리',
         itemToolsSummary: '항목 채우기, 분류, 재구성, 삭제',
         fillDefaults: '기본 항목 채우기',
@@ -476,6 +475,8 @@ export const STRINGS = deepFreeze({
         editorCloseTitle: '편집기 닫기 (내용은 임시 보관)',
         // Worded unlike the header's close button, since both are on screen at once.
         editorBackToList: '접기',
+        // The full-text and revise screens replace the tab's list, so their exit goes back to it.
+        screenBackToList: '목록으로',
         editorOpen: '편집',
         editorOpenAria: (item, choice) => `${item} · ${choice} 본문 편집`,
         editNeedsPick: '활성 선택지 미지정',
@@ -823,7 +824,6 @@ export const STRINGS = deepFreeze({
         groupAttach: '붙이기',
         groupDetach: '떼기',
         groupAttachTitle: '현재 선택한 페르소나에 해당 그룹 붙이기/떼기',
-        groupPickPersonaFirst: '페르소나 먼저 고르기',
         groupRefusalNoState: '상태 미확인으로 그룹 변경 불가',
         groupRefusalReadOnly: '더 새로운 판이 만든 데이터라 그룹 변경 불가',
         groupRefusalAmbiguous: '이름이 같은 페르소나가 여럿이라 그룹 변경 취소',
@@ -845,7 +845,7 @@ export const STRINGS = deepFreeze({
         notAdoptedTag: '관리 전',
         confirmAdopt: '관리 시작 (기존 설명문 보존)',
         adoptButton: '관리 시작',
-        // The edit tab's top row: shows the persona's six setting rows under it.
+        // The edit tab's top row: shows the persona's four setting rows under it.
         itemSelectEnd: '선택 종료',
         composeSettings: '설정',
         composeSettingsAria: '페르소나 설정',
@@ -1007,6 +1007,8 @@ export const STRINGS = deepFreeze({
         importBadPersonas: n => `페르소나 ${n}개의 형식 불일치. 현재 데이터 유지`,
         importNewer: (fileVersion, myVersion) => `더 새로운 판(스키마 ${fileVersion})이 만든 파일이라 가져오기 불가. 현재 판의 지원 범위는 스키마 ${myVersion}까지`,
         importNoContext: '설정 불러오기 실패로 가져오기 불가',
+        // A failure after the confirmation, when the imported data may already be in place.
+        importFailed: error => `설정 가져오기 오류: ${error}`,
         confirmImport: `가져온 파일로 전체 덮어쓰기 (현재 항목·버전·이력·그룹 삭제, 복구 불가)`,
         importDone: '설정 가져오기 완료',
         regexHint: `[정규식으로 내보내기]는 현재 사용 중인 페르소나의 폴더 하나에 고정된 표시 전용 정규식. ${APP_NAME}의 이미지 표시 기능과 병용 금지, 둘 중 하나만 사용. ST 정규식 화면에 넣은 뒤 확인 필요`,

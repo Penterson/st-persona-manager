@@ -154,6 +154,7 @@
 }
 
 .pm-quickbar-panel {
+    position: absolute;
     z-index: 9999;
     left: 50%;
     bottom: 12px;
@@ -234,7 +235,7 @@
     white-space: nowrap;
 }
 
-/* Copy and the like: a glyph with a 44px touch area and no frame, so it reads as a tool of the
+/* Copy and the like: a glyph with a control-high touch area (--pm-ctl, in the density section) and no frame, so it reads as a tool of the
    line it sits on, not as a main action. */
 /* !important: a utility on top of the two button styles, whose later and more specific rules
    (frames on the ink block, padding, widths) would otherwise win. */
@@ -382,7 +383,8 @@
     -webkit-tap-highlight-color: transparent;
 }
 
-/* The reach is half the 6px gap, so neighbouring hit areas never overlap; 40 + 3 + 3 = 46. */
+/* The reach is half the 6px gap, so neighbouring hit areas never overlap; 36 + 3 + 3 = 42 at the
+   density section's control height. */
 .pm-quickbar-btn::before,
 .pm-manager-btn::before {
     content: '';
@@ -394,7 +396,6 @@
 .pm-manager-btn:active { background: color-mix(in srgb, currentColor 18%, transparent); }
 
 @media (hover: hover) {
-    .pm-quickbar:hover .pm-quickbar-label { color: var(--SmartThemeQuoteColor); }
     .pm-quickbar-btn:hover,
     .pm-manager-btn:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 }
@@ -630,11 +631,6 @@
     background: color-mix(in srgb, var(--SmartThemeShadowColor) 45%, transparent);
 }
 
-/* The send-row slot is about 28px wide, too narrow for a label beside the picture. */
-#pm-quickbar .pm-quickbar-label {
-    display: none;
-}
-
 /* A column, so the version line stacks under the name. The row sets the height floor and centres
    this box against the avatar and the check, with or without a version line. */
 .pm-quickbar-rowtext {
@@ -681,6 +677,7 @@
 /* manager.js sizes this from visualViewport. Opaque: a translucent tint would show the chat
    through and repaint its blur layers on every scroll frame. */
 .pm-manager-panel {
+    position: absolute;
     left: 0;
     right: 0;
     box-sizing: border-box;
@@ -770,15 +767,6 @@
 
 .pm-manager-group {
     padding-bottom: 8px;
-}
-
-/* What the tab is for, always drawn: a phone cannot reach a title tooltip. */
-.pm-manager-tabdesc {
-    padding: 0 12px 8px;
-    font-size: 0.8em;
-    color: var(--pm-muted);
-    border-bottom: var(--pm-rule);
-    letter-spacing: 0.01em;
 }
 
 .pm-manager-tabbody {
@@ -1557,7 +1545,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     color: var(--pm-muted);
 }
 
-/* Quick panel rows: 48px with a 32px avatar, so more personas fit a phone screen. The manager's
+/* Quick panel rows: 44px (the density section's figure) with a 32px avatar, so more personas fit a phone screen. The manager's
    persona list keeps the 40px picture. */
 .pm-quickbar-panel .pm-quickbar-row {
     min-height: 48px;
@@ -1801,13 +1789,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     flex-wrap: wrap;
 }
 
-.pm-manager-tagshead {
-    padding: 6px 12px 0;
-    font-size: 0.75em;
-    letter-spacing: 0.06em;
-    color: var(--pm-muted-2);
-}
-
 .pm-manager-headingbox,
 .pm-manager-tabbody > .pm-quickbar-newlabel {
     padding: 4px 12px 0;
@@ -1936,27 +1917,22 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 }
 
 @media (max-width: 380px) {
-    /* Below 380px the five roster controls cannot fit at a readable size, so the row wraps. */
+    /* Below 380px the roster controls cannot fit at a readable size, so the row wraps. */
     .pm-quickbar-rosterhead-controls {
         flex-wrap: wrap;
     }
 }
 
-/* ── Grain ───────────────────────────────────────────────────────────────────
-   Two hairline gratings on the panel, not the scrolling content, so they composite once. */
-
-/* The grain's containing block; the panels themselves stay absolute inside their top-layer host. */
-.pm-grain {
+/* ── Layers ──────────────────────────────────────────────────────────────────
+   Each direct child of a panel, and of the settings drawer's content, is a layer of its own in
+   document order. (Once the layers sat above a background grating, removed in 0.4.2.) */
+.pm-settings-content {
     position: relative;
 }
 
-.pm-quickbar-panel.pm-grain,
-.pm-manager-panel.pm-grain {
-    position: absolute;
-}
-
-/* Children sit above the z-index 0 grain. */
-.pm-grain > * {
+.pm-quickbar-panel > *,
+.pm-manager-panel > *,
+.pm-settings-content > * {
     position: relative;
     z-index: 1;
 }
@@ -2141,14 +2117,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     gap: 10px;
     padding: 34px 16px;
     border-bottom: var(--pm-rule);
-}
-
-.pm-empty-mark {
-    font-size: 2.6em;
-    line-height: 1;
-    font-weight: 400;
-    /* Decorative (aria-hidden), but still has to be visible on low-contrast themes. */
-    color: color-mix(in srgb, currentColor 64%, transparent);
 }
 
 .pm-empty-text {
@@ -2367,8 +2335,14 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 
 .pm-manager-valuerow:last-child { border-bottom: none; }
 
-/* Not a target itself (its button is), so no .pm-row press wash. */
-.pm-manager-valuerow:active { background: none; }
+/* Rows that hold a label and its control, the control taking the tap: not targets themselves, so
+   no pointer and no .pm-row wash on hover or press. */
+.pm-quickbar-adoptmode,
+.pm-manager-headingrow { cursor: default; }
+
+.pm-manager-valuerow:is(:hover, :active),
+.pm-quickbar-adoptmode:is(:hover, :active),
+.pm-manager-headingrow:is(:hover, :active) { background: none; }
 
 /* Local-name rows: the language and the name form one button that opens the editor. */
 .pm-manager-nameedit {
@@ -2441,10 +2415,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     line-height: 1.45;
     user-select: text;
     -webkit-user-select: text;
-}
-
-.pm-full-text:disabled {
-    opacity: 0.6;
 }
 
 /* ── Keyboard and mouse ────────────────────────────────────────────────────── */
@@ -3169,7 +3139,6 @@ input[type="range"].pm-framing-zoom {
 }
 
 .pm-manager-expand .pm-manager-picks,
-.pm-manager-expand .pm-manager-tagshead,
 .pm-manager-expand .pm-manager-note,
 .pm-manager-expand .pm-manager-actions,
 .pm-manager-expand .pm-manager-actionswrap {
@@ -3256,7 +3225,6 @@ input[type="range"].pm-framing-zoom {
 .pm-manager-version .pm-manager-picks,
 .pm-manager-version .pm-manager-assetsel,
 .pm-manager-version .pm-tag-chips,
-.pm-manager-version .pm-manager-tagshead,
 .pm-manager-version > .pm-manager-vpart {
     padding-left: 0;
     padding-right: 0;

@@ -1,7 +1,7 @@
 // Entry point. Wires events and exposes a destroy hook.
 import { MODULE_NAME } from './modules/store.js';
 import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced } from './modules/state.js';
-import { freshContext } from './modules/ctx.js';
+import { freshContext, saveSettings } from './modules/ctx.js';
 import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
     listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath,
@@ -13,7 +13,6 @@ import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced, pressedWithin } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
 import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
-import { saveSettings } from './modules/ctx.js';
 
 const listeners = [];
 let chatObserver = null;
@@ -70,6 +69,9 @@ function safely(label, fn) {
     try { fn(); } catch (e) { console.error(`[${MODULE_NAME}] ${label} failed to mount`, e); }
 }
 
+// The rejection handler for work nobody awaits, so a failure is logged, not left unhandled.
+const logFailure = label => e => console.error(`[${MODULE_NAME}] ${label} failed`, e);
+
 // Resolves a {{pimg::}} tag to the path the server listed for it, or null.
 function resolveTag({ folderKey, filename }) {
     const s = getState();
@@ -91,7 +93,8 @@ function resolveTag({ folderKey, filename }) {
             // An unlistable folder stays empty, so its tags stay text and nothing retries in a loop.
             .catch(() => folders.set(folderKey, new Map()))
             // Tags seen while the listing was pending stayed text; the Map stops a new request.
-            .then(() => renderAll());
+            .then(() => renderAll())
+            .catch(logFailure('asset tag render'));
     }
     return hit.path;
 }
@@ -209,9 +212,15 @@ function startChatObserver() {
     chatObserver.observe(chat, { childList: true, subtree: true, characterData: true });
 }
 
-/* A picture replaced under the same name: rendered <img>s are repointed, dropping the old size. */
-function repointChatAssets() {
+/* A folder changed in the manager (manager.js refreshAssetViews, detail.avatar): it is no longer
+   known to be empty, so the next switch to it waits for its listing again (needsHold). For the
+   persona in use, a picture replaced under the same name: rendered <img>s are repointed,
+   dropping the old size. */
+function onAssetsChanged(event) {
+    const avatar = event?.detail?.avatar ?? null;
+    if (avatar) emptyFolders.delete(avatar);
     const s = getState();
+    if (avatar && avatar !== s?.avatar) return;
     if (!s?.assetPaths?.size) return;
     for (const img of document.querySelectorAll('#chat img.pm-asset')) {
         const src = img.getAttribute('src') ?? '';
@@ -252,8 +261,12 @@ let mendGreeting = false;
 
 /* The sync held back while message 0 is open in SillyTavern's editor runs once the edit box is
    gone. A confirmed edit also announces MESSAGE_UPDATED; a cancelled one announces nothing, and
-   the greeting kept the old name until the next swipe or chat open. */
+   the greeting kept the old name until the next swipe or chat open. greetingHeld: a sync is
+   waiting for the box. An edit with nothing held is the user's own text: the name guesses
+   (greeting.js) are not run over it, as they would replace a former persona name typed on
+   purpose. */
 let editorWatch = null;
+let greetingHeld = false;
 
 function stopEditorWatch() {
     editorWatch?.disconnect();
@@ -278,7 +291,8 @@ function syncGreeting() {
        text, and confirming the edit overwrites the message anyway. Asked again once the box is
        gone (watchEditor) and on MESSAGE_UPDATED. */
     const box = document.querySelector('#chat .mes[mesid="0"] .edit_textarea');
-    if (box) { watchEditor(box); return; }
+    if (box) { greetingHeld = true; watchEditor(box); return; }
+    greetingHeld = false;
     const mend = mendGreeting;
     mendGreeting = false;
     syncGreetingInContext(ctx, greetingNames(ctx), { mend });
@@ -402,7 +416,7 @@ async function init() {
     on('USER_MESSAGE_RENDERED', i => { settleMessageAvatar(i); renderOne(i); });
     on('CHARACTER_MESSAGE_RENDERED', i => { renderOne(i); onChatText(); });
     // The greeting's editor has closed: the sync it held back (syncGreeting) runs now.
-    on('MESSAGE_UPDATED', i => { renderOne(i); if (Number(i) === 0) greetingSync.schedule(); });
+    on('MESSAGE_UPDATED', i => { renderOne(i); if (Number(i) === 0 && greetingHeld) greetingSync.schedule(); });
     // A greeting swipe shows an alternate that may carry an old user name (message 0 only).
     on('MESSAGE_SWIPED', i => {
         if (Number(i) !== 0) return;
@@ -410,7 +424,7 @@ async function init() {
         renderOne(0);
         onChatText();
     });
-    document.addEventListener('pm:assets-changed', repointChatAssets);
+    document.addEventListener('pm:assets-changed', onAssetsChanged);
 
     await initPrecise();
     // Torn down while waiting: stop (destroy() has removed the listeners above).
@@ -428,7 +442,7 @@ async function init() {
     startChatObserver();
     // Repaints the icon and catches a persona switch made during the awaits.
     mendGreeting = true;
-    void onPersona();
+    onPersona().catch(logFailure('persona refresh'));
     // The chat open at load gets its language check too, not only the next reply.
     onChatText();
 }
@@ -439,7 +453,7 @@ let alive = true;
 function destroy() {
     alive = false;
     stopChatObserver();
-    document.removeEventListener('pm:assets-changed', repointChatAssets);
+    document.removeEventListener('pm:assets-changed', onAssetsChanged);
     unmountQuickbar();
     unmountManager();
     // The id sweep at the end also catches a panel built by a previous load of this file.
@@ -455,6 +469,7 @@ function destroy() {
     greetingSync.cancel();
     stopEditorWatch();
     mendGreeting = false;
+    greetingHeld = false;
     absorb.cancel();
     seenUserNames.clear();
     resetAssetProbes();
@@ -474,7 +489,7 @@ function boot() {
     globalThis.__personaManagerDestroy = destroy;
     // Through on() so destroy() can remove it.
     if (freshContext()?.event_types?.APP_READY) on('APP_READY', init);
-    else init();
+    else init().catch(logFailure('init'));
 }
 
 boot();

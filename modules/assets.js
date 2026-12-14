@@ -44,11 +44,15 @@ export function resolveFolderKey(root, avatarId) {
     // Two different avatars can sanitize to the same string, and a file name deleted and made again
     // can meet its own retired folders, so the first free one of base, base-hash, base-hash-2, ...
     if (!taken.has(base)) return base;
-    const hashed = `${base}-${fnv1a(avatarId).toString(36).slice(0, 6)}`;
+    // The suffix goes inside the byte limit: past it, the server's truncation cut it off again and
+    // a long name's base-hash was base, the folder of the other persona.
+    const withSuffix = suffix => truncateBytes(base, MAX_KEY_BYTES - new TextEncoder().encode(suffix).length) + suffix;
+    const hash = fnv1a(avatarId).toString(36).slice(0, 6);
+    const hashed = withSuffix(`-${hash}`);
     if (!taken.has(hashed)) return hashed;
     let n = 2;
-    while (taken.has(`${hashed}-${n}`)) n++;
-    return `${hashed}-${n}`;
+    while (taken.has(withSuffix(`-${hash}-${n}`))) n++;
+    return withSuffix(`-${hash}-${n}`);
 }
 
 // The only place a key is assigned; persisted at once and never recomputed, because
@@ -352,13 +356,14 @@ export function buildImgHtml(path, style) {
     return `<img class="${assetClass(style)}" src="${safe}" loading="lazy" alt="" />`;
 }
 
-// What one text node should become, DOM-free. resolved 0 means: leave the node alone.
-export function planRender(text, resolvePath) {
+// What one text node should become, DOM-free. resolved 0 means: leave the node alone. hits, when
+// the caller has them, are findTags(text) already.
+export function planRender(text, resolvePath, hits) {
     const source = String(text ?? '');
     const parts = [];
     let cursor = 0;
     let resolved = 0;
-    for (const hit of findTags(source)) {
+    for (const hit of hits ?? findTags(source)) {
         const path = typeof resolvePath === 'function' ? resolvePath(hit.parsed) : null;
         // An unresolved tag stays in the literal text.
         if (!path) continue;
@@ -391,11 +396,14 @@ export function renderInElement(el, resolvePath, style) {
     const targets = [];
     while (walker.nextNode()) {
         const text = walker.currentNode.nodeValue;
-        if (text.includes('{{') && findTags(text).length) targets.push(walker.currentNode);
+        if (!text.includes('{{')) continue;
+        // Scanned once: the plan below takes these hits.
+        const hits = findTags(text);
+        if (hits.length) targets.push({ node: walker.currentNode, hits });
     }
 
-    for (const node of targets) {
-        const plan = planRender(node.nodeValue, resolvePath);
+    for (const { node, hits } of targets) {
+        const plan = planRender(node.nodeValue, resolvePath, hits);
         // A rewrite with nothing resolved would still be a mutation, and the #chat observer in
         // index.js would render again at frame rate, forever.
         if (!plan.resolved) continue;
@@ -435,7 +443,9 @@ async function fetchBlob(url) {
 function avatarUrls(ctx, avatarId) {
     let thumb = null;
     try { thumb = ctx?.getThumbnailUrl?.('persona', avatarId) ?? null; } catch { /* the file alone */ }
-    return { full: `User Avatars/${encodeURIComponent(avatarId)}`, thumb };
+    // raw: the address SillyTavern draws the picture from (getUserAvatar), unencoded, whose cache
+    // entry differs from full's for names with characters such as & + , = @ $ ; :.
+    return { full: `User Avatars/${encodeURIComponent(avatarId)}`, raw: `User Avatars/${avatarId}`, thumb };
 }
 
 // A served sprite turned back into a File, so it can be posted as an avatar.
@@ -729,8 +739,8 @@ export function unregisterAssetMacros(ctx) {
 const BUST_TIMEOUT_MS = 3000;
 
 async function bustPersonaImage(ctx, avatarId) {
-    const { full, thumb } = avatarUrls(ctx, avatarId);
-    const urls = thumb ? [thumb, full] : [full];
+    const { full, raw, thumb } = avatarUrls(ctx, avatarId);
+    const urls = [...new Set([thumb, full, raw].filter(Boolean))];
     const reloads = urls.map(url => {
         try { return fetch(url, { cache: 'reload' }).catch(() => undefined); } catch { return Promise.resolve(); }
     });

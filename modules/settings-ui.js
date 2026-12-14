@@ -17,6 +17,8 @@ import { STRINGS } from './strings.js';
 const PANEL_ID = `${MODULE_NAME}_settings`;
 const CONTENT_ID = `${PANEL_ID}_content`;
 const HOST_ID = 'extensions_settings2';
+// How long a downloaded file's object URL is kept after the click (downloadJson).
+const DOWNLOAD_URL_LIFE_MS = 10_000;
 
 let mounted = false;
 const cleanups = [];
@@ -128,11 +130,10 @@ function numberField(key, labelText, hint) {
     return rowOf(labelText, input, hint);
 }
 
-// A setting picked from a fixed list of [value, label]; parse turns the option value into the
-// stored one.
-function selectField(key, choices, labelText, hint, parse = value => value) {
+// A setting picked from a fixed list of [value, label], stored as the option's value.
+function selectField(key, choices, labelText, hint) {
     const select = selectOf('pm-settings-select', choices, undefined, value => {
-        if (choices.some(([choice]) => String(choice) === value)) writeSetting(key, parse(value));
+        if (choices.some(([choice]) => String(choice) === value)) writeSetting(key, value);
         syncFields();
     });
     select.dataset.pmKey = key;
@@ -262,8 +263,9 @@ function downloadJson(filename, text) {
     (panel() ?? document.body).append(link);
     link.click();
     link.remove();
-    // Revoked a task later: Chromium starts the download asynchronously.
-    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* already gone */ } }, 0);
+    // Revoked well after the click: Chromium starts the download asynchronously, and Firefox and
+    // Safari can drop a download whose address is revoked within moments.
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* already gone */ } }, DOWNLOAD_URL_LIFE_MS);
     return true;
 }
 
@@ -361,21 +363,29 @@ async function doImportSettings(file) {
     if (!ctx) { notify('error', STRINGS.settings.importNoContext); return; }
     const after = getRoot();
     if (!after || after.readOnly) { notify('error', STRINGS.settings.importNotApplied); return; }
-    // The file cannot know the avatar backups and folder keys made since it was written.
-    carryServerFacts(parsed.root, after);
-    for (const avatarId of new Set([...Object.keys(after.personas ?? {}), ...Object.keys(parsed.root.personas ?? {})])) {
-        if (!parsed.root.personas?.[avatarId]?.avatarBackup) resetBackupSession(avatarId);
+    try {
+        // The file cannot know the avatar backups, folder keys and retired folders made since it
+        // was written.
+        carryServerFacts(parsed.root, after);
+        for (const avatarId of new Set([...Object.keys(after.personas ?? {}), ...Object.keys(parsed.root.personas ?? {})])) {
+            if (!parsed.root.personas?.[avatarId]?.avatarBackup) resetBackupSession(avatarId);
+        }
+        // The imported bodies differ from SillyTavern's text by the import itself: not an outside edit.
+        holdImportedAbsorb(parsed.root, ctx.powerUserSettings?.persona_descriptions);
+        ctx.extensionSettings[MODULE_NAME] = parsed.root;
+        ctx.saveSettingsDebounced?.();
+        // Every cache described the old tree, the asset listing (and so the asset macros) included:
+        // the new root can name another folder for the active persona.
+        refresh();
+        invalidateManagerCaches();
+        save();
+        refreshSettings();
+    } catch (e) {
+        // Said, not left to the console: the root may already be the imported one.
+        console.error(`[${MODULE_NAME}] settings import failed`, e);
+        notify('error', STRINGS.settings.importFailed(String(e?.message ?? e)));
+        return;
     }
-    // The imported bodies differ from SillyTavern's text by the import itself: not an outside edit.
-    holdImportedAbsorb(parsed.root, ctx.powerUserSettings?.persona_descriptions);
-    ctx.extensionSettings[MODULE_NAME] = parsed.root;
-    ctx.saveSettingsDebounced?.();
-    // Every cache described the old tree, the asset listing (and so the asset macros) included:
-    // the new root can name another folder for the active persona.
-    refresh();
-    invalidateManagerCaches();
-    save();
-    refreshSettings();
     notify('success', STRINGS.settings.importDone);
     void refreshAssets().then(() => document.dispatchEvent(new CustomEvent('pm:changed')));
 }
@@ -407,11 +417,16 @@ function syncFields() {
 
 // The identification line: which route named the active persona (it decides whether same-named
 // personas are editable). An indirect route adds ST's avatar tile classes, for a screenshot.
+// The persona and source the identification line was last drawn for (identityKey).
+let identified = null;
+const identityKey = s => `${s?.avatar ?? ''}\u0000${s?.source ?? 'none'}`;
+
 function refreshIdentify() {
     const box = panel();
     const line = box?.querySelector('.pm-settings-identify');
     if (!line) return;
     const s = getState();
+    identified = identityKey(s);
     const source = s?.source ?? 'none';
     const how = STRINGS.settings.identifySources[source] ?? source;
     const direct = source === 'precise' || source === 'dom';
@@ -468,7 +483,7 @@ function buildPanel() {
     header.append(caret);
 
     // No ST class on the content: a build's stylesheet or slideToggle could grab it.
-    const content = el('div', 'pm-settings-content pm-grain');
+    const content = el('div', 'pm-settings-content');
     content.id = CONTENT_ID;
     content.style.display = 'none';
     const toggleDrawer = () => {
@@ -597,12 +612,15 @@ export function mountSettings() {
     document.getElementById(PANEL_ID)?.remove();
     host.append(buildPanel());
     mounted = true;
-    /* Settings also change elsewhere. Fields only: the usage figure is too costly per event. A
-       folded drawer is skipped (every keystroke in SillyTavern's persona box reaches here), since
-       unfolding it runs refreshSettings anyway. */
+    /* Settings also change elsewhere. Fields, and the identification line once the persona in
+       use or its source changed: the usage figure is too costly per event. A folded drawer is
+       skipped (every keystroke in SillyTavern's persona box reaches here), since unfolding it
+       runs refreshSettings anyway. */
     track(cleanups, document, 'pm:changed', () => {
         const content = panel()?.querySelector('.pm-settings-content');
-        if (content && content.style.display !== 'none') syncFields();
+        if (!content || content.style.display === 'none') return;
+        syncFields();
+        if (identityKey(getState()) !== identified) refreshIdentify();
     });
 }
 
@@ -610,6 +628,7 @@ export function unmountSettings() {
     runCleanups(cleanups);
     if (usageTimer) clearTimeout(usageTimer);
     usageTimer = 0;
+    identified = null;
     if (typeof document !== 'undefined') document.getElementById(PANEL_ID)?.remove();
     mounted = false;
 }

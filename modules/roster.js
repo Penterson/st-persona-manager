@@ -91,9 +91,12 @@ export function sortEntries(entries, sortBy, deps) {
         list.sort((a, b) => dir * nameCompare(a, b, collator));
         return list;
     }
+    // Each entry's value once: inside the comparator, 'size' spread a whole description and
+    // 'modified' walked every choice on each of the n log n comparisons.
+    const values = new Map(list.map(entry => [entry, sortValue(key, entry, deps)]));
     list.sort((a, b) => {
-        const va = sortValue(key, a, deps);
-        const vb = sortValue(key, b, deps);
+        const va = values.get(a);
+        const vb = values.get(b);
         const missingA = va === -Infinity;
         const missingB = vb === -Infinity;
         if (missingA !== missingB) return missingA ? 1 : -1;

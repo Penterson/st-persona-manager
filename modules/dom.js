@@ -558,7 +558,10 @@ function flushPending() {
     // A new press began while this one's click was awaited: its own release takes the queue.
     if (press && !press.released) return;
     press = null;
-    for (const fn of pending.splice(0)) fn();
+    // Each on its own: one failing must not drop the redraws queued behind it.
+    for (const fn of pending.splice(0)) {
+        try { fn(); } catch (e) { console.error(`[${MODULE_NAME}] deferred redraw failed`, e); }
+    }
 }
 
 function onPointerDown(e) {
@@ -622,8 +625,9 @@ export function installGestureTracking() {
     document.addEventListener('change', onChange, true);
 }
 
+// Not installing the tracker itself: boot does (index.js), and a call arriving after teardown
+// would put back listeners nothing removes.
 export function afterGesture(fn) {
-    installGestureTracking();
     if (press) { pending.push(fn); return; }
     setTimeout(fn, 0);
 }

@@ -6,6 +6,7 @@ import {
 import { STRINGS } from './strings.js';
 import { validCrop, writtenKey } from './framing.js';
 import { findAsset, groupLabelOf, selectedNames, exactSelection } from './assets.js';
+import { normalizeTitle } from './classify.js';
 
 // What a version's slot reads when its pick names nothing that exists. Never substituted
 // with a surviving variant: that would show a combination the version does not contain.
@@ -280,8 +281,9 @@ export function clearDrafts() { drafts.clear(); }
 let undoSlot = null;
 
 // Written behind every save's back (the shuffle deck per sent message, log lines, the server's
-// picture folder and backup): left out of the comparison and kept as they are on a restore.
-const UNDO_LIVE_KEYS = Object.freeze(['log', 'avatarCycle', 'avatarBackup', 'assetFolderKey']);
+// picture folder and backup, the picture last written to the avatar, set when an upload
+// finishes): left out of the comparison and kept as they are on a restore.
+const UNDO_LIVE_KEYS = Object.freeze(['log', 'avatarCycle', 'avatarBackup', 'assetFolderKey', 'avatarWritten']);
 // What SillyTavern was last given: kept on a restore, or the undo would read as an outside edit.
 const UNDO_BASELINE_KEYS = Object.freeze(['composedSig', 'lastComposed', 'absorbHoldSig']);
 
@@ -395,10 +397,6 @@ export function hasEvictionNotice(persona) {
 export function missingSignature(missing) {
     return JSON.stringify([...(missing ?? [])].map(name => String(name ?? '')).sort());
 }
-
-/* Settings ranges live in store.js, which holds every stored setting to them; re-exported here
-   for the settings screen and older imports. */
-export { SETTING_RANGES, clampSetting } from './store.js';
 
 /* Settings export and import */
 
@@ -823,8 +821,11 @@ export function duplicatePersona(source, makeIdFn) {
         const next = { ...version, id: makeId(makeIdFn), picks, tags: [...(version.tags ?? [])] };
         // Asset selections name files in a folder the copy does not own yet.
         next.assetSelection = null;
-        // So does the bound picture, which the spread copied.
+        delete next.assetSelectionExact;
+        // So does the bound picture, which the spread copied, with its placement.
         next.avatarAsset = null;
+        delete next.avatarAssetExact;
+        delete next.avatarCrop;
         copy.versions.push(next);
         if (source.activeVersionId === version.id) copy.activeVersionId = next.id;
     }
@@ -854,15 +855,15 @@ export function removeTag(owner, tag) {
 
 /* Fill in default sections */
 
-// Space-insensitive name identity, with aliases from old default names to current ones, so
+// Name identity as the title split sees it (classify.js normalizeTitle: spaces, case and joining
+// marks ignored, so 능력/기술 is 능력 & 기술), with the old default spelling 외형 read as 외모, so
 // filling never adds a renamed default next to its old spelling.
-const SECTION_NAME_ALIASES = Object.freeze({ '외형': '외모', '기본정보': '기본 정보' });
+const SECTION_NAME_ALIASES = Object.freeze({ [normalizeTitle('외형')]: normalizeTitle('외모') });
 
 function sectionNameKey(name) {
-    const flat = String(name ?? '').replace(/\s+/g, '');
+    const key = normalizeTitle(name);
     // Own keys only, so prototype names never match.
-    const alias = Object.hasOwn(SECTION_NAME_ALIASES, flat) ? SECTION_NAME_ALIASES[flat] : undefined;
-    return (alias ?? flat).replace(/\s+/g, '');
+    return Object.hasOwn(SECTION_NAME_ALIASES, key) ? SECTION_NAME_ALIASES[key] : key;
 }
 
 // The default sections fillDefaultSections would add, for the confirmation's count.

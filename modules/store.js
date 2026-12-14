@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     showQuickBar: true,
     // Off hides the info and success toasts; errors and warnings always show (quickbar.js notify).
     showToasts: true,
-    // Off keeps the quick panel open after a switch tapped in it (quickbar.js closesOnSwitch).
+    // Off keeps the quick panel open after a switch tapped in it (quickbar.js tapSwitch).
     quickCloseOnSwitch: true,
     // Off leaves the edit tab's one-line preview under each item undrawn.
     showItemPreview: true,
@@ -228,7 +228,8 @@ export const SETTING_RANGES = Object.freeze({
     historyCoalesceMinutes: Object.freeze({ min: 1, max: 30, step: 1 }),
     // 0 means automatic columns, by the panel's width.
     rosterTileColumns: Object.freeze({ min: 0, max: 12, step: 1 }),
-    // 0 means everything on one page.
+    // With rosterTileColumns set, the quick panel's tile page is columns x rows; 0 leaves the
+    // per-page count (pageSizeRoster) in charge.
     rosterTileRows: Object.freeze({ min: 0, max: 20, step: 1 }),
     pageSizeRoster: Object.freeze({ min: 0, max: 200, step: 1 }),
     pageSizeAssets: Object.freeze({ min: 0, max: 200, step: 1 }),
@@ -336,8 +337,14 @@ export function getPersona(root, avatarId) {
 
 /* What an imported file cannot know about the server, taken from the live root for personas in
    both: the avatar backup's record and the picture folder's key. A persona the file leaves out
-   gets nothing. Answers how many records were filled. */
+   gets nothing. The folders retired since (assets.js resolveFolderKey) join the file's, as their
+   pictures are still on the server: a later persona of the same file name would get them back.
+   Answers how many records were filled. */
 export function carryServerFacts(imported, live) {
+    const retired = [imported?.retiredFolderKeys, live?.retiredFolderKeys]
+        .flatMap(list => (Array.isArray(list) ? list : []))
+        .filter(key => typeof key === 'string');
+    if (imported && typeof imported === 'object' && retired.length) imported.retiredFolderKeys = [...new Set(retired)];
     let carried = 0;
     for (const [avatarId, persona] of Object.entries(imported?.personas ?? {})) {
         if (!persona || typeof persona !== 'object') continue;

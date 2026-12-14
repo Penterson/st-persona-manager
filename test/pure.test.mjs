@@ -8,7 +8,7 @@ import { validCrop, coverSize, clampView, cropFromView, viewFromCrop, cropPixels
 import { resolveAvatar, findDuplicateNames } from '../modules/ctx.js';
 import {
     canDeleteSection, removeSection, moveSection, deleteVariant, versionSummary, rowKey, draftKey,
-    putDraft, peekDraft, takeDraft, clearDrafts, previewText, historyView, clampSetting, parseImportedRoot,
+    putDraft, peekDraft, takeDraft, clearDrafts, previewText, historyView, parseImportedRoot,
     buildReplaceBlocks, planFullTextSave, applyReplacement, makeReplaceVersion, replaceVersionUndo, undoReplaceVersion,
     duplicatePersona, copyPersonaOnto, bindAsset, boundAsset, versionImageState, toggleAssetSelection,
     insertAtCursor, insertTagText, readSelectOptions, parseDepth, missingDefaultSections, fillDefaultSections,
@@ -20,7 +20,7 @@ import {
     pickAutoName, nameCollides, sortLabel, NO_VERSION_LABEL, MODIFIED_SUFFIX,
 } from '../modules/quickbar-pure.js';
 import { sanitizeKey, resolveFolderKey, parseTag, labelOf, lookupLabel, findTags, planRender, withoutBackups, assetLookup, buildImgHtml, assetClass } from '../modules/assets.js';
-import { makeDefaultPersona, migrate, SCHEMA_VERSION, DEFAULT_SETTINGS } from '../modules/store.js';
+import { makeDefaultPersona, migrate, SCHEMA_VERSION, DEFAULT_SETTINGS, clampSetting } from '../modules/store.js';
 import { STRINGS } from '../modules/strings.js';
 
 let counter = 0;

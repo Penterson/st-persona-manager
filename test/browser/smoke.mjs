@@ -993,7 +993,7 @@ async function tour(width, label, light) {
         await page.waitForTimeout(150);
         expect(`${label} second undo restores the first item clear`, JSON.stringify(await boxes()) === JSON.stringify(filled), await boxes());
     }
-    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '접기' }).click();
+    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: '목록으로' }).click();
     await page.waitForTimeout(100);
 
     for (const [i, name] of ['versions', 'history', 'assets', 'labels'].entries()) {
@@ -3674,6 +3674,75 @@ async function release046() {
     await browser.close();
 }
 
+// 0.4.7 on a phone: fixes from the full review that only a page can show. Each check failed on 0.4.6.
+async function review047() {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+    await openPanel(page, { tools: false });
+    await adopt(page);
+    // A second body for the first item, a version of the combination in use, then another pick
+    // (unsaved); and an item with two choices and no pick.
+    await page.evaluate(alice => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        const section = p.sections[0];
+        const first = p.variants[section.id][0];
+        p.variants[section.id].push({ ...first, id: 'red-body', label: '붉은 머리', text: `${first.text} 붉은` });
+        p.versions.push({ id: 'v-047', name: 'v047', picks: { ...p.activePicks }, tags: [] });
+        p.activePicks = { ...p.activePicks, [section.id]: 'red-body' };
+        p.sections.push({ id: 'nopick', name: '말투' });
+        p.variants.nopick = [{ id: 'np1', label: '반말', text: '' }, { id: 'np2', label: '존댓말', text: '' }];
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(250);
+
+    /* Quick panel: a version applied from the folded group offers the way back right there. */
+    const versionHead = page.locator('.pm-quickbar-foldhead').first();
+    if ((await versionHead.getAttribute('aria-expanded')) === 'true') await versionHead.click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-quickbar-vchips button', { hasText: 'v047' }).click();
+    await page.waitForTimeout(300);
+    const folded = await page.evaluate(() => ({
+        expanded: document.querySelector('.pm-quickbar-foldhead')?.getAttribute('aria-expanded'),
+        restore: [...document.querySelectorAll('#pm-quickbar-panel .pm-quickbar-undo')].map(node => node.textContent),
+        noPick: [...(document.querySelector('select[data-pm-pick-section="nopick"]')?.options ?? [])].map(o => o.textContent),
+    }));
+    expect('a version applied from the folded version group shows 직전 구성 복원 in that group',
+        folded.expanded === 'false' && folded.restore.some(text => text.includes('직전 구성 복원')), folded);
+    expect('an item with no pick lists its choices without a deleted-choice entry',
+        JSON.stringify(folded.noPick) === '["반말","존댓말"]', folded);
+
+    /* Manager: a choice's [⋯] closed again leaves its item's choices on screen. */
+    await openManager(page);
+    await page.locator('.pm-manager-section .pm-manager-rowname').first().click();
+    await page.waitForTimeout(200);
+    const choiceMore = page.locator('.pm-manager-variantrow .pm-manager-more').first();
+    await choiceMore.click();
+    await page.waitForTimeout(200);
+    await page.locator('.pm-manager-variantrow .pm-manager-more').first().click();
+    await page.waitForTimeout(200);
+    const choices = await page.locator('.pm-manager-variantrow').count();
+    expect('closing a choice\'s ⋯ keeps its item\'s choices shown', choices >= 2, { choices });
+
+    /* Manager: the 페르소나 title row opened on one visit is folded on the next. */
+    await tapFold(page, '페르소나');
+    await page.waitForTimeout(150);
+    const openedFold = await page.locator('.pm-manager-pinned .pm-manager-rowname', { hasText: '페르소나' }).first().getAttribute('aria-expanded');
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+    await openManager(page);
+    const reopenedFold = await page.locator('.pm-manager-pinned .pm-manager-rowname', { hasText: '페르소나' }).first().getAttribute('aria-expanded');
+    expect('the 페르소나 title row starts folded on a new visit', openedFold === 'true' && reopenedFold === 'false', { openedFold, reopenedFold });
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+    expect('0.4.7 scenes raise no console or page errors', errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
@@ -3682,6 +3751,7 @@ try {
     await release043();
     await redesign045();
     await release046();
+    await review047();
 } finally {
     server.close();
 }

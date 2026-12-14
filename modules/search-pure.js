@@ -242,15 +242,15 @@ export function textContains(text, term) {
 
 /* Language detection */
 
-// ko/ja/zh/en by character counts, or null. Kana at a twentieth of the letters means
-// Japanese, which is mostly kanji. Memoised: filters re-ask unchanged bodies per keystroke.
-// Keyed by whole texts, so capped by their length as well as by count.
+// ko/ja/zh/en by weighted character counts (languageOf), or null. Memoised: filters re-ask
+// unchanged bodies per keystroke. Keyed by whole texts, so capped by their length as well as by
+// count.
 const langCache = new Map();
 let langCacheChars = 0;
 export function detectLanguage(text) {
     const s = String(text ?? '');
     if (langCache.has(s)) return langCache.get(s);
-    const answer = detectLanguageUncached(s);
+    const answer = languageOf(scriptCounts(s));
     if (langCache.size > 500 || langCacheChars > CACHE_CHARS) {
         langCache.clear();
         langCacheChars = 0;
@@ -293,17 +293,6 @@ export function stripMarkup(text) {
 
 // A hangul syllable, kana or kanji carries about what three Latin letters do.
 const CJK_LETTER_WEIGHT = 3;
-
-function letterCount(text) {
-    let n = 0;
-    for (let i = 0; i < text.length; i++) {
-        const c = text.charCodeAt(i);
-        if ((c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x3130 && c <= 0x318F) || (c >= 0x3040 && c <= 0x30FF)
-            || (c >= 0x4E00 && c <= 0x9FFF)) n += CJK_LETTER_WEIGHT;
-        else if ((c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)) n++;
-    }
-    return n;
-}
 
 /* Splits a chat into user, reply and greeting (character messages before the user's
    first). System messages, SillyTavern's own text, never count. Each speaker has its own
@@ -350,10 +339,13 @@ function scriptCounts(text) {
     return { hangul, kana, han, latin, letters: hangul + kana + han + latin };
 }
 
-/* Like detectLanguage, but weighing CJK characters as three Latin letters, the unit
-   confidence is measured in; raw counts let a few Latin names outvote a Korean sentence. */
-function sourceLanguage(text) {
-    const { hangul, kana, han, latin, letters } = scriptCounts(text);
+// The letters a text weighs, CJK at three Latin letters each: the unit confidence is measured in.
+const weightedLetters = ({ hangul, kana, han, latin }) => (hangul + kana + han) * CJK_LETTER_WEIGHT + latin;
+
+/* ko/ja/zh/en from scriptCounts, or null, weighing CJK characters as three Latin letters: raw
+   counts let a few Latin names outvote a Korean sentence. Kana at a twentieth of the letters
+   means Japanese, which is mostly kanji. */
+function languageOf({ hangul, kana, han, latin, letters }) {
     if (!letters) return null;
     if (kana > 0 && kana * 20 >= letters) return 'ja';
     const ko = hangul * CJK_LETTER_WEIGHT;
@@ -373,9 +365,10 @@ export function contextLanguage(sources = {}) {
         // Per message, so a stray < in one cannot pair with a > in the next.
         const text = (Array.isArray(raw) ? raw : [raw]).map(stripMarkup).join(' ');
         if (!text.trim()) continue;
-        const letters = letterCount(text);
+        const counts = scriptCounts(text);
+        const letters = weightedLetters(counts);
         if (!letters) continue;
-        const lang = sourceLanguage(text);
+        const lang = languageOf(counts);
         if (!lang) continue;
         const confidence = Math.min(1, letters / FULL_AT[key]);
         scores[lang] = (scores[lang] ?? 0) + weight * confidence;
@@ -394,16 +387,9 @@ export function clearSearchCaches() {
     langCache.clear();
     textCacheChars = 0;
     langCacheChars = 0;
-}
-
-function detectLanguageUncached(s) {
-    const { hangul, kana, han, latin, letters } = scriptCounts(s);
-    if (!letters) return null;
-    if (kana > 0 && kana * 20 >= letters) return 'ja';
-    if (hangul >= kana && hangul >= han && hangul >= latin && hangul > 0) return 'ko';
-    if (han >= latin && han > 0) return 'zh';
-    if (latin > 0) return 'en';
-    return null;
+    lastQuery = null;
+    dpPrev = [];
+    dpCur = [];
 }
 
 /* List paging */

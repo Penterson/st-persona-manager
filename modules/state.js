@@ -159,22 +159,36 @@ function seedDescription(persona, description, makeIdFn, settings) {
     return 0;
 }
 
-// Creates our record for avatarId, seeded from its existing SillyTavern description.
-function createRecord(ctx, root, avatarId) {
+// Creates our record for avatarId, seeded from its existing SillyTavern description. mode, when
+// given, replaces settings.adoptSplitMode for this one record.
+function createRecord(ctx, root, avatarId, mode) {
+    const settings = mode ? { ...root.settings, adoptSplitMode: mode } : root.settings;
     const persona = ensurePersona(root, avatarId, ctx.uuidv4);
     const description = ctx.powerUserSettings?.persona_descriptions?.[avatarId]?.description ?? '';
-    const filled = seedDescription(persona, description, ctx.uuidv4, root.settings);
-    markComposed(persona, description);
+    const filled = seedDescription(persona, description, ctx.uuidv4, settings);
     // A birth log line keeps the pruner off, as it cannot see renamed or reordered sections.
     const detail = filled ? STRINGS.manager.logDetails.importedSplit(filled) : STRINGS.manager.logDetails.imported;
     addLog(persona, 'import', detail, Date.now());
-    ctx.saveSettingsDebounced();
+    /* 'defaults' moves the text under the shipped titles and reorders it (adoptModeResults says
+       so). SillyTavern gets that text now: marked as written while still holding the old one, the
+       next unrelated save (a tag) rewrote the prompt unannounced, and an edit in SillyTavern's box
+       found none of the new titles to split along. */
+    const active = settings?.adoptSplitMode === 'defaults' ? resolveActive(ctx) : null;
+    if (active && !active.ambiguous && !sameText(compose(persona).text, description)) {
+        writeDescription(ctx, avatarId, persona, active.avatar);
+    } else {
+        markComposed(persona, description);
+        ctx.saveSettingsDebounced();
+    }
     return persona;
 }
 
 // A log line on the avatar's record, if it still has one, saved.
 export function logFor(avatarId, kind, detail) {
-    const persona = getPersona(getRoot(), avatarId);
+    const root = getRoot();
+    // A newer build's root is a copy (store.js futureView): a line added there is never stored.
+    if (!root || root.readOnly) return;
+    const persona = getPersona(root, avatarId);
     if (!persona) return;
     addLog(persona, kind, detail, Date.now());
     provider()?.saveSettingsDebounced?.();
@@ -315,12 +329,13 @@ function writableRootFor(ctx, avatarId) {
     return Object.hasOwn(ctx.powerUserSettings?.personas ?? {}, avatarId) ? root : null;
 }
 
-// adopt() for any persona SillyTavern knows, not only the active one (the manager picker).
-export function adoptFor(avatarId) {
+// adopt() for any persona SillyTavern knows, not only the active one (the manager picker). mode
+// overrides the stored adopt mode for a record made on the way to something else (a bulk tag).
+export function adoptFor(avatarId, { mode } = {}) {
     const ctx = provider();
     const root = ctx ? writableRootFor(ctx, avatarId) : null;
     if (!root) return null;
-    return getPersona(root, avatarId) || createRecord(ctx, root, avatarId);
+    return getPersona(root, avatarId) || createRecord(ctx, root, avatarId, mode);
 }
 
 // Composes and stores any persona, pinned by argument; SillyTavern's prompt field is written
@@ -344,18 +359,21 @@ export function saveAndComposeFor(avatarId, { write = true, outside = 'keep', fo
 // is skipped).
 export function applyAbsorb(root, persona, plan, now, force = false) {
     const changed = [];
+    let grew = false;
     for (const write of plan.writes) {
         const section = findSection(persona, write.sectionId);
         const variant = section ? liveVariant(persona, section) : null;
         if (!variant || (variant.text ?? '') === write.text) continue;
         // A function decides per changed choice (the automatic pass).
         const forced = typeof force === 'function' ? !!force(variant.id) : force;
-        snapshot(persona, variant.id, variant.text ?? '', now, root.settings, { force: forced });
+        if (snapshot(persona, variant.id, variant.text ?? '', now, root.settings, { force: forced })) grew = true;
         variant.text = write.text;
         variant.updatedAt = now;
         changed.push(section.name ?? '');
     }
-    capHistory(root, root.settings, now);
+    // The caps measure every persona's history: run only when it grew, not on every typing pause
+    // the automatic pass takes in.
+    if (grew) capHistory(root, root.settings, now);
     return changed;
 }
 

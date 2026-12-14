@@ -83,9 +83,9 @@ export function shouldSelfCorrect({ needsDrop, elapsedMs, foreignOpen } = {}) {
 // is false when the outside text cannot be divided over the items (planAbsorb refused).
 export function divergedActions(writable, absorbable = true) {
     return [
-        { key: 'revert', label: STRINGS.quick.divergeRevert, mutates: true, enabled: !!writable },
-        { key: 'absorb', label: STRINGS.quick.divergeAbsorb, mutates: true, enabled: !!writable && !!absorbable },
-        { key: 'later', label: STRINGS.quick.divergeLater, mutates: false, enabled: true },
+        { key: 'revert', label: STRINGS.quick.divergeRevert, enabled: !!writable },
+        { key: 'absorb', label: STRINGS.quick.divergeAbsorb, enabled: !!writable && !!absorbable },
+        { key: 'later', label: STRINGS.quick.divergeLater, enabled: true },
     ];
 }
 
@@ -198,8 +198,6 @@ export function namesForQuestion(names, shown = 3, more = n => `+${n}`) {
     return `${list.slice(0, shown).join(', ')} ${more(list.length - shown)}`;
 }
 
-// Whether our data may be written at all: not while the active persona is ambiguous or the root is
-// a newer build's. Writes not tied to one persona (labels, settings) check only this.
 /* Whether a toast repeats one shown at most windowMs ago, of the same kind and text: repeats
    stacked up and covered the manager's top row. shown (kind and text -> when) is the caller's;
    an entry lasts from the toast that was shown, so a steady repeat shows one per window. */
@@ -213,6 +211,8 @@ export function toastRepeated(shown, kind, message, now, windowMs = TOAST_REPEAT
     return false;
 }
 
+// Whether our data may be written at all: not while the active persona is ambiguous or the root is
+// a newer build's. Writes not tied to one persona (labels, settings) check only this.
 export function rosterWritable(s) {
     return !!s && !s.ambiguous && !s.readOnly;
 }
@@ -399,9 +399,6 @@ export function rosterVersionLine(persona, { count, names } = {}) {
     return { badge, line };
 }
 
-// The name this persona should carry in the chat's language, or null to leave it. Never one
-// another persona has: duplicate names make the active persona unknowable and block every
-// write. The current name is read from personas by avatar, never from a possibly stale caller.
 /* Whether auto-naming could change anything: some per-language name is registered and differs
    from the name in use. Asked first, so a persona without such a name never has its chat read. */
 export function autoNameMayApply(persona, currentName) {
@@ -410,6 +407,9 @@ export function autoNameMayApply(persona, currentName) {
     return Object.values(names).some(name => typeof name === 'string' && name.trim() !== '' && name.trim() !== currentName);
 }
 
+// The name this persona should carry in the chat's language, or null to leave it. Never one
+// another persona has: duplicate names make the active persona unknowable and block every
+// write. The current name is read from personas by avatar, never from a possibly stale caller.
 export function pickAutoName({ persona, lang, avatar, personas } = {}) {
     if (!lang || !avatar) return null;
     const wanted = persona?.names?.[lang];
