@@ -30,6 +30,14 @@ export function linesOf(text) {
     return String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
 }
 
+// A line as comparisons read it, without its trailing spaces. No pattern: one takes seconds on a
+// long run of spaces.
+export function lineKey(line) {
+    let end = line.length;
+    while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) end--;
+    return line.slice(0, end);
+}
+
 // No master "enabled" flag: SillyTavern's extension manager owns that.
 export const DEFAULT_SETTINGS = Object.freeze({
     showQuickBar: true,
@@ -90,22 +98,28 @@ export function makeId(makeIdFn) {
     return `pm-${Date.now().toString(36)}-${(++fallbackCounter).toString(36)}`;
 }
 
-const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+export const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 
-// Containers every reader iterates. Arrays are refused where an object is expected, since
-// JSON.stringify drops an array's named keys.
+// The list, without entries that are no record: every reader asks each for its id or name.
+const records = list => (list.every(isPlainObject) ? list : list.filter(isPlainObject));
+
+const PERSONA_LISTS = Object.freeze(['sections', 'versions', 'tags', 'log']);
+const PERSONA_MAPS = Object.freeze(['variants', 'activePicks', 'history', 'names']);
+
+// Containers every reader iterates, on every read, so no screen needs to check for one. Arrays are
+// refused where an object is expected, since JSON.stringify drops an array's named keys.
 function backfillContainers(root) {
     if (!isPlainObject(root.settings)) root.settings = {};
     if (!isPlainObject(root.personas)) root.personas = {};
-    if (!Array.isArray(root.labels)) root.labels = [];
     if (!isPlainObject(root.lastUsed)) root.lastUsed = {};
+    root.labels = records(Array.isArray(root.labels) ? root.labels : []);
+    for (const label of root.labels) if (!Array.isArray(label.members)) label.members = [];
     for (const persona of Object.values(root.personas)) {
         if (!persona || typeof persona !== 'object') continue;
-        if (!Array.isArray(persona.tags)) persona.tags = [];
-        if (!Array.isArray(persona.versions)) persona.versions = [];
-        for (const version of persona.versions) {
-            if (version && typeof version === 'object' && !Array.isArray(version.tags)) version.tags = [];
-        }
+        for (const key of PERSONA_LISTS) if (!Array.isArray(persona[key])) persona[key] = [];
+        for (const key of PERSONA_MAPS) if (!isPlainObject(persona[key])) persona[key] = {};
+        persona.versions = records(persona.versions);
+        for (const version of persona.versions) if (!Array.isArray(version.tags)) version.tags = [];
     }
 }
 
@@ -119,22 +133,20 @@ function futureView(stored) {
     let view;
     try { view = structuredClone(stored); } catch { view = JSON.parse(JSON.stringify(stored)); }
     backfillContainers(view);
+    // Only in the copy, so a choice this build does not know shows as its default and stays stored.
+    normalizeSettings(view.settings);
     view.readOnly = true;
     futureViews.set(stored, view);
     return view;
 }
 
 function backfillVersionPicks(persona) {
-    if (!persona || typeof persona !== 'object') return;
-    if (!Array.isArray(persona.sections) || !Array.isArray(persona.versions)) return;
-    const live = persona.activePicks && typeof persona.activePicks === 'object' ? persona.activePicks : {};
     for (const version of persona.versions) {
-        if (!version || typeof version !== 'object') continue;
         if (!version.picks || typeof version.picks !== 'object') version.picks = {};
         for (const section of persona.sections) {
             const id = section?.id;
             if (typeof id !== 'string' || Object.hasOwn(version.picks, id)) continue;
-            if (typeof live[id] === 'string') version.picks[id] = live[id];
+            if (typeof persona.activePicks[id] === 'string') version.picks[id] = persona.activePicks[id];
         }
     }
 }
@@ -160,7 +172,6 @@ export function migrate(root) {
         const backup = persona.avatarBackup;
         if (backup !== null && (typeof backup !== 'object' || typeof backup?.label !== 'string')) persona.avatarBackup = null;
         for (const version of persona.versions) {
-            if (!version || typeof version !== 'object') continue;
             if ('avatarCrop' in version) version.avatarCrop = validCrop(version.avatarCrop);
             if (version.avatarAsset !== null && typeof version.avatarAsset !== 'string') version.avatarAsset = null;
         }
@@ -185,17 +196,11 @@ export function migrate(root) {
         }
         delete root.settings.autoSplitOnAdopt;
     }
-    if (Object.hasOwn(root.settings, 'adoptSplitMode') && !ADOPT_MODES.includes(root.settings.adoptSplitMode)) {
-        delete root.settings.adoptSplitMode;
-    }
     // 'own' shipped as the default up to 0.3.9 and was saved into every root, so a stored 'own'
     // without this marker says nothing about the user; it takes the new default once.
     if (root.settings.adoptDefault !== 'whole') {
         if (root.settings.adoptSplitMode === 'own') delete root.settings.adoptSplitMode;
         root.settings.adoptDefault = 'whole';
-    }
-    for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
-        if (!Object.hasOwn(root.settings, k)) root.settings[k] = v;
     }
     // On every read, so a value stored by an older build or by hand is fixed before a screen
     // shows it (and saved with the next save).
@@ -280,18 +285,11 @@ export function normalizeSetting(key, value) {
     return value;
 }
 
-// Holds every stored setting the defaults name to its allowed values; answers how many changed.
-export function normalizeSettings(settings) {
-    if (!settings || typeof settings !== 'object') return 0;
-    let changed = 0;
-    for (const key of Object.keys(DEFAULT_SETTINGS)) {
-        if (!Object.hasOwn(settings, key)) continue;
-        const next = normalizeSetting(key, settings[key]);
-        if (Object.is(next, settings[key])) continue;
-        settings[key] = next;
-        changed++;
+// Every setting the defaults name: a missing one filled in, a stored one held to its allowed values.
+function normalizeSettings(settings) {
+    for (const [key, fallback] of Object.entries(DEFAULT_SETTINGS)) {
+        settings[key] = Object.hasOwn(settings, key) ? normalizeSetting(key, settings[key]) : fallback;
     }
-    return changed;
 }
 
 export function makeDefaultPersona(makeIdFn, headingFormat) {
@@ -300,7 +298,7 @@ export function makeDefaultPersona(makeIdFn, headingFormat) {
         activeVersionId: null, activePicks: {},
         // 'none' unless the user set another default, so adopting never changes the prompt.
         headingFormat: HEADING_FORMATS.includes(headingFormat) ? headingFormat : 'none',
-        history: {}, log: [], assets: {},
+        history: {}, log: [],
         assetFolderKey: null,
         // Fingerprint of what SillyTavern was last given; null is the empty text.
         composedSig: null,
@@ -326,9 +324,7 @@ export function appendSection(persona, section, makeIdFn, text, updatedAt) {
 
 // A new item is picked in every saved version too, or applying an older version drops its text.
 export function pickInEveryVersion(persona, sectionId, variantId) {
-    for (const version of Array.isArray(persona?.versions) ? persona.versions : []) {
-        if (version && typeof version === 'object') version.picks = { ...(version.picks ?? {}), [sectionId]: variantId };
-    }
+    for (const version of persona.versions ?? []) version.picks = { ...(version.picks ?? {}), [sectionId]: variantId };
 }
 
 export function getPersona(root, avatarId) {
@@ -392,7 +388,6 @@ export function ensurePersona(root, avatarId, makeIdFn) {
 
 export function isEmptyPersona(p) {
     if (!p) return true;
-    if (Object.keys(p.assets ?? {}).length) return false;
     if ((p.versions ?? []).length) return false;
     if ((p.log ?? []).length) return false;
     // Tags, names and pictures are user work that lives nowhere else.

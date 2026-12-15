@@ -34,19 +34,6 @@ test('the module scan actually reads the modules', () => {
     assert.ok(leafKeys(STRINGS).length > 500);
 });
 
-test('quickbar.js: a chat-scope rename to the name the list already holds catches name1 up', () => {
-    const text = source('modules/quickbar.js');
-    const start = text.indexOf('async function applyPersonaNameNow');
-    const body = text.slice(start, text.indexOf('\nasync function', start + 10));
-    const same = body.indexOf('if (previous === name) {');
-    assert.ok(same > 0, 'the early exit is a block now');
-    const block = body.slice(same, body.indexOf('// The duplicate-name rule'));
-    // Unchanged only when nothing is left to do; otherwise the switch runs with no map write.
-    assert.match(block, /!toChat \|\| \(getState\(\)\?\.avatar \?\? null\) !== avatar \|\| ctx\.name1 === name/);
-    assert.match(block, /await switchPersona\(avatar, name, \{ quiet, announce: false \}\)/);
-    assert.ok(!block.includes('personas[avatar] ='), 'no map write, so nothing to roll back');
-});
-
 test('the import hold has its own banner text in both screens', () => {
     const quick = source('modules/quickbar.js');
     const manager = source('modules/manager.js');

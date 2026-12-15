@@ -6,7 +6,7 @@ import {
 import {
     resolveAvatar, findDuplicateNames, loadPreciseApi, freshContext, selectedAvatarFromDom,
 } from './ctx.js';
-import { writeDescription, hasDiverged, compose, markComposed, baselineSignature, planAbsorb } from './compose.js';
+import { writeDescription, hasDiverged, compose, markComposed, baselineSignature, planAbsorb, saysTheSame } from './compose.js';
 import { addLog, snapshot, capHistory } from './history.js';
 import { splitDescription, seedFromSplit, splitOwnSections, seedOwnSections, sameText } from './classify.js';
 import { STRINGS } from './strings.js';
@@ -36,6 +36,7 @@ export function resetState() {
     cache = null;
     autoRefusal = null;
     autoAbsorbAt.clear();
+    filledRun = null;
     clearSearchCaches();
 }
 
@@ -130,7 +131,7 @@ export function refresh() {
 /* Seeds a record per settings.adoptSplitMode ('own' keeps the description's own sections only if
    they compose back to the same text); returns items filled, 0 when it went in whole. */
 function seedDescription(persona, description, makeIdFn, settings) {
-    const mode = ADOPT_MODES.includes(settings?.adoptSplitMode) ? settings.adoptSplitMode : 'whole';
+    const mode = settings.adoptSplitMode;
     if (mode === 'own') {
         const own = splitOwnSections(description);
         if (own) {
@@ -146,7 +147,7 @@ function seedDescription(persona, description, makeIdFn, settings) {
     const split = mode === 'defaults'
         ? splitDescription(description, persona.sections.map(section => section.name))
         : null;
-    if (split) return seedFromSplit(persona, split, makeIdFn, settings?.defaultHeadingFormat);
+    if (split) return seedFromSplit(persona, split, makeIdFn, settings.defaultHeadingFormat);
     if (mode !== 'defaults') {
         // One untitled 전문 item in place of the shipped names, so no heading format prints a title
         // over it: the description stays exactly as written.
@@ -176,7 +177,7 @@ function createRecord(ctx, root, avatarId, mode) {
        so). SillyTavern gets that text now: marked as written while still holding the old one, the
        next unrelated save (a tag) rewrote the prompt unannounced, and an edit in SillyTavern's box
        found none of the new titles to split along. */
-    const active = settings?.adoptSplitMode === 'defaults' ? resolveActive(ctx) : null;
+    const active = settings.adoptSplitMode === 'defaults' ? resolveActive(ctx) : null;
     if (active && !active.ambiguous && !sameText(compose(persona).text, description)) {
         writeDescription(ctx, avatarId, persona, active.avatar);
     } else {
@@ -253,13 +254,14 @@ function keepDescription(ctx, persona) {
 const unchangedSinceWrite = persona => textSignature(compose(persona).text) === baselineSignature(persona);
 
 /* A keep kind claims the text did not change, so it is checked: a changed composition is
-   written unless an outside edit is pending. Equal line for line (sameText) is unchanged. */
+   written unless an outside edit is pending. A text taken in from SillyTavern's box may hold its
+   titles differently (an emptied item's title left standing, a line typed above the title); while
+   its bodies are the items' it stays as typed, until an item itself changes. */
 function mustWrite(ctx, avatarId, persona, write) {
     if (write) return true;
     if (unchangedSinceWrite(persona)) return false;
     if (hasDiverged(ctx, avatarId, persona)) return false;
-    const current = ctx.powerUserSettings?.persona_descriptions?.[avatarId]?.description ?? '';
-    return !sameText(compose(persona).text, current);
+    return !saysTheSame(persona, ctx.powerUserSettings?.persona_descriptions?.[avatarId]?.description ?? '');
 }
 
 /* While an outside edit is pending, a write that would only restore what SillyTavern was last
@@ -316,11 +318,11 @@ export function saveAndCompose(expectedAvatar, { write = true, outside = 'keep',
     if (active.ambiguous) return null;
     // The editor may have been opened on one persona and saved after a switch.
     if (expectedAvatar !== undefined && expectedAvatar !== null && expectedAvatar !== s.avatar) {
-        return { ok: false, reason: 'persona-changed', expected: expectedAvatar, actual: s.avatar };
+        return { ok: false, reason: 'persona-changed' };
     }
     // The cache itself may have fallen behind, unnoticed upstream.
     if (active.avatar !== s.avatar) {
-        return { ok: false, reason: 'persona-changed', expected: s.avatar, actual: active.avatar };
+        return { ok: false, reason: 'persona-changed' };
     }
     return writeOrKeep(ctx, s.avatar, s.persona, active.avatar, { write, outside, force });
 }
@@ -368,7 +370,7 @@ export function applyAbsorb(root, persona, plan, now, force = false) {
         const variant = section ? liveVariant(persona, section) : null;
         if (!variant || (variant.text ?? '') === write.text) continue;
         // A function decides per changed choice (the automatic pass).
-        const forced = typeof force === 'function' ? !!force(variant.id) : force;
+        const forced = typeof force === 'function' ? !!force(variant, write.text) : force;
         if (snapshot(persona, variant.id, variant.text ?? '', now, root.settings, { force: forced })) grew = true;
         variant.text = write.text;
         variant.updatedAt = now;
@@ -385,8 +387,28 @@ export function applyAbsorb(root, persona, plan, now, force = false) {
    opens. It holds only while that text is still the one in SillyTavern's box: a revert or a new
    edit ends it before the next pass runs. */
 let autoRefusal = null;
-// Per choice, when the automatic pass last wrote into it: the typing run in SillyTavern's box.
+// Per choice, when the automatic pass last wrote into it and what: the typing run in SillyTavern's box.
 const autoAbsorbAt = new Map();
+/* A title typed halfway: an item's name and a colon alone on a line give that empty item the text under
+   it, and the line finished as a fact (name: text) is no title any more, which alone reads as a title
+   removed and would have this and every later edit refused. So the bodies from before a pass filled an empty
+   item are kept while only this pass writes them, and the text is divided from those again. after:
+   the bodies that pass left, as JSON. */
+let filledRun = null;
+const liveBodies = persona => (persona.sections ?? []).map(section => [section.id, liveVariant(persona, section)?.text ?? null]);
+
+function planFromBefore(persona, before, text) {
+    const bodies = new Map(before);
+    const variants = Object.fromEntries((persona.sections ?? []).map(section => {
+        const variant = liveVariant(persona, section);
+        return [section.id, variant ? [{ ...variant, text: bodies.get(section.id) ?? '' }] : []];
+    }));
+    const plan = planAbsorb({ ...persona, variants }, text);
+    if (!plan.ok) return plan;
+    const written = new Map(plan.writes.map(write => [write.sectionId, write.text]));
+    return { ok: true, writes: before.filter(([, body]) => body !== null).map(([sectionId, body]) => ({ sectionId, text: written.get(sectionId) ?? body })) };
+}
+
 const refusalKey = refusal => (refusal ? `${refusal.avatar}\u0000${refusal.sig}` : '');
 
 export function autoAbsorbRefused(avatar) {
@@ -413,7 +435,7 @@ export function autoAbsorbOutside() {
     const ctx = provider();
     if (!ctx) return null;
     const root = getRoot();
-    if (!root || root.readOnly || root.settings?.autoAbsorbOutside === false) return null;
+    if (!root || root.readOnly || !root.settings.autoAbsorbOutside) return null;
     const active = resolveActive(ctx);
     if (active.ambiguous || !active.avatar) return null;
     const persona = getPersona(root, active.avatar);
@@ -429,19 +451,31 @@ export function autoAbsorbOutside() {
         }
         delete persona.absorbHoldSig;
     }
-    const plan = planAbsorb(persona, text);
+    const bodies = liveBodies(persona);
+    const run = filledRun?.avatar === active.avatar && filledRun.after === JSON.stringify(bodies) ? filledRun : null;
+    let plan = planAbsorb(persona, text);
+    let before = run?.before ?? null;
+    if (!plan.ok && run) {
+        const again = planFromBefore(persona, run.before, text);
+        if (again.ok) plan = again;
+    }
     if (!plan.ok) { autoRefusal = { avatar: active.avatar, sig: textSignature(text) }; return plan; }
     autoRefusal = null;
+    const blank = new Set(bodies.filter(([, body]) => !(body ?? '').trim()).map(([sectionId]) => sectionId));
+    if (!before && plan.writes.some(write => blank.has(write.sectionId) && write.text.trim())) before = bodies;
     const now = Date.now();
     /* The first absorb of a typing run forces the snapshot: the merge window counts from the last
        snapshot of any origin, so a body saved in the manager minutes ago would be replaced with
        no copy kept. Later ones in the run merge as before. */
-    const windowMs = (root.settings?.historyCoalesceMinutes ?? 0) * 60_000;
-    const changed = applyAbsorb(root, persona, plan, now, variantId => {
-        const running = now - (autoAbsorbAt.get(variantId) ?? -Infinity) < windowMs;
-        autoAbsorbAt.set(variantId, now);
+    const windowMs = root.settings.historyCoalesceMinutes * 60_000;
+    const changed = applyAbsorb(root, persona, plan, now, (variant, next) => {
+        // A body this pass did not write itself was saved elsewhere since: that ends the run.
+        const last = autoAbsorbAt.get(variant.id);
+        const running = !!last && now - last.at < windowMs && last.text === variant.text;
+        autoAbsorbAt.set(variant.id, { at: now, text: next });
         return !running;
     });
+    filledRun = before ? { avatar: active.avatar, before, after: JSON.stringify(liveBodies(persona)) } : null;
     if (changed.length) addLog(persona, 'diverge-auto', changed.join(', '), now);
     markComposed(persona, text);
     ctx.saveSettingsDebounced?.();

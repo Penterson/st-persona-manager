@@ -7,12 +7,12 @@ import {
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import { tokensOf } from './tokens.js';
-import { compose, planAbsorb } from './compose.js';
+import { compose, planAbsorb, hasDiverged } from './compose.js';
 import { addLog } from './history.js';
-import { toggleMember, SORT_KEYS } from './roster.js';
+import { toggleMember, leaveGroups, SORT_KEYS } from './roster.js';
 import {
     pickPersonaCommand, pickApplicable, quoteArg, COMMAND_PARSER_FLAGS, commandSafeKey, commandSafeText, describeSelection, waitFor, schedulerTurn, divergedActions,
-    buildRosterView, sortLabel, versionApplicable, versionAlreadyApplied, NAME_LANGUAGES,
+    buildRosterView, versionApplicable, versionAlreadyApplied, NAME_LANGUAGES,
     popupVerdict, shouldSelfCorrect, POPUP_STUCK_MS, POPUP_STUCK_CHECKS, rosterVersionLine,
     pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable, chatIsOpen, switchPlan, switchLanded,
     planPersonaDelete, namesForQuestion, CREATE_WAIT_TURNS, nextVersionName, keyShadowed,
@@ -22,7 +22,7 @@ import { STRINGS } from './strings.js';
 import {
     missingSignature, addTag, removeTag, tagsAcross, boundAsset, bindingIsExact, pictureSettled,
     renameVersionIn, duplicateVersionIn, overwriteVersionPicks, dropVersionFrom, moveVersion, addVersion,
-    armUndo, peekUndo, clearUndo, undoShape, applyUndo, setPick,
+    armUndo, peekUndo, clearUndo, undoShape, applyUndo, setPick, nameApplyUnchanged,
 } from './manager-pure.js';
 import { applyBoundImage, withToken, pendingImageKey, resetBackupSession } from './assets.js';
 import { validCrop, writtenKey } from './framing.js';
@@ -32,7 +32,7 @@ import {
     el, runCleanups, blockDrawerClose, isComposingKey, makeRowActivatable, checkMark,
     bannerOf as sharedBanner, frameTask, button, disable, imagePool, selectOf,
     checkRow, newGroupRow, showHost, openHost, closeHost, trackViewport, typingHold, fieldSnapshot,
-    restoreField, focusMarked, track, debounced, viewportFit, typingRoom, pressedInside, afterGesture,
+    restoreField, focusMarked, track, debounced, viewportFit, typingRoom, pressedInside, afterGesture, keepingFocus,
     copyText, asCopyIcon,
 } from './dom.js';
 
@@ -62,7 +62,7 @@ let selectedAvatars = [];
 // What the persona list drew after every filter and the page cut: select-all covers this.
 let rosterVisible = [];
 // One redraw per frame, and none while the user is typing.
-const drawTask = frameTask(() => drawPanel());
+const drawTask = frameTask(() => keepingFocus(document.getElementById(PANEL_ID), drawPanel));
 const drawHold = typingHold(scheduleDraw);
 // The empty-item set last toasted, as a string (see reportCommit).
 let lastMissing = null;
@@ -103,9 +103,10 @@ export function importHeld(persona, avatar) {
    the persona in use when which one that is cannot be told. */
 export function storedDescription(avatar) {
     if (!avatar) return '';
-    const s = getState();
+    // Asked live: our state lags a switch under way, and the field is the next persona's by then.
+    const { avatar: active, ambiguous } = activeNow();
     const live = freshContext()?.powerUserSettings?.persona_description;
-    if (s && !s.ambiguous && s.avatar === avatar && typeof live === 'string') return live;
+    if (!ambiguous && active === avatar && typeof live === 'string') return live;
     return archivedDescription(avatar);
 }
 
@@ -251,8 +252,7 @@ export function applyShapeClass(node) {
     if (!node) return;
     // The kept state's settings (the stored object itself): a fresh root read migrated the whole
     // tree on every draw and icon repaint.
-    const stored = (getState()?.settings ?? getRoot()?.settings)?.rosterTileShape;
-    const shape = TILE_SHAPES.includes(stored) ? stored : 'circle';
+    const shape = getState()?.settings.rosterTileShape ?? TILE_SHAPES[0];
     for (const known of TILE_SHAPES) node.classList.toggle(`pm-tileshape-${known}`, known === shape);
 }
 
@@ -292,7 +292,7 @@ function attentionOf(s) {
     if (!s) return null;
     if (s.readOnly) return 'readOnly';
     if (s.ambiguous) return 'ambiguous';
-    if (s.diverged && (s.settings?.autoAbsorbOutside === false || autoAbsorbRefused(s.avatar))) return 'diverged';
+    if (s.diverged && (!s.settings.autoAbsorbOutside || autoAbsorbRefused(s.avatar))) return 'diverged';
     return null;
 }
 
@@ -300,7 +300,7 @@ function syncButton() {
     const ctx = freshContext();
     const s = getState();
     const existing = document.getElementById(BUTTON_ID);
-    if (s && s.settings?.showQuickBar === false) {
+    if (s && !s.settings.showQuickBar) {
         // Only an open panel: closePanel releases the toast container, even from the manager.
         if (isPanelOpen()) closePanel();
         existing?.remove();
@@ -372,7 +372,7 @@ export function openPanel() {
     // blockDrawerClose only stops propagation; this same-node listener still runs.
     backdrop.addEventListener('click', () => closePanel());
 
-    openHost(HOST_ID, 'pm-quickbar-host', [backdrop, panel], closePanel, panelCleanups);
+    openHost(HOST_ID, 'pm-quickbar-host', [backdrop, panel], closePanel);
     drawPanel();
     panelFit.fit();
     trackViewport(panelCleanups, panelFit.schedule);
@@ -551,7 +551,7 @@ async function afterAsking(ask, act) {
     const answer = await ask(s);
     if (answer === null || answer === false) return;
     const after = guardAvatar(s.avatar);
-    if (after?.persona) act(after.persona, answer);
+    if (after?.persona) act(after.persona, answer, after);
 }
 
 // force defaults on for a version apply: with an outside edit pending, state.js keeps
@@ -758,14 +758,19 @@ function popupContent(message) {
 // A popup that throws (a SillyTavern build whose popup fails) is answered as a cancel and said,
 // so the caller stops before writing instead of failing halfway.
 async function popupAnswer(start) {
+    questionsUp++;
     try {
         return await runPopup(start);
     } catch (e) {
         console.warn(`[${MODULE_NAME}] popup failed`, e);
         notify('error', STRINGS.common.popupFailed);
         return undefined;
-    }
+    } finally { questionsUp--; }
 }
+
+// Whether a question of ours waits for its answer: the screen it was asked on must stay until then.
+let questionsUp = 0;
+export const questionUp = () => questionsUp > 0;
 
 export async function askConfirm(message) {
     // POPUP_TYPE's member names are not guaranteed, so they are checked at runtime.
@@ -828,40 +833,101 @@ export async function askName(message, initial) {
     return null;
 }
 
-// The version is looked up on the persona written to, never carried over: its picks
-// on another persona would replace that one's variant ids and empty its text.
-function applyVersion(versionId) {
-    const after = guardAvatar();
-    if (!after?.persona) return;
-    const startAvatar = after.avatar;
-    // Asked of the persona actually written to; a matching avatar is not enough.
-    if (!versionApplicable(after.persona, versionId)) {
-        notify('error', STRINGS.common.versionNotApplicable);
-        return;
-    }
-    // A repeat tap on the applied row does nothing, also while its picture uploads,
-    // unless an outside edit is pending: applying puts the version's text back.
-    if (!after.diverged && versionAlreadyApplied(after.persona, versionId)
-        && pictureSettled(after.persona, versionId, pendingImageKey(startAvatar))) return;
-    const version = findVersion(after.persona, versionId);
-    // The picture follows only an accepted write: otherwise the avatar would show a
-    // combination the prompt lacks, and the one pre-overwrite backup would be spent.
-    if (!applyVersionKeepingCombo(startAvatar, after.persona, version, () => commit('version-apply', version.name ?? ''))) return;
-    void runBoundImageFromPanel(startAvatar, versionId);
+/* What can be done to a persona's versions, the same on both screens, given the screen's own ways: guard() answers the state with a persona to write to, or says why not and answers nothing;
+   ask(question, act) asks, then runs act(persona, answer, state) on the persona as it stands after
+   the answer; commit(kind, detail) saves and answers whether the save was accepted; redraw().
+   A version is looked up on the persona written to, never carried over: its picks on another
+   persona would replace that one's variant ids and empty its text. */
+export function versionActions({ guard, ask, commit: save, redraw }) {
+    const uuid = () => freshContext()?.uuidv4;
+    const nameOf = (persona, id) => findVersion(persona, id)?.name ?? '';
+    const gone = () => { notify('error', STRINGS.manager.versionGone); redraw(); };
+    return {
+        // Answers whether the version went on. Its picture follows only then (the caller's, as each
+        // screen knows the folder its own way): otherwise the avatar would show a combination the
+        // prompt lacks, and the one pre-overwrite backup would be spent.
+        apply(id) {
+            const s = guard();
+            if (!s?.persona) return false;
+            if (!versionApplicable(s.persona, id)) { notify('error', STRINGS.common.versionNotApplicable); return false; }
+            // A repeat tap on the applied version does nothing, also while its picture uploads,
+            // unless an outside edit is pending: applying puts the version's text back.
+            if (!hasDiverged(freshContext(), s.avatar, s.persona) && versionAlreadyApplied(s.persona, id)
+                && pictureSettled(s.persona, id, pendingImageKey(s.avatar))) return false;
+            const version = findVersion(s.persona, id);
+            return applyVersionKeepingCombo(s.avatar, s.persona, version, () => save('version-apply', version.name ?? ''));
+        },
+        // The unsaved combination the last apply replaced, put back. Written as a version apply,
+        // forced, so an outside edit waiting is kept as a choice the same way. The picture stays.
+        restorePrevious() {
+            const s = guard();
+            if (!s?.persona) return;
+            const combo = peekCombo(s.avatar);
+            if (!combo) { redraw(); return; }
+            const result = restoreCombo(s.persona, combo, () => save('version-apply', combo.label));
+            if (result === 'gone') { notify('warning', STRINGS.common.restoreGone); redraw(); }
+            else if (result) notify('success', STRINGS.common.restoreDone);
+        },
+        add() {
+            return ask(s => askName(STRINGS.common.newVersionName, nextVersionName(s.persona)), (persona, name) => {
+                save('version-create', addVersion(persona, name, uuid(), Date.now()).name);
+            });
+        },
+        rename(id) {
+            return ask(s => askName(STRINGS.manager.versionName, nameOf(s.persona, id)), (persona, name) => {
+                const version = renameVersionIn(persona, id, name, Date.now());
+                if (version) save('version-rename', version.name);
+                else gone();
+            });
+        },
+        overwrite(id) {
+            return ask(s => askConfirm(STRINGS.manager.confirmOverwriteVersion(nameOf(s.persona, id))), persona => {
+                const version = overwriteVersionPicks(persona, id, Date.now());
+                if (version) save('version-overwrite', version.name ?? '');
+                else gone();
+            });
+        },
+        // Answers the copy.
+        duplicate(id) {
+            const s = guard();
+            if (!s?.persona) return null;
+            const copy = duplicateVersionIn(s.persona, id, uuid(), Date.now());
+            if (copy) save('version-duplicate', copy.name);
+            else gone();
+            return copy;
+        },
+        // List order only; no prompt reads it.
+        move(id, delta) {
+            const s = guard();
+            if (s?.persona && moveVersion(s.persona, id, delta)) save('version-move', nameOf(s.persona, id));
+        },
+        // A version delete never writes the description, so no outside edit is copied by it, and its
+        // undo is always offered.
+        remove(id) {
+            return ask(s => askConfirm(STRINGS.manager.confirmDropVersion(nameOf(s.persona, id))), (persona, _, s) => {
+                const before = JSON.stringify(persona);
+                const name = nameOf(persona, id);
+                if (!dropVersionFrom(persona, id)) { gone(); return; }
+                if (save('version-delete', name)) armUndo(s.avatar, STRINGS.manager.undoLabels.version(name), before, undoShape(persona), 'version');
+            });
+        },
+    };
 }
 
-// Puts back the unsaved combination the last version apply replaced. Written as a version apply,
-// forced, so an outside edit waiting is kept as a choice the same way. The picture stays.
-function restorePrevious() {
-    const s = guardAvatar();
-    if (!s?.persona) return;
-    const combo = peekCombo(s.avatar);
-    if (!combo) { scheduleDraw(); return; }
-    const result = restoreCombo(s.persona, combo, () => commit('version-apply', combo.label));
-    if (result === 'gone') {
-        notify('warning', STRINGS.common.restoreGone);
-        scheduleDraw();
-    } else if (result) notify('success', STRINGS.common.restoreDone);
+const versions = versionActions({
+    guard: () => guardAvatar(),
+    ask: afterAsking,
+    commit(kind, detail) {
+        // The open tools go with their version: taken back, it would return with them open.
+        if (kind === 'version-delete') versionToolsAt = null;
+        return commit(kind, detail);
+    },
+    redraw: scheduleDraw,
+});
+
+function applyVersion(versionId) {
+    const avatar = panelAvatar;
+    if (versions.apply(versionId)) void runBoundImageFromPanel(avatar, versionId);
 }
 
 /* The per-version image write, shared by both screens; only the messages live in the
@@ -944,12 +1010,6 @@ async function runBoundImageFromPanel(avatarId, versionId) {
     else notifyBoundImageApplied(result);
 }
 
-function saveAsVersion() {
-    return afterAsking(s => askName(STRINGS.common.newVersionName, nextVersionName(s.persona)), (persona, name) => {
-        commit('version-create', addVersion(persona, name, freshContext()?.uuidv4, Date.now()).name);
-    });
-}
-
 function revertOutsideEdit() {
     const s = guardAvatar();
     if (!s?.persona) return;
@@ -993,16 +1053,13 @@ function setRosterSetting(key, value, firstPage) {
 function toggleLabelMembership(labelId, avatarId) {
     const s = getState();
     if (!rosterWritable(s)) return;
-    if (!Array.isArray(s.root.labels)) s.root.labels = [];
     const known = personaNames(freshContext());
-    const living = label => (label?.members ?? []).filter(id => Object.hasOwn(known, id)).length;
-    const label = s.root.labels.find(entry => entry.id === labelId);
-    const before = living(label);
+    const empty = () => !s.root.labels.find(entry => entry.id === labelId)?.members.some(id => Object.hasOwn(known, id));
+    const before = empty();
     toggleMember(s.root.labels, labelId, avatarId);
     saveSettings();
     // The checkbox already shows the change; redraw only if the list or the chips can change.
-    const filtering = (s.root.settings?.activeLabelId ?? null) !== null;
-    if (filtering || (before === 0) !== (living(label) === 0)) scheduleDraw();
+    if (s.settings.activeLabelId !== null || before !== empty()) scheduleDraw();
 }
 
 /* Group edit: a row tap opens that persona's group ticks under it, in place. Text in the closing
@@ -1033,11 +1090,8 @@ function createLabel(name, avatarId) {
     if (!rosterWritable(s)) return;
     const trimmed = String(name ?? '').trim();
     if (!trimmed) return;
-    const id = makeId(freshContext()?.uuidv4);
-    if (!Array.isArray(s.root.labels)) s.root.labels = [];
-    s.root.labels.push({ id, name: trimmed, members: [] });
     // Made in a row's editor, so it joins that persona at once.
-    toggleMember(s.root.labels, id, avatarId);
+    s.root.labels.push({ id: makeId(freshContext()?.uuidv4), name: trimmed, members: [avatarId] });
     saveSettings();
     scheduleDraw();
 }
@@ -1154,8 +1208,12 @@ async function runSwitch(avatar, name, { closeFirst, quiet, announce }, current)
     if (plan === 'rename' && command && commandSafeText(wanted)) {
         await run(`/${command} mode=temp ${commandArg(wanted)}`);
         if (await landed()) {
-            // No persona event follows a name set this way.
-            if (current()) { refresh(); document.dispatchEvent(new CustomEvent('pm:changed')); }
+            // No persona event follows a name set this way: index.js puts it on the greeting.
+            if (current()) {
+                refresh();
+                document.dispatchEvent(new CustomEvent('pm:chat-name'));
+                document.dispatchEvent(new CustomEvent('pm:changed'));
+            }
             return finish();
         }
         if (!current()) return false;
@@ -1197,6 +1255,12 @@ async function runSwitch(avatar, name, { closeFirst, quiet, announce }, current)
    instead of toasting, so each caller words the failure. */
 const PERSONA_UPDATE_COMMANDS = Object.freeze(['persona-update']);
 
+// Asked of SillyTavern itself: it moves to a tapped persona a moment before it says so, and a
+// rename judging by our state in between selected its own persona again, undoing the tap.
+// Where SillyTavern gives neither its file nor a marked tile, a name just written leaves the chat's
+// matching nobody, and our state answers.
+const inUse = avatar => (activeNow().avatar ?? getState()?.avatar ?? null) === avatar;
+
 // SillyTavern's own rename, so all it does on a rename happens; verified on the map and,
 // for the persona being played, on name1. The persona is named by its file: by name, SillyTavern
 // takes the persona in use first whenever its name matches, ignoring case and accents. The name
@@ -1209,7 +1273,7 @@ async function renameThroughSillyTavern(avatar, from, to, quiet) {
     const target = commandSafeKey(avatar) ? avatar : from;
     // A word SillyTavern would read as the name of the persona in use (keyShadowed) renames that
     // persona instead: never sent, the map path renames this one.
-    const active = getState()?.avatar ?? null;
+    const active = activeNow().avatar ?? null;
     if (avatar !== active && keyShadowed(target, ctx?.powerUserSettings?.personas, active)) {
         return { ok: false, reason: 'not-renamed' };
     }
@@ -1224,7 +1288,7 @@ async function renameThroughSillyTavern(avatar, from, to, quiet) {
     // The rename should carry name1 for the persona being played; switch only if not.
     if (await waitFor(() => freshContext()?.name1 === to)) return { ok: true, reason: 'applied' };
     // Only a switch can make the chat follow now, never for a persona the user has since left.
-    if ((getState()?.avatar ?? null) !== avatar) return { ok: true, reason: 'listed' };
+    if (!inUse(avatar)) return { ok: true, reason: 'listed' };
     return (await switchPersona(avatar, to, { quiet, announce: false }))
         ? { ok: true, reason: 'applied' }
         : { ok: false, reason: 'switch-failed' };
@@ -1256,10 +1320,10 @@ async function applyPersonaNameNow(avatar, name, { toChat = true, quiet = false 
     const previous = personas[avatar];
     if (previous === name) {
         // The list scope leaves name1 behind: for the persona in use the chat scope catches it up.
-        if (!toChat || (getState()?.avatar ?? null) !== avatar || ctx.name1 === name) return { ok: true, reason: 'same' };
+        if (!toChat || !inUse(avatar) || ctx.name1 === name) return { ok: true, reason: 'same' };
         // Nothing was written to the map here, so a failure has nothing to put back.
         const landed = await switchPersona(avatar, name, { quiet, announce: false });
-        return landed ? { ok: true, reason: 'applied', previous } : { ok: false, reason: 'switch-failed', previous };
+        return landed ? { ok: true, reason: 'applied' } : { ok: false, reason: 'switch-failed' };
     }
     // The duplicate-name rule, checked here too: a button reaches this as well.
     for (const [key, other] of Object.entries(personas)) {
@@ -1270,16 +1334,16 @@ async function applyPersonaNameNow(avatar, name, { toChat = true, quiet = false 
     let map = personas;
     if (toChat && commandSafeText(name)) {
         const own = await renameThroughSillyTavern(avatar, previous, name, quiet);
-        if (own.ok) return { ...own, previous };
+        if (own.ok) return { ...own };
         if (own.reason === 'switch-failed') {
             putNameBack(avatar, name, previous);
-            return { ok: false, reason: 'switch-failed', previous };
+            return { ok: false, reason: 'switch-failed' };
         }
         // Read again after the wait: the list may have changed meanwhile.
         map = freshContext()?.powerUserSettings?.personas;
-        if (!map || !Object.hasOwn(map, avatar)) return { ok: false, reason: 'unknown', previous };
+        if (!map || !Object.hasOwn(map, avatar)) return { ok: false, reason: 'unknown' };
         for (const [key, other] of Object.entries(map)) {
-            if (key !== avatar && other === name) return { ok: false, reason: 'taken', previous };
+            if (key !== avatar && other === name) return { ok: false, reason: 'taken' };
         }
     }
 
@@ -1287,13 +1351,13 @@ async function applyPersonaNameNow(avatar, name, { toChat = true, quiet = false 
     map[avatar] = name;
     saveSettings();
     // The list scope stops here: re-selecting would switch the user to this persona.
-    if (!toChat) return { ok: true, reason: 'listed', previous };
+    if (!toChat) return { ok: true, reason: 'listed' };
     // No switch for a persona the user has left.
-    if ((getState()?.avatar ?? null) !== avatar) return { ok: true, reason: 'listed', previous };
+    if (!inUse(avatar)) return { ok: true, reason: 'listed' };
     const landed = await switchPersona(avatar, name, { quiet, announce: false });
-    if (landed) return { ok: true, reason: 'applied', previous };
+    if (landed) return { ok: true, reason: 'applied' };
     putNameBack(avatar, name, previous);
-    return { ok: false, reason: 'switch-failed', previous };
+    return { ok: false, reason: 'switch-failed' };
 }
 
 /* Automatic per-language name (pickAutoName). Debounced: a rendered message, a settings save and
@@ -1305,7 +1369,7 @@ let autoNameGen = 0;
 // Per chat message, so it reads the cache: a persona with no name to switch to costs nothing.
 export function scheduleAutoName() {
     const s = getState();
-    if (!s?.settings?.autoLocalName) return;
+    if (!s?.settings.autoLocalName) return;
     const ctx = freshContext();
     // The home screen is no conversation: its English welcome text would rename the persona.
     if (!chatIsOpen(ctx)) return;
@@ -1328,7 +1392,7 @@ let autoNameAgain = false;
 async function runAutoName() {
     if (autoNameRunning) { autoNameAgain = true; return; }
     const root = getRoot();
-    if (!root || root.readOnly || !root.settings?.autoLocalName) return;
+    if (!root || root.readOnly || !root.settings.autoLocalName) return;
     const s = getState();
     // ambiguous: the active persona is unknowable, so any rename would be a guess.
     if (!s || s.ambiguous || !s.avatar || !s.persona) return;
@@ -1368,8 +1432,9 @@ async function runAutoName() {
 
 // A split into several items is announced, since this panel shows no items.
 function adoptHere() {
-    // A repeat or stale tap finds it managed already: nothing imported or announced.
-    if (getState()?.persona) return;
+    // A repeat tap finds it managed already: nothing imported or announced.
+    const here = guardAvatar();
+    if (!here || here.persona) return;
     const s = adopt();
     if (!s?.persona) return;
     const count = itemsWithText(s.persona);
@@ -1392,8 +1457,7 @@ function adoptGroup(s, writable) {
     // The stored mode is announced by setAdoptMode itself; the draw brings the result line along.
     box.append(adoptModeRow(s, writable, ['pm-row pm-quickbar-adoptmode', 'pm-quickbar-adoptlabel', 'pm-quickbar-sort'], scheduleDraw));
     // What a start in that mode does to the text, said before the tap.
-    const mode = ADOPT_MODES.includes(s.settings?.adoptSplitMode) ? s.settings.adoptSplitMode : ADOPT_MODES[0];
-    box.append(el('div', 'pm-quickbar-note pm-quickbar-adoptresult', STRINGS.common.adoptModeResults[mode]));
+    box.append(el('div', 'pm-quickbar-note pm-quickbar-adoptresult', STRINGS.common.adoptModeResults[s.settings.adoptSplitMode]));
     return box;
 }
 
@@ -1402,8 +1466,7 @@ function adoptGroup(s, writable) {
 export function adoptModeRow(s, writable, [rowClass, labelClass, selectClass], onSet) {
     const row = el('div', rowClass);
     row.append(el('span', labelClass, STRINGS.common.adoptModeLabel));
-    const current = ADOPT_MODES.includes(s?.settings?.adoptSplitMode) ? s.settings.adoptSplitMode : ADOPT_MODES[0];
-    const select = selectOf(selectClass, ADOPT_MODES.map(mode => [mode, STRINGS.settings.adoptModeNames[mode]]), current, mode => {
+    const select = selectOf(selectClass, ADOPT_MODES.map(mode => [mode, STRINGS.settings.adoptModeNames[mode]]), s.settings.adoptSplitMode, mode => {
         if (setAdoptMode(mode)) onSet?.();
     });
     select.disabled = !writable;
@@ -1442,7 +1505,7 @@ function divergedBanner(writable) {
     // The same mapping a tap on absorb would use, worked out before the tap: a text that cannot
     // be divided over the items turns the button off and says why.
     const plan = s?.persona ? planAbsorb(s.persona, archivedDescription(s.avatar)) : null;
-    const auto = !!s?.persona && s.settings?.autoAbsorbOutside !== false;
+    const auto = !!s?.persona && s.settings.autoAbsorbOutside;
     const refused = !!plan && !plan.ok;
     const box = bannerOf('pm-quickbar-warn', divergedMessage(plan, auto));
     // With the automatic pass on, the message itself carries the reason.
@@ -1496,7 +1559,7 @@ function currentGroup(ctx, s) {
    settings, and the value rides along with the next one. */
 function foldState(key, group) {
     let override = null;
-    const isOpen = s => (override !== null ? override : !!s?.root?.settings?.[key]);
+    const isOpen = s => override ?? !!s?.settings[key];
     return {
         isOpen,
         reset() { override = null; },
@@ -1593,12 +1656,10 @@ function foldHead(title, open, onToggle, summary) {
 function versionGroup(s, writable) {
     const box = el('div', 'pm-quickbar-group');
     const open = versionFold.isOpen(s);
-    const count = (s.persona?.versions ?? []).length;
+    const count = s.persona.versions.length;
     box.append(foldHead(STRINGS.quick.headVersion, open, () => versionFold.toggle(),
         count ? STRINGS.quick.foldCount(count) : STRINGS.common.none));
-    // An unmanaged persona has the 관리 시작 group in this place (drawPanel).
-    if (!s.persona) return box;
-    const versions = s.persona.versions ?? [];
+    const list = s.persona.versions;
     // A deleted version's way back comes first: it is gone at the next save.
     const gone = peekUndo(s.avatar, s.persona);
     if (gone?.kind === 'version') {
@@ -1610,17 +1671,16 @@ function versionGroup(s, writable) {
     // Then, where the tap that replaced the combination was made (a chip of the folded group too).
     const combo = peekCombo(s.avatar);
     if (combo) {
-        const undo = rowOf(STRINGS.common.restorePrevious(combo.label), writable ? () => restorePrevious() : null);
+        const undo = rowOf(STRINGS.common.restorePrevious(combo.label), writable ? () => versions.restorePrevious() : null);
         undo.classList.add('pm-quickbar-undo');
         box.append(undo);
     }
     /* Folded: the versions on one line, a tap applying one, so the most used action needs no
        unfolding. The rows, with their tools and the save row, are the unfolded group. */
     if (!open) {
-        const named = versions.filter(version => version && typeof version === 'object');
-        if (!named.length) return box;
+        if (!count) return box;
         const line = el('div', 'pm-quickbar-chips pm-quickbar-vchips');
-        for (const version of named) {
+        for (const version of list) {
             // Filled only while the combination in use is this version's: once a choice moved
             // off it, a tap puts the version back.
             const applied = versionAlreadyApplied(s.persona, version.id);
@@ -1632,20 +1692,20 @@ function versionGroup(s, writable) {
         box.append(line);
         return box;
     }
-    if (!versions.length) box.append(el('div', 'pm-quickbar-note', STRINGS.quick.noVersions));
-    versions.forEach((version, index) => {
-        if (!version || typeof version !== 'object') return;
+    if (!count) box.append(el('div', 'pm-quickbar-note', STRINGS.quick.noVersions));
+    list.forEach((version, index) => {
         const open = versionToolsOpen(s, version.id);
         // Siblings: nested, a keypress on [⋯] would bubble into the row and apply the version.
         const line = el('div', `pm-quickbar-vrow${open ? ' pm-quickbar-vrow-open' : ''}`);
+        line.dataset.pmVersion = version.id;
         const row = rowOf(version.name ?? '', writable ? () => { if (!rowTapTooSoon()) applyVersion(version.id); } : null);
         row.append(checkMark(version.id === s.persona.activeVersionId));
         line.append(row);
         line.append(versionMoreButton(version, open, writable));
         box.append(line);
-        if (open) box.append(versionTools(version, index, versions.length, writable));
+        if (open) box.append(versionTools(version, index, count, writable));
     });
-    box.append(rowOf(STRINGS.quick.saveCurrentAsVersion, writable ? () => saveAsVersion() : null));
+    box.append(rowOf(STRINGS.quick.saveCurrentAsVersion, writable ? () => versions.add() : null));
     return box;
 }
 
@@ -1724,12 +1784,12 @@ function versionTools(version, index, count, writable) {
     const atTop = index === 0;
     const atEnd = index === count - 1;
     for (const [label, action, enabled, danger] of [
-        [STRINGS.common.rename, () => renameVersionFromPanel(version.id), true, false],
-        [STRINGS.manager.overwrite, () => overwriteVersionFromPanel(version.id), true, false],
-        [STRINGS.common.duplicate, () => duplicateVersionFromPanel(version.id), true, false],
-        [STRINGS.manager.moveUp, () => shiftVersionFromPanel(version.id, -1), !atTop, false],
-        [STRINGS.manager.moveDown, () => shiftVersionFromPanel(version.id, 1), !atEnd, false],
-        [STRINGS.common.remove, () => dropVersionFromPanel(version.id), true, true],
+        [STRINGS.common.rename, () => versions.rename(version.id), true, false],
+        [STRINGS.manager.overwrite, () => versions.overwrite(version.id), true, false],
+        [STRINGS.common.duplicate, () => duplicateVersion(version.id), true, false],
+        [STRINGS.manager.moveUp, () => versions.move(version.id, -1), !atTop, false],
+        [STRINGS.manager.moveDown, () => versions.move(version.id, 1), !atEnd, false],
+        [STRINGS.common.remove, () => versions.remove(version.id), true, true],
     ]) {
         const run = () => { toolTappedAt = Date.now(); action(); };
         bar.append(button(`pm-quickbar-btn${danger ? ' pm-manager-danger' : ''}`, label, run, writable && enabled));
@@ -1737,54 +1797,10 @@ function versionTools(version, index, count, writable) {
     return bar;
 }
 
-function renameVersionFromPanel(versionId) {
-    return afterAsking(s => askName(STRINGS.manager.versionName, findVersion(s.persona, versionId)?.name ?? ''), (persona, name) => {
-        const version = renameVersionIn(persona, versionId, name, Date.now());
-        if (!version) { notify('error', STRINGS.manager.versionGone); scheduleDraw(); return; }
-        commit('version-rename', version.name);
-    });
-}
-
-function overwriteVersionFromPanel(versionId) {
-    return afterAsking(s => askConfirm(STRINGS.manager.confirmOverwriteVersion(findVersion(s.persona, versionId)?.name ?? '')), persona => {
-        const version = overwriteVersionPicks(persona, versionId, Date.now());
-        if (!version) { notify('error', STRINGS.manager.versionGone); scheduleDraw(); return; }
-        commit('version-overwrite', version.name ?? '');
-    });
-}
-
-function duplicateVersionFromPanel(versionId) {
-    const s = guardAvatar();
-    if (!s?.persona) return;
-    const uuid = freshContext()?.uuidv4;
-    const copy = duplicateVersionIn(s.persona, versionId, uuid, Date.now());
-    if (!copy) { notify('error', STRINGS.manager.versionGone); scheduleDraw(); return; }
+function duplicateVersion(versionId) {
+    const copy = versions.duplicate(versionId);
     // The tools move to the copy, which is usually renamed or changed next.
-    versionToolsAt = { avatar: s.avatar, id: copy.id };
-    commit('version-duplicate', copy.name);
-}
-
-function shiftVersionFromPanel(versionId, delta) {
-    const s = guardAvatar();
-    if (!s?.persona) return;
-    const name = findVersion(s.persona, versionId)?.name ?? '';
-    if (!moveVersion(s.persona, versionId, delta)) return;
-    commit('version-move', name);
-}
-
-function dropVersionFromPanel(versionId) {
-    let name = '';
-    return afterAsking(s => {
-        name = findVersion(s.persona, versionId)?.name ?? '';
-        return askConfirm(STRINGS.manager.confirmDropVersion(name));
-    }, persona => {
-        const avatar = panelAvatar;
-        const before = JSON.stringify(persona);
-        if (!dropVersionFrom(persona, versionId)) { notify('error', STRINGS.manager.versionGone); scheduleDraw(); return; }
-        versionToolsAt = null;
-        // A version delete never writes the description, so no outside edit is copied by it.
-        if (commit('version-delete', name)) armUndo(avatar, STRINGS.manager.undoLabels.version(name), before, undoShape(persona), 'version');
-    });
+    if (copy) versionToolsAt = { avatar: panelAvatar, id: copy.id };
 }
 
 // The version group's [삭제 취소] row, as the manager's banner: refused once anything else
@@ -1838,19 +1854,20 @@ async function applyLocalName(lang, name) {
 }
 
 async function applyLocalNameNow(lang, name) {
-    const s = getState();
-    if (!s || !s.avatar) { notify('error', STRINGS.common.personaChanged); return; }
-    if (!rosterWritable(s)) { notify('error', STRINGS.quick.namesNeedWritable); return; }
+    const s = guardAvatar();
+    if (!s?.avatar) return;
     const startAvatar = s.avatar;
     const ctx = freshContext();
-    if ((ctx?.powerUserSettings?.personas?.[startAvatar] ?? '') === name) {
+    // The list name alone says nothing of the chat: the manager's [목록] scope leaves name1 behind,
+    // and a tap here catches it up.
+    if (nameApplyUnchanged(ctx?.powerUserSettings?.personas?.[startAvatar], ctx?.name1, name, true)) {
         notify('info', STRINGS.manager.nothingChanged);
         return;
     }
     const clash = nameCollides({ name, characterName: ctx?.name2, chat: ctx?.chat });
     if (clash && !(await askConfirm(STRINGS.quick.confirmNameClash(name)))) return;
     // The persona being played may have changed during the question.
-    if ((getState()?.avatar ?? null) !== startAvatar) {
+    if (!inUse(startAvatar)) {
         notify('error', STRINGS.common.personaChanged);
         return;
     }
@@ -1875,10 +1892,9 @@ function namesGroup(s, writable) {
         .map(lang => ({ lang, name: String(names[lang] ?? '').trim() }))
         .filter(entry => entry.name);
     const summary = (listed.length ? STRINGS.quick.foldCount(listed.length) : STRINGS.common.none)
-        + (s.settings?.autoLocalName ? STRINGS.common.dotSeparator + STRINGS.quick.foldAuto : '');
+        + (s.settings.autoLocalName ? STRINGS.common.dotSeparator + STRINGS.quick.foldAuto : '');
     box.append(foldHead(STRINGS.quick.headNames, open, () => namesFold.toggle(), summary));
     if (!open) return box;
-    if (!s.persona) return box;
     const current = freshContext()?.powerUserSettings?.personas?.[s.avatar] ?? '';
     if (!listed.length) {
         box.append(el('div', 'pm-quickbar-note', STRINGS.quick.noLocalNames));
@@ -1897,7 +1913,7 @@ function namesGroup(s, writable) {
         box.append(row);
     }
     const auto = rowOf(STRINGS.quick.autoNameRow, writable ? () => toggleAutoName() : null);
-    auto.append(checkMark(!!s.settings?.autoLocalName));
+    auto.append(checkMark(s.settings.autoLocalName));
     box.append(auto);
     return box;
 }
@@ -2001,26 +2017,19 @@ async function bulkRemoveTag() {
 async function bulkGroup() {
     const root = bulkWritableRoot();
     if (!root) return;
-    // Names and ids only: who is in a group does not matter for the pick.
-    const labels = Array.isArray(root.labels) ? root.labels : [];
-    if (!labels.length) { notify('info', STRINGS.manager.groupsEmpty); return; }
     // By index, as two groups may share a name; unnamed ones go first, since askChoiceIndex
     // drops empty strings and would shift the indexes.
-    const named = labels.filter(l => String(l.name ?? '').length);
+    const named = root.labels.filter(label => typeof label.name === 'string' && label.name);
     if (!named.length) { notify('info', STRINGS.manager.groupsEmpty); return; }
-    const picked = await askChoiceIndex(STRINGS.quick.bulkGroupPrompt, named.map(l => l.name));
+    const picked = await askChoiceIndex(STRINGS.quick.bulkGroupPrompt, named.map(label => label.name));
     if (picked < 0) return;
-    const pickedId = named[picked]?.id;
     const after = getRoot();
     if (!after || after.readOnly) return;
-    const label = (after.labels ?? []).find(l => l.id === pickedId);
+    const label = after.labels.find(entry => entry.id === named[picked].id);
     if (!label) return;
-    if (!Array.isArray(label.members)) label.members = [];
-    let added = 0;
-    for (const avatar of selectedAvatars) {
-        if (!label.members.includes(avatar)) { label.members.push(avatar); added++; }
-    }
-    notify('info', STRINGS.quick.bulkGrouped(label.name ?? '', added));
+    const added = selectedAvatars.filter(avatar => !label.members.includes(avatar));
+    label.members.push(...added);
+    notify('info', STRINGS.quick.bulkGrouped(label.name ?? '', added.length));
     bulkSave();
 }
 
@@ -2031,8 +2040,8 @@ async function bulkGroup() {
    goes as soon as SillyTavern's entry is gone (its items, versions and history describe a persona
    that no longer exists); the asset folder's pictures stay on the server, where a chat can still
    show them by folder name, and the folder is retired so a later persona with the same file name
-   gets its own. One delete runs at a time, whichever screen asks. Answers { deleted, failed }, or
-   null when nothing ran. */
+   gets its own. One delete runs at a time, whichever screen asks. Answers { deleted }, or null
+   when nothing ran. */
 const DELETE_COMMANDS = Object.freeze(['persona-delete']);
 // How long one command is waited for: with several chat connections SillyTavern asks which
 // persona to use next, in a popup that can sit under our screen. The entry is gone by then.
@@ -2080,7 +2089,7 @@ export async function deletePersonas(picked, { onStart } = {}) {
 // which a later 관리 시작 would offer again, and the mark that its picture is backed up, which
 // would leave the next picture written over it without a backup.
 function dropRecord(root, avatar) {
-    if (root.personas) delete root.personas[avatar];
+    delete root.personas[avatar];
     clearUndo(avatar);
     clearCombo(avatar);
     resetBackupSession(avatar);
@@ -2095,11 +2104,9 @@ function forgetPersona(avatar) {
         const retired = Array.isArray(root.retiredFolderKeys) ? root.retiredFolderKeys : [];
         if (!retired.includes(record.assetFolderKey)) root.retiredFolderKeys = [...retired, record.assetFolderKey];
     }
-    if (root.lastUsed) delete root.lastUsed[avatar];
+    delete root.lastUsed[avatar];
     dropRecord(root, avatar);
-    for (const label of root.labels ?? []) {
-        if (Array.isArray(label?.members)) label.members = label.members.filter(id => id !== avatar);
-    }
+    leaveGroups(root.labels, [avatar]);
     selectedAvatars = selectedAvatars.filter(id => id !== avatar);
     // Saved at once, so a reload in the middle of a run leaves nothing behind.
     saveSettings();
@@ -2160,19 +2167,17 @@ async function deletePersonasNow(picked, onStart) {
     if (deleted.length) bulkSave();
     if (deleted.length) notify('success', STRINGS.common.personaDeleted(deleted.length));
     if (failed.length) notify('error', STRINGS.common.personaDeleteFailed(failed.length));
-    return { deleted, failed };
+    return { deleted };
 }
 
-// The quick panel's half: the picked personas, then select mode ends, unless some were refused:
-// those stay picked for another try (the deleted ones left the picks in forgetPersona).
+// The quick panel's half: the picked personas, then select mode ends once none is picked. The
+// deleted ones left the picks in forgetPersona; those refused stay for another try, and so do any
+// picked while the run was on.
 async function bulkDeletePersonas() {
     if (!bulkWritableRoot()) return;
     const result = await deletePersonas([...selectedAvatars]);
     if (!result) return;
-    if (!result.failed.length) {
-        selectedAvatars = [];
-        selectMode = false;
-    }
+    if (!selectedAvatars.length) selectMode = false;
     scheduleDraw();
 }
 
@@ -2191,11 +2196,8 @@ async function bulkDelete() {
         dropRecord(after, avatar);
         deleted.push(avatar);
     }
-    // Deleted personas leave their groups; unmanaged ones can be grouped too and stay.
-    for (const label of after.labels ?? []) {
-        if (!Array.isArray(label.members)) continue;
-        label.members = label.members.filter(id => !deleted.includes(id));
-    }
+    // Unmanaged ones can be grouped too and stay.
+    leaveGroups(after.labels, deleted);
     selectedAvatars = [];
     selectMode = false;
     notify('info', STRINGS.quick.bulkDeleted(deleted.length));
@@ -2314,9 +2316,8 @@ function labelEditor(s, avatarId, writable) {
     const box = el('div', 'pm-quickbar-labeleditor');
     // Whose editor it is, so typed text follows its own persona (typedGroupName).
     box.dataset.pmLabelFor = avatarId;
-    for (const label of s.root.labels ?? []) {
-        box.append(checkRow(label.name ?? '', (label.members ?? []).includes(avatarId), writable,
-            () => toggleLabelMembership(label.id, avatarId)));
+    for (const label of s.root.labels) {
+        box.append(checkRow(label.name ?? '', label.members.includes(avatarId), writable, () => toggleLabelMembership(label.id, avatarId)));
     }
     box.append(newGroupRow({
         placeholder: STRINGS.quick.newGroupPlaceholder, buttonClass: 'pm-quickbar-btn', buttonLabel: STRINGS.common.add,
@@ -2340,7 +2341,7 @@ function markPickable(node, avatar) {
 // The setting 전환 후 패널 닫기, read at the tap. On: the panel closes at the tap. Off: it stays,
 // its row marked until the switch ends, and the switch is said.
 function tapSwitch(entry) {
-    return switchPersona(entry.avatar, entry.name, { closeFirst: getState()?.settings?.quickCloseOnSwitch !== false });
+    return switchPersona(entry.avatar, entry.name, { closeFirst: getState()?.settings.quickCloseOnSwitch });
 }
 
 // version is rosterVersionLine's answer, null for a persona with no data here.
@@ -2446,7 +2447,7 @@ function searchToggleButton() {
 }
 
 // Repaints only the list container, at most once per frame. The search field lives outside it.
-const rosterListTask = frameTask(() => fillRosterListNow());
+const rosterListTask = frameTask(() => keepingFocus(document.getElementById(PANEL_ID), fillRosterListNow));
 
 function redrawRosterList() {
     rosterListTask.schedule();
@@ -2553,13 +2554,8 @@ function fillRosterList(container, prebuilt) {
 
     // A tile page is columns x rows only when both are set (automatic columns depend on the panel
     // width); otherwise the per-page count applies.
-    const settings = s.root?.settings ?? {};
-    const viewMode = settings.rosterViewMode;
-    const cols = Number(settings.rosterTileColumns ?? 0);
-    const rows = Number(settings.rosterTileRows ?? 0);
-    const perPage = viewMode !== 'list' && cols >= 1 && rows >= 1
-        ? cols * rows
-        : (settings.pageSizeRoster ?? 20);
+    const { rosterViewMode: viewMode, rosterTileColumns: cols, rosterTileRows: rows, pageSizeRoster } = s.settings;
+    const perPage = viewMode !== 'list' && cols && rows ? cols * rows : pageSizeRoster;
     const paged = pageOf(entries, roster.page, perPage);
     roster.page = paged.page;
 
@@ -2572,16 +2568,13 @@ function fillRosterList(container, prebuilt) {
     }
 
     // Edit mode uses the list layout: the editor unfolds under a full-width row.
-    if ((viewMode === 'tiles' || viewMode === 'tilesNamed') && !editMode) {
+    if (viewMode !== 'list' && !editMode) {
         const grid = el('div', 'pm-quickbar-tiles');
-        if (cols >= 1) grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+        if (cols) grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
         for (const entry of paged.slice) grid.append(personaTile(ctx, entry, s, viewMode === 'tilesNamed'));
         container.append(grid);
     } else {
-        const mode = {
-            count: settings.rosterShowVersionCount === true,
-            names: settings.rosterShowVersionNames === true,
-        };
+        const mode = { count: s.settings.rosterShowVersionCount, names: s.settings.rosterShowVersionNames };
         for (const entry of paged.slice) {
             // getPersona only reads, so drawing never adopts a persona.
             const version = (mode.count || mode.names)
@@ -2605,9 +2598,8 @@ function rosterGroup(ctx, s, writable) {
     const view = buildRosterView({ personas: personaNames(ctx), descriptions: ctx?.powerUserSettings?.persona_descriptions }, s.root, LIST_COLLATOR);
 
     // A dead group filter falls back to everyone; stored only when writable.
-    const storedActiveLabelId = s.root?.settings?.activeLabelId ?? null;
     // Quiet, as with folds: no save of its own, and no announcement from inside a draw.
-    if (writable && view.activeLabelId !== storedActiveLabelId) {
+    if (writable && view.activeLabelId !== s.settings.activeLabelId) {
         writeSetting('activeLabelId', view.activeLabelId, { quiet: true });
     }
 
@@ -2625,12 +2617,10 @@ function rosterGroup(ctx, s, writable) {
     box.append(head);
     if (toolsShown) {
         const controls = el('div', 'pm-quickbar-rosterhead-controls');
-        const { sortBy, rosterViewMode } = s.root?.settings ?? {};
-        controls.append(rosterSelect(SORT_KEYS.map(key => [key, sortLabel(key)]), SORT_KEYS.includes(sortBy) ? sortBy : 'name',
+        controls.append(rosterSelect(SORT_KEYS.map(key => [key, STRINGS.quick.sortNames[key]]), s.settings.sortBy,
             STRINGS.quick.sortCaption, writable, value => setRosterSetting('sortBy', value, true)));
-        controls.append(rosterSelect(VIEW_MODES.map(key => [key, STRINGS.quick.viewNames[key]]),
-            VIEW_MODES.includes(rosterViewMode) ? rosterViewMode : 'list', STRINGS.quick.viewCaption, writable,
-            value => setRosterSetting('rosterViewMode', value, false)));
+        controls.append(rosterSelect(VIEW_MODES.map(key => [key, STRINGS.quick.viewNames[key]]), s.settings.rosterViewMode,
+            STRINGS.quick.viewCaption, writable, value => setRosterSetting('rosterViewMode', value, false)));
         controls.append(selectToggleButton(writable));
         controls.append(editToggleButton(writable));
         box.append(controls);
@@ -2767,9 +2757,10 @@ function drawPanel() {
     if (chips) chips.scrollLeft = chipsLeft;
     const versionLine = panel.querySelector('.pm-quickbar-vchips');
     if (versionLine && versionsLeft) versionLine.scrollLeft = versionsLeft;
-    // Focus is not restored: it would reopen the keyboard the user just closed.
+    // A text field does not get its focus back: it would reopen the keyboard the user just closed. Other
+    // controls do (dom.js keepingFocus).
     restoreTypedGroupName(panel, typed);
-    // The one focus this panel takes: the user just asked for the search keyboard.
+    // The one field this panel focuses by itself: the user just asked for the search keyboard.
     if (focusRosterSearch) {
         focusRosterSearch = false;
         focusMarked(panel);

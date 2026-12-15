@@ -222,7 +222,7 @@ async function clearEveryPersona(question, clear, done, nothing) {
 function doClearHistory() {
     return clearEveryPersona(STRINGS.settings.confirmClearHistory, (persona, now) => {
         let had = 0;
-        for (const list of Object.values(persona.history ?? {})) had += Array.isArray(list) ? list.length : 0;
+        for (const list of Object.values(persona.history)) had += Array.isArray(list) ? list.length : 0;
         if (!had) return 0;
         persona.history = {};
         // Logged only where something was lost: a log line keeps the pruner off a persona.
@@ -235,8 +235,7 @@ function doClearHistory() {
 // it, or the pruner would skip every persona.
 function doClearLogs() {
     return clearEveryPersona(STRINGS.settings.confirmClearLogs, persona => {
-        const had = (persona.log ?? []).length;
-        if (!had) return 0;
+        const had = persona.log.length;
         persona.log = [];
         return had;
     }, STRINGS.settings.clearLogsDone, STRINGS.settings.clearLogsNothing);
@@ -330,7 +329,7 @@ async function doExportRegex() {
     }
     const files = withoutBackups([...paths].map(([label, path]) => ({ label, path })));
     if (!files.length) { notify('warning', STRINGS.settings.regexNoFiles(key)); return; }
-    const scripts = regexScripts(key, files, (getRoot() ?? root).settings?.assetStyle ?? 'plain', freshContext()?.uuidv4);
+    const scripts = regexScripts(key, files, (getRoot() ?? root).settings.assetStyle, freshContext()?.uuidv4);
     if (!downloadJson(`persona-manager-regex-${key}.json`, JSON.stringify(scripts, null, 2))) return;
     notify('info', STRINGS.settings.regexExported(key, scripts.length));
 }
@@ -462,8 +461,7 @@ function paintUsage() {
     const usage = panel()?.querySelector('.pm-settings-usage');
     if (!usage) return;
     const bytes = readUsageBytes();
-    const warnBytes = getRoot()?.settings?.warnBytes;
-    const warn = typeof warnBytes === 'number' && bytes > warnBytes;
+    const warn = bytes > (getRoot()?.settings.warnBytes ?? Infinity);
     usage.textContent = STRINGS.settings.usageBytes((bytes / 1024).toFixed(1));
     // The warn class adds weight as well as colour.
     usage.classList.toggle('pm-settings-warn', warn);

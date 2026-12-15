@@ -17,7 +17,7 @@ import {
 import {
     waitFor, popupVerdict, shouldSelfCorrect, pickPersonaCommand, quoteArg, isTextEntry,
     versionApplicable, versionAlreadyApplied, describeSelection, buildRosterView, rosterVersionLine,
-    pickAutoName, nameCollides, sortLabel, NO_VERSION_LABEL, MODIFIED_SUFFIX,
+    pickAutoName, nameCollides,
 } from '../modules/quickbar-pure.js';
 import { sanitizeKey, resolveFolderKey, parseTag, labelOf, lookupLabel, findTags, planRender, withoutBackups, assetLookup, buildImgHtml, assetClass } from '../modules/assets.js';
 import { makeDefaultPersona, migrate, SCHEMA_VERSION, DEFAULT_SETTINGS, clampSetting } from '../modules/store.js';
@@ -220,8 +220,8 @@ test('versions: summary, applicability, applied state, duplicate', () => {
     assert.equal(versionAlreadyApplied(p, 'v'), true);
     assert.equal(describeSelection(p), 'V');
     p.activePicks[sid] = 'other';
-    assert.equal(describeSelection(p), 'V' + MODIFIED_SUFFIX);
-    assert.equal(describeSelection(null), NO_VERSION_LABEL);
+    assert.equal(describeSelection(p), 'V' + STRINGS.quick.iconModifiedSuffix);
+    assert.equal(describeSelection(null), STRINGS.quick.iconNoVersion);
     const copy = duplicateVersionIn(p, 'v', undefined, 5);
     assert.ok(copy.id && copy.id !== 'v');
     assert.equal(p.versions[1], copy);
@@ -366,8 +366,7 @@ test('default sections, local names and size', () => {
     assert.equal(setLocalName(p, 'en', 'Mira'), false);
     assert.equal(setLocalName(p, 'en', ''), true);
     assert.equal(localName(p, 'en', 'fallback'), 'fallback');
-    assert.deepEqual(countSize('가나😀', t => t.length), { chars: 3, tokens: 4, bytes: 10 });
-    assert.equal(countSize('a', () => { throw new Error('x'); }).tokens, null);
+    assert.deepEqual(countSize('가나😀'), { chars: 3, bytes: 10 });
 });
 
 /* quickbar-pure */
@@ -388,7 +387,7 @@ test('waitFor, popups and commands', async () => {
     assert.equal(quoteArg('a"b|c{d}\ne', { braceUnescapes: 2 }), '"a\\"b|c\\\\{d\\\\}\ne"');
     assert.equal(isTextEntry({ tagName: 'INPUT', type: 'checkbox' }), false);
     assert.equal(isTextEntry({ tagName: 'INPUT', type: 'search' }), true);
-    assert.equal(sortLabel('constructor'), STRINGS.quick.sortNames.name);
+    for (const key of SORT_KEYS) assert.ok(STRINGS.quick.sortNames[key], `no name for the sort key ${key}`);
 });
 
 test('roster view, version line, auto name and collisions', () => {

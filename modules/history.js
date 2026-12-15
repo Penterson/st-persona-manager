@@ -33,7 +33,10 @@ export function snapshot(persona, variantId, previousText, now, settings, { forc
 
     if (last && last.text === previousText) return false;
     const windowMs = (settings.historyCoalesceMinutes ?? 0) * 60_000;
-    if (!force && last && now - last.at < windowMs) return false;
+    // A last entry dated later than now (the clock set back, a file imported from a device running
+    // ahead) starts no window: taken as one, nothing was kept until that time came.
+    const since = last ? now - last.at : -1;
+    if (!force && since >= 0 && since < windowMs) return false;
 
     list.push({ at: now, text: previousText });
     if (list.length > cap) list.splice(0, list.length - cap);

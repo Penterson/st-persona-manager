@@ -1,6 +1,7 @@
 // Persona image assets on top of SillyTavern's sprites API.
 import { findVersion, fnv1a } from './store.js';
 import { validCrop, cropPixels, writtenKey, cropFromView, viewFromCrop } from './framing.js';
+import { STRINGS } from './strings.js';
 
 const PREFIX = 'persona_';
 // sanitize-filename truncates to 255 bytes, counted over the whole key, prefix included.
@@ -419,9 +420,10 @@ export function renderInElement(el, resolvePath, style) {
             const known = shownSizes.get(part.path);
             if (known) { img.width = known[0]; img.height = known[1]; }
             else rememberSize(img, part.path);
-            img.src = part.path;
+            // Before the address, as in dom.js lazyImg.
             img.loading = 'lazy';
             img.alt = '';
+            img.src = part.path;
             frag.append(img);
         }
         node.replaceWith(frag);
@@ -433,7 +435,8 @@ export function renderInElement(el, resolvePath, style) {
 /* Per-version persona images: bytes between our sprite folder and SillyTavern's avatar file.
    Nothing here talks to the user; callers decide what to say. */
 
-async function fetchBlob(url) {
+// A picture's bytes past the browser cache, or null when the server has none to give.
+export async function fetchBlob(url) {
     // A picture download gets an upload's limit: the signal covers reading the body too.
     const res = await fetch(url, { cache: 'no-store', signal: timeLimit(UPLOAD_TIMEOUT_MS) });
     return res.ok ? res.blob() : null;
@@ -719,11 +722,8 @@ export function registerAssetMacros(ctx, getState) {
         // A version excluding every file gets no block, not a template with an empty list.
         if (!active.length) return '';
         const names = active.join(', ');
-        // Undefined on a root from a newer build, which migrate does not backfill.
-        const template = s.settings.assetPromptTemplate;
-        if (typeof template !== 'string') return '';
         // A function replacement keeps $ sequences literal.
-        return template.replace(/\{\{persona_assets\}\}/g, () => names);
+        return s.settings.assetPromptTemplate.replace(/\{\{persona_assets\}\}/g, () => names);
     });
 }
 
@@ -753,6 +753,12 @@ async function bustPersonaImage(ctx, avatarId) {
 /* Posts to the endpoint SillyTavern's persona screen uses. crop is the query its crop dialog
    sends: whole pixels, with want_resize following never_resize_avatars. */
 async function uploadPersonaAvatar(ctx, avatarId, file, crop) {
+    // Deleted while the picture was being prepared: the upload would make the file again, and
+    // SillyTavern list it as a persona without a name.
+    const personas = ctx?.powerUserSettings?.personas;
+    if (personas && !Object.hasOwn(personas, avatarId)) {
+        return { ok: false, reason: 'gone', detail: STRINGS.manager.refusalUnknownPersona };
+    }
     const body = new FormData();
     // An empty overwrite_name would create a persona instead of replacing one.
     body.append('avatar', file);

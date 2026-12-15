@@ -136,6 +136,11 @@ export function recordUse(root, avatarId, now, cap) {
     }
 }
 
+// Takes personas out of every group.
+export function leaveGroups(labels, avatarIds) {
+    for (const label of labels) label.members = label.members.filter(id => !avatarIds.includes(id));
+}
+
 // Toggles membership; returns whether avatarId is a member afterwards (false for no label).
 export function toggleMember(labels, labelId, avatarId) {
     const label = (labels ?? []).find(l => l.id === labelId);

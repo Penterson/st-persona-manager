@@ -202,7 +202,8 @@
             window.__lastPopup = { message, type, initial };
             const next = popupAnswers.length ? popupAnswers.shift() : (type === 1 ? true : (initial ?? ''));
             await new Promise(r => setTimeout(r, 5));
-            return next;
+            // An answer given as a function: something else happens while the question is up.
+            return typeof next === 'function' ? next() : next;
         },
         SlashCommandParser: { commands: { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {} } },
         // Read as SillyTavern reads it (st-command.js): parsed with the flags given, else loosely
@@ -308,6 +309,9 @@
         }
         return realFetch(url, opts);
     };
+    // Where SillyTavern's hotkeys listen (processHotkeys): every key heard here it would act on.
+    window.__documentKeys = [];
+    document.addEventListener('keydown', e => window.__documentKeys.push([e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.key].filter(Boolean).join('+')));
     document.addEventListener('DOMContentLoaded', () => {
         const chatEl = document.getElementById('chat');
         chat.forEach((m, i) => { const d = document.createElement('div'); d.className = 'mes'; d.setAttribute('mesid', i); const t = document.createElement('div'); t.className = 'mes_text'; t.textContent = m.mes; d.append(t); chatEl.append(d); });

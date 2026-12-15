@@ -5,10 +5,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     divergedActions, selectionSaved, describeSelection, rememberCombo, peekCombo, clearCombo, restoreCombo,
-    MODIFIED_SUFFIX, NO_VERSION_LABEL,
 } from '../modules/quickbar-pure.js';
 import { ADOPT_MODES } from '../modules/store.js';
 import { STRINGS } from '../modules/strings.js';
+
+const { iconModifiedSuffix: MODIFIED_SUFFIX, iconNoVersion: NO_VERSION_LABEL } = STRINGS.quick;
 
 // Two items with two choices each, and one version on the first choice of both.
 function persona() {

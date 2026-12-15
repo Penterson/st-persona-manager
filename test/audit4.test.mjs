@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { syncGreetingUser, syncGreetingInContext } from '../modules/greeting.js';
-import { compose, splitByComposition, planAbsorb } from '../modules/compose.js';
+import { compose, planAbsorb } from '../modules/compose.js';
 import { selectedNames, pinAssetSelections, registerAssetMacros, applyBoundImage, pendingImageKey, restoreAvatarBackup, OTHER_PICTURE } from '../modules/assets.js';
 import { assetSelected, toggleAssetSelection, pictureSettled, parseImportedRoot, duplicateVersionIn } from '../modules/manager-pure.js';
 import { writtenKey } from '../modules/framing.js';
@@ -99,19 +99,15 @@ test('a body line that reads like a later title is not taken for that title', ()
     const composed = compose(persona).text;
     assert.equal(composed, 'intro\n## 외모\nold note\n\n## 외모\n검은 머리');
     const edited = composed.replace('검은 머리', '갈색 머리');
-    assert.deepEqual(splitByComposition(persona, edited), [
+    assert.deepEqual(planAbsorb(persona, edited), { ok: true, writes: [
         { sectionId: 'w', text: 'intro\n## 외모\nold note' },
         { sectionId: 'a', text: '갈색 머리' },
-    ]);
-    const plan = planAbsorb(persona, edited);
-    assert.equal(plan.ok, true);
-    assert.deepEqual(plan.writes.map(write => write.text), ['intro\n## 외모\nold note', '갈색 머리']);
+    ] });
 });
 
-test('a line reading like a title, added or removed, refuses the split with its own reason', () => {
+test('a line reading like a title, added, refuses the split with its own reason', () => {
     const persona = wholeThenAppearance('intro', '검은 머리');
     const added = 'intro\n## 외모\n새 메모\n\n## 외모\n검은 머리';
-    assert.equal(splitByComposition(persona, added), null);
     assert.deepEqual(planAbsorb(persona, added), { ok: false, reason: 'doubled' });
     // A title that is simply gone keeps the old reason.
     assert.deepEqual(planAbsorb(persona, 'intro\n\n검은 머리'), { ok: false, reason: 'noMatch' });
@@ -318,10 +314,10 @@ test('a look-alike title line moved past the real title does not move the split'
         activePicks: { a: 'av', p: 'pv' },
     };
     assert.equal(compose(persona).text, '## 외모\n검은 머리\n## 성격\n\n## 성격\n착함');
-    assert.deepEqual(splitByComposition(persona, '## 외모\n검은 머리\n\n## 성격\n착함\n## 성격'), [
+    assert.deepEqual(planAbsorb(persona, '## 외모\n검은 머리\n\n## 성격\n착함\n## 성격'), { ok: true, writes: [
         { sectionId: 'a', text: '검은 머리' },
         { sectionId: 'p', text: '착함\n## 성격' },
-    ]);
+    ] });
 });
 
 test('a duplicated version keeps the exactness marks of its selection and picture', () => {

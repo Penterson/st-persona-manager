@@ -1,7 +1,7 @@
 // The defects fixed in 0.4.8, each by its scenario.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { composeFrom, splitFullText, splitByComposition, compose, writeDescription } from '../modules/compose.js';
+import { composeFrom, splitFullText, planAbsorb, compose, writeDescription } from '../modules/compose.js';
 
 function personaOf(format, items) {
     const p = { headingFormat: format, sections: [], variants: {}, activePicks: {} };
@@ -38,9 +38,10 @@ test('joined view: a title-like line moved on purpose is not taken for the body 
     const a = personaOf('markdown', [['외모', '키가 큼\n## 관계\n친구 둘'], ['성격', '다정함'], ['관계', '']]);
     assert.deepEqual(splitFullText(a.p, a.blocks, '## 외모\n키가 큼\n\n## 성격\n다정함\n\n## 관계\n친구 둘', a.texts),
         { ok: true, texts: ['키가 큼', '다정함', '친구 둘'] });
-    // Moved past the real title: which of the two is the title is unsure, so it is refused.
+    // Moved past the real title: the lines around each tell which of the two is the title.
     const b = personaOf('markdown', [['외모', '키가 큼\n## 성격\n흉터'], ['성격', '다정함\n느긋함']]);
-    assert.equal(splitFullText(b.p, b.blocks, '## 외모\n키가 큼\n흉터\n\n## 성격\n다정함\n## 성격\n느긋함', b.texts).ok, false);
+    assert.deepEqual(splitFullText(b.p, b.blocks, '## 외모\n키가 큼\n흉터\n\n## 성격\n다정함\n## 성격\n느긋함', b.texts),
+        { ok: true, texts: ['키가 큼\n흉터', '다정함\n## 성격\n느긋함'] });
     // The first line under the real title edited, nothing moved: still divided.
     assert.deepEqual(splitFullText(b.p, b.blocks, '## 외모\n키가 큼\n## 성격\n흉터\n\n## 성격\n아주 다정함\n느긋함', b.texts),
         { ok: true, texts: ['키가 큼\n## 성격\n흉터', '아주 다정함\n느긋함'] });
@@ -48,7 +49,7 @@ test('joined view: a title-like line moved on purpose is not taken for the body 
 
 test('an item name ending in a space still finds its own title line', () => {
     const { p } = personaOf('markdown', [['외모 ', '키가 큼'], ['성격', '다정함']]);
-    assert.deepEqual(splitByComposition(p, compose(p).text)?.map(part => part.text), ['키가 큼', '다정함']);
+    assert.deepEqual(planAbsorb(p, compose(p).text).writes.map(write => write.text), ['키가 큼', '다정함']);
 });
 
 test('a descriptor made for a persona not in use does not take the active persona\'s placement', () => {

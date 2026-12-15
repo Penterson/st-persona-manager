@@ -23,14 +23,14 @@ export function validCrop(crop) {
 
 // The largest frame-shaped rectangle the picture holds, in pixels: what zoom 1 shows and the
 // server's cover takes.
-export function coverSize(nw, nh, aspect = FRAME_ASPECT) {
+export function coverSize(nw, nh) {
     if (!(nw > 0 && nh > 0)) return null;
-    return nw / nh > aspect ? { w: nh * aspect, h: nh } : { w: nw, h: nw / aspect };
+    return nw / nh > FRAME_ASPECT ? { w: nh * FRAME_ASPECT, h: nh } : { w: nw, h: nw / FRAME_ASPECT };
 }
 
 // The editor's state: a zoom and the frame's centre as fractions, clamped inside the picture.
-export function clampView(nw, nh, view, aspect = FRAME_ASPECT) {
-    const base = coverSize(nw, nh, aspect);
+export function clampView(nw, nh, view) {
+    const base = coverSize(nw, nh);
     if (!base) return null;
     const zoom = clamp(finite(view?.zoom) ? view.zoom : 1, 1, MAX_ZOOM);
     const w = base.w / zoom;
@@ -41,15 +41,15 @@ export function clampView(nw, nh, view, aspect = FRAME_ASPECT) {
 }
 
 // The clamped view and its frame, in picture pixels.
-function frameOf(nw, nh, view, aspect) {
-    const v = clampView(nw, nh, view, aspect);
+function frameOf(nw, nh, view) {
+    const v = clampView(nw, nh, view);
     if (!v) return null;
-    const base = coverSize(nw, nh, aspect);
+    const base = coverSize(nw, nh);
     return { v, w: base.w / v.zoom, h: base.h / v.zoom };
 }
 
-export function cropFromView(nw, nh, view, aspect = FRAME_ASPECT) {
-    const f = frameOf(nw, nh, view, aspect);
+export function cropFromView(nw, nh, view) {
+    const f = frameOf(nw, nh, view);
     if (!f) return null;
     return {
         x: Math.max(0, (f.v.cx * nw - f.w / 2) / nw),
@@ -60,12 +60,12 @@ export function cropFromView(nw, nh, view, aspect = FRAME_ASPECT) {
 }
 
 // A crop made on a picture of another shape keeps its centre and zoom, clamped.
-export function viewFromCrop(nw, nh, crop, aspect = FRAME_ASPECT) {
+export function viewFromCrop(nw, nh, crop) {
     const c = validCrop(crop);
-    const base = coverSize(nw, nh, aspect);
+    const base = coverSize(nw, nh);
     if (!base) return null;
-    if (!c) return clampView(nw, nh, { zoom: 1, cx: 0.5, cy: 0.5 }, aspect);
-    return clampView(nw, nh, { zoom: base.w / (c.w * nw), cx: c.x + c.w / 2, cy: c.y + c.h / 2 }, aspect);
+    if (!c) return clampView(nw, nh, { zoom: 1, cx: 0.5, cy: 0.5 });
+    return clampView(nw, nh, { zoom: base.w / (c.w * nw), cx: c.x + c.w / 2, cy: c.y + c.h / 2 });
 }
 
 // The crop query SillyTavern's endpoint reads: whole pixels inside the picture.
@@ -80,8 +80,8 @@ export function cropPixels(crop, nw, nh) {
 }
 
 // The picture's drawn size and offset inside a preview frame frameWidth wide, in CSS pixels.
-export function previewBox(nw, nh, view, frameWidth, aspect = FRAME_ASPECT) {
-    const f = frameOf(nw, nh, view, aspect);
+export function previewBox(nw, nh, view, frameWidth) {
+    const f = frameOf(nw, nh, view);
     if (!f || !(frameWidth > 0)) return null;
     const scale = frameWidth / f.w;
     return {

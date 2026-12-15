@@ -158,13 +158,13 @@ test('manager.js: every save empties the slot and each delete arms it only after
     const text = source('modules/manager.js');
     const commit = text.slice(text.indexOf('function commit('), text.indexOf('/* Writes: delete undo */'));
     assert.ok(commit.indexOf('clearUndo(avatar)') !== -1 && commit.indexOf('clearUndo(avatar)') < commit.indexOf('saveAndComposeFor('));
-    for (const name of ['dropSection', 'dropSelectedSections', 'dropVariant', 'dropVersion']) {
+    for (const name of ['dropSection', 'dropSelectedSections', 'dropVariant']) {
         const start = text.indexOf(`function ${name}(`);
         const body = text.slice(start, text.indexOf('\n}', start));
-        assert.ok(body.includes('undoMark(startAvatar'), `${name} takes no copy`);
+        assert.ok(body.includes('undoMark(after)'), `${name} takes no copy`);
         assert.ok(/commit\([^\n]*\)\) (armDeleteUndo|return)/.test(body), `${name} arms without an accepted commit`);
         assert.ok(body.includes('armDeleteUndo(mark, '), `${name} never arms`);
-        assert.ok(body.indexOf('undoMark(') < body.search(/removeSections?\(|deleteVariant\(|dropVersionFrom\(/), `${name} copies after the change`);
+        assert.ok(body.indexOf('undoMark(') < body.search(/removeSections?\(|deleteVariant\(/), `${name} copies after the change`);
     }
     // A switch of target or a close keeps the slot (the quick panel offers it too); an import drops it.
     const move = text.slice(text.indexOf('function moveTarget('), text.indexOf('function closeRows('));
@@ -173,12 +173,10 @@ test('manager.js: every save empties the slot and each delete arms it only after
     assert.ok(invalidate.includes('clearUndo()'));
 });
 
-test('quickbar.js: the version delete arms the slot and the row sits above the restore row', () => {
+test('quickbar.js: a save empties the slot and the undo row sits above the restore row', () => {
     const text = source('modules/quickbar.js');
     const commit = text.slice(text.indexOf('function commit('), text.indexOf('export function reportCommit('));
     assert.ok(commit.includes('clearUndo(panelAvatar)'));
-    const drop = text.slice(text.indexOf('function dropVersionFromPanel('), text.indexOf('function undoDeleteFromPanel('));
-    assert.ok(/if \(commit\('version-delete', name\)\) armUndo\(/.test(drop));
     const group = text.slice(text.indexOf('function versionGroup('), text.indexOf('let versionToolsAt'));
     assert.ok(group.indexOf('peekUndo(s.avatar, s.persona)') !== -1 && group.indexOf('peekUndo(s.avatar, s.persona)') < group.indexOf('peekCombo(s.avatar)'));
 });

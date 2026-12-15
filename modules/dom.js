@@ -81,7 +81,8 @@ export function newGroupRow({ placeholder, aria, buttonClass, buttonLabel, enabl
     input.disabled = !enabled;
     if (aria) input.setAttribute('aria-label', aria);
     const submit = () => {
-        if (!input.value.trim()) return;
+        // Nothing to name yet: the button points at the field.
+        if (!input.value.trim()) { input.focus(); return; }
         if (onSubmit(input.value) === false) return;
         input.value = '';
         input.blur();
@@ -102,9 +103,9 @@ export function newGroupRow({ placeholder, aria, buttonClass, buttonLabel, enabl
 /* Listener bookkeeping */
 
 // Registers a listener with its removal, so teardown is one loop.
-export function track(list, target, type, fn, options) {
-    target.addEventListener(type, fn, options);
-    list.push(() => target.removeEventListener(type, fn, options));
+export function track(list, target, type, fn) {
+    target.addEventListener(type, fn);
+    list.push(() => target.removeEventListener(type, fn));
 }
 
 export function runCleanups(list) {
@@ -242,13 +243,14 @@ export function showHost(host) {
 }
 
 /* Builds, shows and focuses a host. ESC and Android back fire cancel, routed to onCancel;
-   without showModal there is no cancel, so a document ESC stands in while focus is inside. */
-export function openHost(id, className, children, onCancel, cleanups) {
+   without showModal there is no cancel, so an ESC pressed inside stands in. */
+export function openHost(id, className, children, onCancel) {
     const host = document.createElement('dialog');
     host.id = id;
     host.className = className;
     host.tabIndex = -1;
     blockDrawerClose(host);
+    blockHotkeys(host);
     host.addEventListener('cancel', e => {
         // A file picker backed out of fires a bubbling cancel on its input, which is inside.
         if (e.target !== host) return;
@@ -262,14 +264,7 @@ export function openHost(id, className, children, onCancel, cleanups) {
     const modal = showHost(host);
     // Focus starts neutral, not on the first control.
     try { host.focus(); } catch { /* focus is best effort */ }
-    if (!modal) {
-        track(cleanups, document, 'keydown', e => {
-            if (isComposingKey(e) || e.key !== 'Escape') return;
-            const open = document.getElementById(id);
-            if (!open || !open.contains(document.activeElement)) return;
-            onCancel();
-        });
-    }
+    if (!modal) host.addEventListener('keydown', e => { if (!isComposingKey(e) && e.key === 'Escape') onCancel(); });
     return host;
 }
 
@@ -285,6 +280,26 @@ export function trackViewport(cleanups, onChange) {
     if (!globalThis.visualViewport) return;
     track(cleanups, globalThis.visualViewport, 'resize', onChange);
     track(cleanups, globalThis.visualViewport, 'scroll', onChange);
+}
+
+/* Focus across a redraw. A rebuilt control takes the focus with it and leaves it on the page
+   behind the screen, where Tab starts over and a key reaches SillyTavern's hotkeys. The control that
+   reads the same gets it back when it was held by keyboard; otherwise the dialog itself, which shows
+   nothing and opens no keyboard. Text fields keep their own rules (typingHold). */
+export function keepingFocus(panel, rebuild) {
+    const held = document.activeElement;
+    const inside = !!held && held !== panel && !!panel?.contains(held);
+    const like = inside ? `${held.tagName.toLowerCase()}${held.classList[0] ? `.${held.classList[0]}` : ''}` : '';
+    const name = inside ? controlName(held) : '';
+    const same = () => [...panel.querySelectorAll(like)].filter(node => controlName(node) === name);
+    const nth = inside && held.matches(':focus-visible') && !isTextEntry(held) ? same().indexOf(held) : -1;
+    const answer = rebuild();
+    if (inside && !held.isConnected && document.activeElement === document.body) {
+        const again = nth === -1 ? null : same();
+        const target = again?.[nth] ?? again?.at(-1) ?? null;
+        (target && !target.disabled ? target : panel.closest('dialog'))?.focus?.({ preventScroll: true });
+    }
+    return answer;
 }
 
 /* Images carried across a redraw */
@@ -467,6 +482,14 @@ export function blockDrawerClose(node) {
     }
 }
 
+/* SillyTavern's hotkeys listen on the document (1.19.1: RossAscends-mods.js processHotkeys, script.js)
+   and stand back only for a popup of its own. Pressed in a screen of ours, Ctrl+Enter sent the
+   message being typed or wrote the last reply anew, Alt+Enter continued it, an arrow key on a
+   select swiped it, and the Escape that closes the screen also stopped a reply being written. */
+function blockHotkeys(node) {
+    for (const type of ['keydown', 'keyup']) node.addEventListener(type, e => e.stopPropagation());
+}
+
 // A hangul composition commits with an Enter whose keyCode is 229.
 export function isComposingKey(e) {
     return e.isComposing || e.keyCode === 229;
@@ -590,10 +613,38 @@ function onPointerUp(e) {
     releaseTimer = setTimeout(flushPending, wait);
 }
 
+/* The second tap of a double tap lands where the redraw of the first one put something else: two
+   quick taps on a version's chip applied the version and then pressed the restore row that had taken
+   its place, and on a group chip renamed the persona. Such a tap is dropped. The same control tapped
+   again is meant (an undo, a page), though a count or a check mark in its label changed. Fingers
+   only. The click a label passes on to its checkbox, at the same moment, belongs to the label's tap. */
+const DOUBLE_TAP_MS = 350;
+const DOUBLE_TAP_PX = 24;
+let lastTap = null;
+
+// What a control reads, letters only.
+const controlName = node => (node ? `${node.tagName} ${node.classList[0] ?? ''} ${(node.getAttribute('aria-label') || node.textContent || '').replace(/[^\p{L}]+/gu, '')}` : '');
+
+function isStrayTap(e) {
+    const control = e.target?.closest?.(PRESSABLE) ?? null;
+    const before = lastTap;
+    if (before?.control?.tagName === 'LABEL' && before.control !== control && before.control.contains(control)) return false;
+    // Rows of one kind read alike (버전 1, 버전 2): whose row it is tells them apart.
+    const owner = control?.closest('[data-pm-version]')?.dataset.pmVersion ?? '';
+    const tap = { at: e.timeStamp, x: e.clientX, y: e.clientY, control, name: control ? `${controlName(control)} ${owner}` : '' };
+    lastTap = tap;
+    return !!before?.name && !!control?.closest('.pm-panel') && before.name !== tap.name
+        && tap.at - before.at < DOUBLE_TAP_MS && Math.hypot(tap.x - before.x, tap.y - before.y) < DOUBLE_TAP_PX;
+}
+
 // One task after the click, so its own handlers run on the controls it was aimed at. From here
 // the press holds nothing: the click is delivered, and its handlers may redraw what it hit. A
 // click from a script (element.click()) is no release.
 function onClick(e) {
+    if (e?.pointerType === 'touch' && isStrayTap(e)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+    }
     if (!press?.released || e?.isTrusted === false) return;
     press.clicked = true;
     if (releaseTimer) clearTimeout(releaseTimer);

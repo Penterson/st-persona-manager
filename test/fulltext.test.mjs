@@ -59,8 +59,8 @@ test('a body cleared under its kept title empties the item', () => {
 test('a removed, moved or doubled title, or text above the first title, is refused with the item named', () => {
     const { p, blocks, texts } = setup('markdown', null, false);
     assert.deepEqual(splitFullText(p, blocks, '## 외모\n검은 머리\n\n조용함', texts), { ok: false, reason: 'missing', name: '성격' });
-    assert.deepEqual(splitFullText(p, blocks, '## 성격\n조용함\n\n## 외모\n검은 머리', texts), { ok: false, reason: 'missing', name: '외모' });
-    assert.deepEqual(splitFullText(p, blocks, '## 외모\nx\n\n## 성격\ny\n\n## 외모\nz', texts), { ok: false, reason: 'order', name: '외모' });
+    assert.deepEqual(splitFullText(p, blocks, '## 성격\n조용함\n\n## 외모\n검은 머리', texts), { ok: false, reason: 'moved', name: '외모' });
+    assert.deepEqual(splitFullText(p, blocks, '## 외모\nx\n\n## 성격\ny\n\n## 외모\nz', texts), { ok: false, reason: 'doubled', name: '외모' });
     assert.deepEqual(splitFullText(p, blocks, '서문\n## 외모\nx\n\n## 성격\ny', texts), { ok: false, reason: 'stray', name: '' });
 });
 

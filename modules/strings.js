@@ -273,7 +273,7 @@ export const STRINGS = deepFreeze({
         absorbNoItem: '가져올 항목 없음',
         absorbNoMatch: '항목 제목이 바뀌어 항목별 가져오기 불가. 복원 또는 직접 편집',
         absorbNoTitles: '항목 제목 "없음" 설정으로 항목별 가져오기 불가. 복원 또는 직접 편집',
-        absorbDoubled: '항목 제목과 같은 줄이 더 생기거나 사라져 항목별 가져오기 불가. 복원 또는 직접 편집',
+        absorbDoubled: '항목 제목과 같은 줄이 더 생겨 항목별 가져오기 불가. 복원 또는 직접 편집',
         switchAmbiguous: name => `${name}${iRaneun(name)} 이름이 여럿이라 전환 대상 확정 불가`,
         noSwitchCommand: '현재 빌드에 페르소나 전환 슬래시 커맨드 없음',
         switchFailed: name => `${name}${euRo(name)} 페르소나 전환 실패`,
@@ -458,6 +458,8 @@ export const STRINGS = deepFreeze({
         moveDown: '아래로 이동',
         // Stored in the data as a new section's first choice name.
         defaultChoiceLabel: '기본',
+        // A choice made for a saved version that has no text in an item (classify.js applyResplit).
+        emptyChoiceLabel: '빈 본문',
         newChoiceName: '새 선택지 이름',
         choiceName: '선택지 이름',
         choiceGone: '삭제된 선택지',
@@ -488,7 +490,7 @@ export const STRINGS = deepFreeze({
         pendingDraft: '임시 편집 있음',
         nothingChanged: '변경 사항 없음',
 
-        // Size line; tokens appear only when SillyTavern provides a counter (see countSize).
+        // Size line; tokens appear once SillyTavern has counted them (tokens.js).
         sizeLine: (chars, bytes) => `글자 ${num(chars)} · 바이트 ${num(bytes)}`,
         sizeLineTokens: (chars, bytes, tokens) => `글자 ${num(chars)} · 바이트 ${num(bytes)} · 토큰 ${num(tokens)}`,
 
@@ -497,7 +499,7 @@ export const STRINGS = deepFreeze({
         fullTextOpen: '전문 편집',
         fullViewCaption: '보기',
         fullTextGuide: 'SillyTavern에 들어가는 설명문 전체. 칸 하나가 항목 하나의 활성 선택지 본문',
-        // View modes: editable boxes per item, or the joined prompt text to read and copy.
+        // View modes: a box per item, or the joined prompt text in one box.
         fullViewItems: '항목별',
         fullViewRaw: '전문',
         fullViewRawGuide: '프롬프트에 들어가는 그대로. 제목 줄 아래 글이 해당 항목 본문. 제목 줄은 지우거나 옮기지 말 것. 빈 항목은 제목 줄을 입력해 추가',
@@ -762,7 +764,6 @@ export const STRINGS = deepFreeze({
         diffWholeOnly: '본문이 길어 줄 단위 비교도 불가. 전체 교체로 표시',
         logHead: '변경 기록',
         logEmpty: '기록 없음',
-        // Clearing leaves one line: a log that vanishes silently reads as data loss.
         logClear: '기록 전체 삭제',
         confirmClearLog: n => `변경 기록 ${n}줄 삭제`,
         logCleared: n => `변경 기록 ${n}줄 삭제 완료`,

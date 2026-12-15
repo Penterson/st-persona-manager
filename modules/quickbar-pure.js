@@ -11,10 +11,6 @@ const PERSONA_COMMAND_NAMES = Object.freeze(['persona-set', 'persona', 'name']);
 // The languages a persona can carry a name for, keyed by detectLanguage's codes.
 export const NAME_LANGUAGES = Object.freeze(['ko', 'ja', 'zh', 'en']);
 
-// Aliases the tests import.
-export const NO_VERSION_LABEL = STRINGS.quick.iconNoVersion;
-export const MODIFIED_SUFFIX = STRINGS.quick.iconModifiedSuffix;
-
 // Scheduler turns a persona switch gets before it counts as failed. The slash command
 // resolves before SillyTavern has swapped name1, so checking at once reports false failures.
 const SWITCH_WAIT_TURNS = 10;
@@ -197,13 +193,13 @@ export function namesForQuestion(names, shown = 3, more = n => `+${n}`) {
     return `${list.slice(0, shown).join(', ')} ${more(list.length - shown)}`;
 }
 
-/* Whether a toast repeats one shown at most windowMs ago, of the same kind and text: repeats
+/* Whether a toast repeats one shown at most TOAST_REPEAT_MS ago, of the same kind and text: repeats
    stacked up and covered the manager's top row. shown (kind and text -> when) is the caller's;
    an entry lasts from the toast that was shown, so a steady repeat shows one per window. */
 export const TOAST_REPEAT_MS = 2000;
 
-export function toastRepeated(shown, kind, message, now, windowMs = TOAST_REPEAT_MS) {
-    for (const [key, at] of shown) if (now - at >= windowMs || now < at) shown.delete(key);
+export function toastRepeated(shown, kind, message, now) {
+    for (const [key, at] of shown) if (now - at >= TOAST_REPEAT_MS || now < at) shown.delete(key);
     const key = `${kind}\n${message}`;
     if (shown.has(key)) return true;
     shown.set(key, now);
@@ -278,13 +274,12 @@ function picksEqual(a, b, living) {
 // The icon label: no version, the active version's name, or that name marked modified,
 // so a changed combination never passes for the saved one.
 export function describeSelection(persona) {
-    if (!persona) return NO_VERSION_LABEL;
-    const version = findVersion(persona, persona.activeVersionId);
-    if (!version) return NO_VERSION_LABEL;
+    const version = findVersion(persona, persona?.activeVersionId);
+    if (!version) return STRINGS.quick.iconNoVersion;
     const name = version.name ?? '';
     // A pick of a since-deleted variant needs no special case here; compose().missing
     // reports the section it drops.
-    return selectionSaved(persona) ? name : name + MODIFIED_SUFFIX;
+    return selectionSaved(persona) ? name : name + STRINGS.quick.iconModifiedSuffix;
 }
 
 // Whether the live picks are a saved version's as they stand: the active version, unmodified.
@@ -354,14 +349,6 @@ export function nextVersionName(persona) {
     let n = 1;
     while (taken.has(STRINGS.quick.versionBadge(n))) n += 1;
     return STRINGS.quick.versionBadge(n);
-}
-
-// Unknown keys, including undefined from settings saved before sorting existed, fall back
-// to the name sort. Own properties only: 'constructor' must not reach the prototype.
-export function sortLabel(sortBy) {
-    const names = STRINGS.quick.sortNames;
-    if (typeof sortBy === 'string' && Object.hasOwn(names, sortBy)) return names[sortBy];
-    return names.name;
 }
 
 // The chip row and persona list. personas is ST's avatar -> name map; root is only read, so
@@ -495,15 +482,18 @@ export function conversationLanguage(ctx) {
     return contextLanguage(languageContextOf(ctx)).lang;
 }
 
+// How many of the latest messages nameCollides reads.
+const COLLISION_SCAN = 40;
+
 // The chat name a rename of the active persona would collide with, or null: {{user}} would
 // match the character or a recent speaker. Reports only; chat text is never rewritten.
-export function nameCollides({ name, characterName, chat, scan = 40 } = {}) {
+export function nameCollides({ name, characterName, chat } = {}) {
     const wanted = String(name ?? '').trim();
     if (!wanted) return null;
     const character = String(characterName ?? '').trim();
     if (character && character === wanted) return character;
     if (!Array.isArray(chat)) return null;
-    for (let i = chat.length - 1, seen = 0; i >= 0 && seen < scan; i--, seen++) {
+    for (let i = chat.length - 1, seen = 0; i >= 0 && seen < COLLISION_SCAN; i--, seen++) {
         const message = chat[i];
         if (!message || message.is_system) continue;
         // The user's own past messages carry the persona's older names; not a collision.

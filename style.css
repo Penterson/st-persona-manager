@@ -913,8 +913,8 @@
     border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
 }
 
-/* Opening a body (or the full description, one body per box in prompt order) hides the list
-   and this fills the panel. */
+/* The body editor inside its item's row, and the full description (one body per box in prompt
+   order), which takes the tab's place. */
 .pm-manager-editorscreen,
 .pm-full {
     padding: 6px 12px 0;
@@ -1584,7 +1584,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     font-weight: 800;
 }
 
-/* The row that undoes the last version apply: an ink bar at its left edge. */
+/* The row that brings back the combination the last version apply replaced: an ink bar at its left
+   edge. */
 .pm-row.pm-quickbar-undo {
     border-left: 4px solid currentColor;
     padding-left: 8px;
@@ -1930,6 +1931,14 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     letter-spacing: 0.01em;
     /* Labels never break over two lines; the rows wrap instead. */
     white-space: nowrap;
+}
+
+/* A label carrying a name the user typed is as long as that name, so this one may break. */
+.pm-manager-btn.pm-manager-named {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
 }
 
 .pm-quickbar-chip-active,
@@ -2279,7 +2288,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     border-bottom: var(--pm-rule);
 }
 
-/* The first fold after the item list gets the strong region rule. */
+/* The first fold, under the top row, gets the strong region rule. */
 .pm-manager-tabbody > .pm-manager-foldfirst {
     border-top: var(--pm-rule-strong);
     margin-top: 4px;
@@ -2732,19 +2741,8 @@ input[type="range"].pm-framing-zoom {
     background: color-mix(in srgb, currentColor 10%, transparent);
 }
 
-/* Full-text item boxes: the caption with its own clear button at the far end. */
-.pm-full-itemhead {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.pm-full-itemhead > .pm-revise-caption {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
+/* A full-text box's caption, as long as the item's name. */
+.pm-full-itemhead { overflow-wrap: anywhere; }
 
 /* Beside 관리 시작 in the quick panel: the label, then the mode select taking the rest. */
 .pm-quickbar-adoptmode {

@@ -2,7 +2,7 @@
 // each write and on each read; the send-row mark knows when the automatic pass refused an edit.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_SETTINGS, migrate, normalizeSetting, normalizeSettings, SCHEMA_VERSION } from '../modules/store.js';
+import { DEFAULT_SETTINGS, migrate, normalizeSetting, SCHEMA_VERSION } from '../modules/store.js';
 import {
     setContextProvider, getRoot, refresh, writeSetting, setAdoptMode, autoAbsorbOutside, autoAbsorbRefused, autoAbsorbAnnounced,
     resetState,
@@ -53,7 +53,8 @@ test('reading a root fixes stored settings an older build or a hand edit left ou
     assert.equal(s.warnBytes, DEFAULT_SETTINGS.warnBytes);
     assert.equal(s.assetStyle, DEFAULT_SETTINGS.assetStyle);
     // A second read finds nothing more to fix.
-    assert.equal(normalizeSettings(root.settings), 0);
+    const once = JSON.stringify(root);
+    assert.equal(JSON.stringify(migrate(root)), once);
 });
 
 function world(stored = {}) {

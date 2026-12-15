@@ -8,7 +8,7 @@ import { migrate, SCHEMA_VERSION } from '../modules/store.js';
 import { selectedNames, groupLabelOf } from '../modules/assets.js';
 import { assetSelected, toggleAssetSelection, versionsBindingAsset } from '../modules/manager-pure.js';
 import { describeSelection } from '../modules/quickbar-pure.js';
-import { compose, splitByComposition } from '../modules/compose.js';
+import { compose, planAbsorb } from '../modules/compose.js';
 import { cardGreetings, syncGreetingUser } from '../modules/greeting.js';
 import { setContextProvider, adoptFor, getRoot, saveAndComposeFor, KEEP_DESCRIPTION_KINDS } from '../modules/state.js';
 
@@ -59,14 +59,13 @@ test('schema 3: a version saved before an item existed gets that item\'s current
                 sections: [{ id: 's1', name: '외모' }, { id: 's2', name: '배경' }],
                 variants: { s1: [{ id: 'v1', text: 'tall' }], s2: [{ id: 'v2', text: 'story' }] },
                 activePicks: { s1: 'v1', s2: 'v2' },
-                // The null first, so finding V has to step over it.
+                // A null entry left by a hand edit holds nothing and is dropped.
                 versions: [null, { id: 'V', name: 'V', picks: { s1: 'v1' } }],
             },
         },
     });
     assert.equal(root.schemaVersion, 3);
-    assert.deepEqual(root.personas.a.versions[1].picks, { s1: 'v1', s2: 'v2' });
-    // A null entry left by a hand edit does not take the icon label down.
+    assert.deepEqual(root.personas.a.versions.map(version => [version.id, version.picks]), [['V', { s1: 'v1', s2: 'v2' }]]);
     assert.equal(describeSelection({ ...root.personas.a, activeVersionId: 'V' }), 'V');
 });
 
@@ -111,14 +110,14 @@ test('an outside edit divides back into the items it was composed from, in every
     for (const [format, template, untitled] of cases) {
         const p = persona(format, template, untitled);
         const edited = compose(p).text.replace('조용함', '조용하고 침착함');
-        const parts = splitByComposition(p, edited);
-        assert.ok(parts, `${format} ${JSON.stringify(template)}`);
-        assert.equal(parts.find(part => part.sectionId === 'b').text, '조용하고 침착함');
-        assert.equal(parts.find(part => part.sectionId === 'a').text, '검은 머리\n큰 키');
+        const { ok, writes } = planAbsorb(p, edited);
+        assert.ok(ok, `${format} ${JSON.stringify(template)}`);
+        assert.equal(writes.find(write => write.sectionId === 'b').text, '조용하고 침착함');
+        assert.equal(writes.find(write => write.sectionId === 'a').text, '검은 머리\n큰 키');
     }
     const md = persona('markdown', null, false);
-    assert.equal(splitByComposition(md, '## 외모\n검은 머리\n\n조용함'), null, 'a removed title');
-    assert.equal(splitByComposition(md, '서문\n## 외모\nx\n\n## 성격\ny'), null, 'text with no item to hold it');
+    assert.equal(planAbsorb(md, '## 외모\n검은 머리\n\n조용함').ok, false, 'a removed title');
+    assert.equal(planAbsorb(md, '서문\n## 외모\nx\n\n## 성격\ny').ok, false, 'text with no item to hold it');
 });
 
 /* greeting */

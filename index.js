@@ -318,6 +318,9 @@ function syncGreeting() {
 // After SillyTavern's own reaction to a persona event, so this acts on the result.
 const greetingSync = debounced(() => syncGreeting(), 120);
 
+// The chat took a name no persona event tells of (quickbar.js runSwitch).
+const onChatName = () => greetingSync.schedule();
+
 /* SillyTavern's persona box saves and emits PERSONA_UPDATED on every keystroke
    (onPersonaDescriptionInput), so an edit there is taken in after a pause, not per key. */
 const absorb = debounced(() => {
@@ -328,7 +331,7 @@ const absorb = debounced(() => {
 
 function absorbIfDiverged() {
     const s = getState();
-    if (s?.diverged && s.settings?.autoAbsorbOutside !== false) absorb.schedule();
+    if (s?.diverged && s.settings.autoAbsorbOutside) absorb.schedule();
 }
 
 function stopChatObserver() {
@@ -441,6 +444,7 @@ async function init() {
         onChatText();
     });
     document.addEventListener('pm:assets-changed', onAssetsChanged);
+    document.addEventListener('pm:chat-name', onChatName);
     document.addEventListener('pm:changed', restyleImages);
 
     await initPrecise();
@@ -471,6 +475,7 @@ function destroy() {
     alive = false;
     stopChatObserver();
     document.removeEventListener('pm:assets-changed', onAssetsChanged);
+    document.removeEventListener('pm:chat-name', onChatName);
     document.removeEventListener('pm:changed', restyleImages);
     unmountQuickbar();
     unmountManager();

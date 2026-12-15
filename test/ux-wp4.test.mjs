@@ -109,12 +109,6 @@ test('manager.js: commit passes outside and force on, and clears the kept combin
     assert.match(body, /kind !== 'version-apply' && writes\) clearCombo\(avatar\)/);
 });
 
-test('manager.js: a version apply keeps an unsaved combination and says it was applied', () => {
-    const body = bodyOf('applyVersion');
-    assert.match(body, /applyVersionKeepingCombo\(startAvatar, after\.persona, version,/);
-    assert.match(body, /STRINGS\.manager\.versionApplied/);
-});
-
 test('manager.js: absorbing an outside edit asks about working copies before it overwrites', () => {
     const body = bodyOf('absorbOutsideTarget');
     const asked = body.indexOf('confirmDropWorking');

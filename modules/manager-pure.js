@@ -1,7 +1,7 @@
 // Pure logic behind the manager screen; the DOM half is manager.js.
 import { addLog } from './history.js';
 import {
-    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, findSection, findVariant, findVersion, liveVariant, migrate, pickInEveryVersion,
+    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, findSection, findVariant, findVersion, liveVariant, migrate, pickInEveryVersion, isPlainObject,
 } from './store.js';
 import { STRINGS } from './strings.js';
 import { validCrop, writtenKey } from './framing.js';
@@ -89,7 +89,7 @@ export function deleteVariant(persona, sectionId, variantId, now) {
         persona.activePicks[sectionId] = movedTo;
         addLog(persona, 'pick-moved', `${gone.label ?? ''} -> ${list[0].label ?? ''}`, now);
     }
-    return { removed: gone.id, label: gone.label ?? '', movedTo };
+    return { label: gone.label ?? '', movedTo };
 }
 
 // Empty names are refused (a blank chip is indistinguishable); duplicates are allowed, since
@@ -303,6 +303,26 @@ export function undoShape(persona) {
     return JSON.stringify(copy);
 }
 
+/* The record before a delete with the choice the delete's own save added: a waiting outside edit is
+   copied into an item as a choice (state.js keepOutsideText), and an undo without it would lose that
+   text. persona is the record after the save. */
+export function withKeptOutside(beforeJson, persona) {
+    const before = JSON.parse(beforeJson);
+    const known = new Set(Object.values(before.variants ?? {}).flatMap(list => (Array.isArray(list) ? list : []).map(variant => variant?.id)));
+    for (const section of persona?.sections ?? []) {
+        for (const variant of persona.variants?.[section.id] ?? []) {
+            // A new item's own empty choice (every item deleted) is not one.
+            if (known.has(variant?.id) || !String(variant?.text ?? '').trim()) continue;
+            const home = (before.sections ?? []).some(entry => entry?.id === section.id) ? section.id : before.sections?.[0]?.id;
+            if (home === undefined) continue;
+            before.variants ??= {};
+            if (!Array.isArray(before.variants[home])) before.variants[home] = [];
+            before.variants[home].push(variant);
+        }
+    }
+    return JSON.stringify(before);
+}
+
 export function armUndo(avatar, label, beforeJson, afterJson, kind = 'item') {
     undoSlot = { avatar, label: String(label ?? ''), before: String(beforeJson), after: String(afterJson), kind };
     return undoSlot;
@@ -416,30 +436,30 @@ export function serializeRoot(root) {
     return JSON.stringify(root ?? {}, null, 2);
 }
 
-// The only gate before an imported file replaces everything stored. Writes nothing: returns
-// { ok: true, root } to install, or { ok: false, message } with the sentence to show.
-const plainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
-
-/* Items and choices a hand-edited file broke would throw in every composition (a null item has
-   no id, a number has no trim), so an import drops entries that hold nothing readable and turns
-   a non-text body into text. A keyed container of another type starts empty: a text refuses the
-   first key written, and an array loses its keys on save. */
+/* Items, choices and snapshots a hand-edited file broke would throw in every composition (a null
+   item has no id, a number has no trim) or on the history tab, so an import drops entries that
+   hold nothing readable and turns a non-text body into text. The containers themselves are
+   migrate's (store.js backfillContainers). */
 function repairItems(persona) {
-    persona.sections = Array.isArray(persona.sections)
-        ? persona.sections.filter(section => plainObject(section) && typeof section.id === 'string' && section.id !== '')
-        : [];
-    for (const key of ['variants', 'activePicks', 'history', 'names']) {
-        if (!plainObject(persona[key])) persona[key] = {};
-    }
+    persona.sections = persona.sections.filter(section => isPlainObject(section) && typeof section.id === 'string' && section.id !== '');
     for (const [sectionId, list] of Object.entries(persona.variants)) {
-        const choices = Array.isArray(list) ? list.filter(plainObject) : [];
+        const choices = Array.isArray(list) ? list.filter(isPlainObject) : [];
         for (const choice of choices) {
             if (typeof choice.text !== 'string') choice.text = choice.text == null ? '' : String(choice.text);
         }
         persona.variants[sectionId] = choices;
     }
+    for (const [variantId, list] of Object.entries(persona.history)) {
+        const snapshots = Array.isArray(list) ? list.filter(entry => typeof entry?.text === 'string') : [];
+        if (snapshots.length) persona.history[variantId] = snapshots;
+        else delete persona.history[variantId];
+    }
+    for (const version of persona.versions) if (!isPlainObject(version.picks)) version.picks = {};
+    persona.log = persona.log.filter(isPlainObject);
 }
 
+// The only gate before an imported file replaces everything stored. Writes nothing: returns
+// { ok: true, root } to install, or { ok: false, message } with the sentence to show.
 export function parseImportedRoot(text) {
     let parsed;
     try {
@@ -474,11 +494,11 @@ export function parseImportedRoot(text) {
     // setting to the values the drawer offers (store.js normalizeSettings): historyMaxBytes 0
     // would make the budget evict every snapshot, and a stray choice would show a blank select.
     const root = migrate(parsed);
-    // Non-object groups and versions would crash the first draw, so they are dropped.
-    root.labels = root.labels.filter(label => label && typeof label === 'object' && !Array.isArray(label));
-    for (const persona of Object.values(root.personas)) {
-        persona.versions = persona.versions.filter(version => version && typeof version === 'object' && !Array.isArray(version));
-        repairItems(persona);
+    const personas = Object.values(root.personas);
+    for (const persona of personas) repairItems(persona);
+    // Groups and versions are found by their id, so one without gets one.
+    for (const entry of [...root.labels, ...personas.flatMap(persona => persona.versions)]) {
+        if (typeof entry.id !== 'string' || !entry.id) entry.id = makeId();
     }
     return { ok: true, root };
 }
@@ -778,20 +798,11 @@ export function localName(persona, lang, fallback) {
     return (typeof stored === 'string' && stored.trim()) ? stored : (fallback ?? '');
 }
 
-// Size of a text. Tokens come only from SillyTavern's counter when one is passed in (a guessed
-// tokenizer would be confidently wrong); otherwise tokens is null.
-export function countSize(text, tokenCounter) {
+// Size of a text in characters (code points: .length would count an emoji as two) and bytes. Its
+// tokens are SillyTavern's to count (tokens.js): a guessed tokenizer would be confidently wrong.
+export function countSize(text) {
     const body = String(text ?? '');
-    // Code points: .length would count an emoji as two.
-    const chars = [...body].length;
-    let tokens = null;
-    if (typeof tokenCounter === 'function') {
-        try {
-            const n = tokenCounter(body);
-            if (Number.isFinite(n) && n >= 0) tokens = Math.round(n);
-        } catch { tokens = null; }
-    }
-    return { chars, tokens, bytes: new TextEncoder().encode(body).length };
+    return { chars: [...body].length, bytes: new TextEncoder().encode(body).length };
 }
 
 // Copies our record of a persona with fresh ids, so the two never share section or variant ids
@@ -814,7 +825,6 @@ export function duplicatePersona(source, makeIdFn) {
         ...(source.headingTemplate ? { headingTemplate: { ...source.headingTemplate } } : {}),
         history: {},
         log: [],
-        assets: {},
         assetFolderKey: null,
         composedSig: null,
         tags: [...(source.tags ?? [])],

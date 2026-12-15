@@ -120,12 +120,10 @@ async function adopt(page) {
     }
 }
 
-// A screen of the open manager: a tab of its row, or history and groups, which have no tab
-// (0.4.5) and are asked for the way the quick panel asks.
+// A screen of the open manager, by its tab.
 async function showScreen(page, name) {
-    const word = { compose: '편집', versions: '버전', assets: '에셋' }[name];
-    if (word) await page.locator('.pm-manager-tab', { hasText: new RegExp(`^${word}$`) }).click();
-    else await page.evaluate(tab => document.dispatchEvent(new CustomEvent('pm:open-manager', { detail: { tab } })), name);
+    const word = { compose: '편집', versions: '버전', history: '이력', assets: '에셋', labels: '그룹' }[name];
+    await page.locator('.pm-manager-tab', { hasText: new RegExp(`^${word}$`) }).click();
 }
 
 // The current block's [편집] is the panel's one way into the manager (0.4.4); another tab is
@@ -3987,6 +3985,337 @@ async function review048() {
     await browser.close();
 }
 
+// 0.4.9 on a desktop. Each check failed on 0.4.8.
+async function review049() {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width: 1000, height: 860 } });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+    const record = read => page.evaluate(([alice, body]) => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        return new Function('p', `return ${body}`)(p);
+    }, [ALICE, read]);
+    const pmButton = (text, scope = '#pm-manager-panel') => page.locator(`${scope} .pm-manager-btn`, { hasText: text }).first();
+    await openPanel(page, { tools: false });
+    await adopt(page);
+
+    /* Keys pressed in our screens stay there: SillyTavern's hotkeys send, regenerate and stop. */
+    await openManager(page);
+    await page.evaluate(() => { window.__documentKeys.length = 0; });
+    await page.locator('.pm-manager-section .pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    await page.locator('.pm-manager-editor-text').focus();
+    await page.keyboard.press('Control+Enter');
+    await page.keyboard.press('Alt+Enter');
+    await page.locator('.pm-manager-tab').nth(1).focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    const heard = { keys: await page.evaluate(() => [...window.__documentKeys]), open: await page.locator('#pm-manager-panel').count() };
+    expect('keys pressed in the manager do not reach SillyTavern\'s hotkeys, and Escape still closes it',
+        heard.keys.length === 0 && heard.open === 0, heard);
+
+    /* Quick panel: a language's name the list has and the chat has not is still put on. */
+    await page.evaluate(alice => {
+        const ctx = window.SillyTavern.getContext();
+        const root = ctx.extensionSettings['persona-manager'];
+        root.settings.autoLocalName = false;
+        root.settings.quickNamesOpen = true;
+        root.personas[alice].names = { ko: '앨리스' };
+        ctx.powerUserSettings.personas[alice] = '앨리스';
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await openPanel(page, { tools: false });
+    await page.locator('.pm-quickbar-namerow').first().click();
+    await page.waitForTimeout(700);
+    const named = await page.evaluate(alice => {
+        const ctx = window.SillyTavern.getContext();
+        return { chat: ctx.name1, list: ctx.powerUserSettings.personas[alice] };
+    }, ALICE);
+    expect('a language name the list already has is put on the chat too', named.chat === '앨리스' && named.list === '앨리스', named);
+
+    /* Placement: a value SillyTavern never stored is shown as none, not as a blank select. */
+    await page.evaluate(alice => { delete window.SillyTavern.getContext().powerUserSettings.persona_descriptions[alice].position; }, ALICE);
+    await openManager(page);
+    await pmButton(/^설정$/).click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '프롬프트 배치' }).first().click();
+    await page.waitForTimeout(200);
+    const unset = await page.locator('select[aria-label="설명문 위치"]').evaluate(select => select.selectedOptions[0]?.textContent ?? null);
+    expect('a placement value never set reads 없음 in its select', unset === '없음', unset);
+
+    /* History: the snapshot asked about is the one restored, though another joined meanwhile. */
+    await page.evaluate(alice => {
+        const root = window.SillyTavern.getContext().extensionSettings['persona-manager'];
+        const p = root.personas[alice];
+        const id = p.activePicks[p.sections[0].id];
+        p.history[id] = ['첫째', '둘째', '셋째'].map((text, i) => ({ at: 1000 + i, text }));
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.locator('.pm-manager-tab', { hasText: '이력' }).click();
+    await page.waitForTimeout(250);
+    await page.locator('.pm-manager-historyrow', { hasText: '둘째' }).click();
+    await page.waitForTimeout(250);
+    await page.evaluate(alice => {
+        window.__popupAnswers.push(() => {
+            const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+            const list = p.history[p.activePicks[p.sections[0].id]];
+            list.push({ at: 2000, text: '넷째' });
+            list.shift();
+            return true;
+        });
+    }, ALICE);
+    await pmButton('해당 시점으로 되돌리기').click();
+    await page.waitForTimeout(400);
+    const restored = await record('p.variants[p.sections[0].id].find(v => v.id === p.activePicks[p.sections[0].id]).text');
+    expect('a restore puts back the snapshot it asked about, whatever joined the list meanwhile', restored === '둘째', restored);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+
+    /* A settings file edited by hand: what cannot be read is emptied, and every screen still draws. */
+    await page.evaluate(() => {
+        const content = document.querySelector('.pm-settings-content');
+        if (content.style.display === 'none') document.querySelector('.pm-settings-header').click();
+    });
+    const damaged = await page.evaluate(alice => {
+        const root = JSON.parse(JSON.stringify(window.SillyTavern.getContext().extensionSettings['persona-manager']));
+        root.labels = [{ id: 'g1', name: '그룹', members: 'all' }, { name: '이름만' }, null];
+        root.personas[alice].log = { at: 1 };
+        root.personas[alice].history = { [Object.values(root.personas[alice].activePicks)[0]]: 'broken' };
+        root.personas[alice].versions = [null, { name: '번호 없음', picks: 'x' }];
+        return JSON.stringify(root);
+    }, ALICE);
+    await page.locator('.pm-settings input[type="file"]').setInputFiles({ name: 'settings.json', mimeType: 'application/json', buffer: Buffer.from(damaged) });
+    await page.waitForTimeout(500);
+    await openPanel(page, { tools: false });
+    const rows = await page.locator('#pm-quickbar-panel .pm-quickbar-row[data-pm-avatar]').count();
+    await openManager(page, '이력');
+    await page.waitForTimeout(250);
+    const history = { head: await page.locator('.pm-manager-logbox').count(), versions: await record('p.versions.map(v => [typeof v.id, v.name])') };
+    expect('a hand-edited file with broken groups, log, history and versions leaves every screen drawn',
+        rows === 3 && history.head === 1 && JSON.stringify(history.versions) === '[["string","번호 없음"]]', { rows, history });
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(200);
+    expect('0.4.9 scenes raise no console or page errors', errors.length === 0, errors);
+    await browser.close();
+}
+
+// 0.4.9 on a phone. Each check failed on 0.4.8, but the checkbox and the last one.
+async function review049Phone() {
+    const browser = await chromium.launch(LAUNCH);
+    const context = await browser.newContext({ viewport: { width: 411, height: 780 }, hasTouch: true });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+    const pmButton = (text, scope = '#pm-manager-panel') => page.locator(`${scope} .pm-manager-btn`, { hasText: text }).first();
+    const root = body => page.evaluate(([alice, source]) => {
+        const ctx = window.SillyTavern.getContext();
+        const all = ctx.extensionSettings['persona-manager'];
+        return new Function('root', 'p', 'ctx', `return ${source}`)(all, all.personas[alice], ctx);
+    }, [ALICE, body]);
+    const openTab = async tab => {
+        await page.evaluate(wanted => document.dispatchEvent(new CustomEvent('pm:open-manager', { detail: { tab: wanted } })), tab);
+        await page.waitForTimeout(250);
+    };
+    const closeManager = async () => {
+        await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+        await page.waitForTimeout(250);
+    };
+
+    /* A panel whose persona SillyTavern has just left acts on neither. */
+    await page.click('#pm-quickbar');
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { window.__selectAvatar('1700000000001-bob.png'); });
+    const moved = await page.evaluate(() => window.SillyTavern.getContext().name1);
+    await page.locator('.pm-quickbar-row', { hasText: '관리 시작' }).first().click();
+    await page.waitForTimeout(250);
+    const stale = { moved, managed: await page.evaluate(() => Object.keys(window.SillyTavern.getContext().extensionSettings['persona-manager'].personas)) };
+    expect('관리 시작 on a panel drawn for the persona just left starts managing nobody', stale.moved === 'Bob' && stale.managed.length === 0, stale);
+    await page.evaluate(() => { window.__selectAvatar('1700000000000-alice.png'); document.dispatchEvent(new CustomEvent('pm:changed')); });
+    await page.waitForTimeout(150);
+
+    /* Alice with three items, four choices on the first and three versions. */
+    if (!(await page.locator('#pm-quickbar-panel').count())) { await page.click('#pm-quickbar'); await page.waitForTimeout(200); }
+    const begin = page.locator('.pm-quickbar-row', { hasText: '관리 시작' }).first();
+    if (await begin.count()) await begin.click();
+    await page.waitForTimeout(250);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.adoptFor(alice);
+        Object.assign(p, {
+            headingFormat: 'markdown',
+            sections: [{ id: 's1', name: '외모' }, { id: 's2', name: '성격' }, { id: 's3', name: '관계' }],
+            variants: {
+                s1: [['one', '검은 머리'], ['two', '갈색 머리'], ['three', '은색 머리'], ['loose', '짧은 머리']].map(([id, text]) => ({ id, label: id, text, updatedAt: 1 })),
+                s2: [{ id: 'calm', label: '기본', text: '조용함', updatedAt: 1 }],
+                s3: [{ id: 'none', label: '기본', text: '친구 둘', updatedAt: 1 }],
+            },
+            activePicks: { s1: 'loose', s2: 'calm', s3: 'none' },
+            activeVersionId: 'v1',
+            versions: [['v1', '여름 나들이 (반소매 셔츠와 밀짚모자, 바닷가)', 'one'], ['v2', '모험', 'two'], ['v3', '축제', 'three']]
+                .map(([id, name, pick]) => ({ id, name, picks: { s1: pick, s2: 'calm', s3: 'none' }, tags: [], assetSelection: null, avatarAsset: null })),
+        });
+        state.writeSetting('quickVersionOpen', false);
+        state.writeSetting('autoLocalName', false);
+        state.saveAndComposeFor(alice, { force: true });
+        // A roster long enough for the panel to reach its height limit.
+        const pu = window.SillyTavern.getContext().powerUserSettings;
+        for (let i = 0; i < 12; i++) {
+            const id = `17000000001${10 + i}-p${i}.png`;
+            pu.personas[id] = `Person ${i}`;
+            pu.persona_descriptions[id] = { description: `d${i}`, lorebook: '', title: '' };
+        }
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(150);
+
+    /* A double tap on a version's chip: the second tap is not for what the redraw put there. */
+    await page.click('#pm-quickbar');
+    await page.waitForTimeout(250);
+    const chip = await page.locator('.pm-quickbar-vchips button', { hasText: '모험' }).boundingBox();
+    const at = [chip.x + chip.width / 2, chip.y + chip.height / 2];
+    const under = () => page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('button, [role="button"]')?.textContent.trim() ?? null, at);
+    await page.touchscreen.tap(...at);
+    await page.waitForTimeout(150);
+    const next = await under();
+    await page.touchscreen.tap(...at);
+    await page.waitForTimeout(500);
+    const doubled = { next, pick: await root('p.activePicks.s1'), version: await root('p.activeVersionId') };
+    expect('a double tap on a version chip applies that version and nothing else', doubled.next !== '모험' && doubled.pick === 'two' && doubled.version === 'v2', doubled);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+
+    /* Its label passes a tap on to the checkbox: that second click, at the same spot and moment, counts. */
+    await openTab('compose');
+    await pmButton(/^설정$/).tap();
+    await page.waitForTimeout(200);
+    await page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '항목 정리' }).first().tap();
+    await page.waitForTimeout(400);
+    await pmButton('여러 항목 삭제').tap();
+    await page.waitForTimeout(400);
+    const target = await page.locator('.pm-manager-itemchecktarget').first().boundingBox();
+    await page.touchscreen.tap(target.x + 6, target.y + 6);
+    await page.waitForTimeout(250);
+    const checked = await page.locator('.pm-manager-itemchecktarget input:checked').count();
+    expect('a finger on the space around a checkbox checks it', checked === 1, checked);
+    await closeManager();
+
+    /* The combination to bring back carries a version's name, however long. */
+    await openTab('versions');
+    const wide = await page.evaluate(() => {
+        const button = [...document.querySelectorAll('#pm-manager-panel .pm-manager-btn')].find(node => node.textContent.startsWith('직전 구성 복원'));
+        const scroll = document.querySelector('#pm-manager-panel .pm-scroll');
+        return { right: button?.getBoundingClientRect().right ?? null, over: scroll.scrollWidth - scroll.clientWidth };
+    });
+    expect('[직전 구성 복원] stays inside a phone\'s width with a long version name', wide.right !== null && wide.right <= 411 && wide.over <= 0, wide);
+
+    /* Joined view: everything cleared, then the same text put back, is the same text. */
+    await openTab('compose');
+    await pmButton(/^전문 편집$/).click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-full-views .pm-manager-btn', { hasText: /^전문$/ }).click();
+    await page.waitForTimeout(150);
+    const raw = page.locator('.pm-full-raw-text');
+    const whole = await raw.inputValue();
+    await pmButton('전체 비우기').click();
+    await page.waitForTimeout(150);
+    const emptied = await raw.inputValue();
+    await raw.fill(whole);
+    await pmButton(/^전체 저장$/).click();
+    await page.waitForTimeout(250);
+    const back = { emptied, prompt: await root('ctx.powerUserSettings.persona_description') };
+    expect('joined view: the text typed back after [전체 비우기] is saved, not the emptiness', back.emptied === '' && back.prompt === whole && whole.includes('갈색 머리'), back);
+
+    /* Joined view: Ctrl+S in the middle of typing leaves the caret where it is. */
+    await raw.evaluate(node => { const end = node.value.indexOf('갈색 머리') + 5; node.focus(); node.setSelectionRange(end, end); });
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Control+s');
+    await page.waitForTimeout(200);
+    await page.keyboard.insertText('흉터');
+    await page.keyboard.press('Control+s');
+    await page.waitForTimeout(250);
+    const typedOn = await root('[p.variants.s1[1].text, p.variants.s3[0].text]');
+    expect('joined view: typing goes on at the same place after Ctrl+S', JSON.stringify(typedOn) === '["갈색 머리\\n흉터","친구 둘"]', typedOn);
+    await pmButton('목록으로').click();
+    await page.waitForTimeout(200);
+
+    /* A key's redraw keeps the focus on the control, not on SillyTavern's page. */
+    await pmButton(/^설정$/).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(250);
+    const focused = await page.evaluate(() => document.activeElement?.textContent ?? null);
+    expect('a button pressed by key keeps the focus across the redraw', focused === '설정', focused);
+
+    /* An item deleted while an edit made in SillyTavern waits: the undo the question offers is there. */
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        state.writeSetting('autoAbsorbOutside', false);
+        const pu = window.SillyTavern.getContext().powerUserSettings;
+        pu.persona_descriptions[alice].description += '\n\nSillyTavern에서 쓴 글';
+        pu.persona_description = pu.persona_descriptions[alice].description;
+        state.refresh();
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+        window.__popupAnswers.push(true);
+    }, ALICE);
+    await page.waitForTimeout(200);
+    await page.locator('.pm-manager-section', { hasText: '외모' }).first().locator('.pm-manager-more').first().click();
+    await page.waitForTimeout(150);
+    await page.locator('.pm-manager-section', { hasText: '외모' }).first().locator('.pm-manager-danger .pm-manager-btn').first().click();
+    await page.waitForTimeout(300);
+    const gone = { items: await root('p.sections.length'), undo: await page.locator('.pm-manager-undo .pm-manager-btn').count() };
+    if (gone.undo) await page.locator('.pm-manager-undo .pm-manager-btn').click();
+    await page.waitForTimeout(300);
+    const undone = { ...gone, after: await root('p.sections.length'), body: await root('p.variants.s1?.[1]?.text ?? null'), kept: await root(`JSON.stringify(p.variants).includes('SillyTavern에서 쓴 글')`) };
+    expect('a delete beside a waiting outside edit can be taken back, the edit\'s copy kept',
+        undone.items === 2 && undone.undo === 1 && undone.after === 3 && undone.body === '갈색 머리\n흉터' && undone.kept, undone);
+
+    /* Typing that runs across the end of a duplicate stays with the persona it was typed for. */
+    await page.evaluate(() => {
+        window.__duplicateWorks = true;
+        const get = window.SillyTavern.getContext;
+        window.SillyTavern.getContext = () => {
+            const ctx = get();
+            const run = ctx.executeSlashCommandsWithOptions.bind(ctx);
+            ctx.executeSlashCommandsWithOptions = async (text, options) => {
+                const answer = await run(text, options);
+                if (/^\/persona-duplicate/.test(text)) await new Promise(resolve => { window.__finishDuplicate = resolve; });
+                return answer;
+            };
+            return ctx;
+        };
+        window.__popupAnswers.push(true);
+    });
+    const fold = page.locator('.pm-manager-fold > .pm-manager-rowhead > .pm-manager-rowname', { hasText: '페르소나' }).first();
+    if (!(await fold.count())) { await pmButton(/^설정$/).click(); await page.waitForTimeout(150); }
+    if ((await fold.getAttribute('aria-expanded')) !== 'true') { await fold.click(); await page.waitForTimeout(150); }
+    await pmButton('새 페르소나로 복제').click();
+    await page.waitForFunction(() => typeof window.__finishDuplicate === 'function', null, { timeout: 5000 });
+    await page.locator('.pm-manager-section', { hasText: '성격' }).first().locator('.pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    await page.locator('.pm-manager-editor-text').focus();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText(' 복제 중에 쓴 글.');
+    await page.evaluate(() => window.__finishDuplicate());
+    await page.waitForTimeout(700);
+    await page.keyboard.insertText(' 이어 쓴 글.');
+    await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: /^저장$/ }).click();
+    await page.waitForTimeout(400);
+    const across = { calm: await root('p.variants.s2[0].text'), personas: await root('Object.keys(root.personas).length') };
+    expect('typing across the end of a duplicate is saved on the persona it was typed for',
+        across.personas === 2 && across.calm === '조용함 복제 중에 쓴 글. 이어 쓴 글.', across);
+    await closeManager();
+    expect('0.4.9 phone scenes raise no console or page errors', errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
@@ -3997,6 +4326,8 @@ try {
     await release046();
     await review047();
     await review048();
+    await review049();
+    await review049Phone();
 } finally {
     server.close();
 }

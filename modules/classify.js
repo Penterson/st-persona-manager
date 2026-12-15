@@ -1,5 +1,5 @@
 // Splits a description at its title lines into items, matched by name. Pure.
-import { makeId, appendSection, liveVariant, pickInEveryVersion, linesOf } from './store.js';
+import { makeId, appendSection, liveVariant, pickInEveryVersion, linesOf, lineKey } from './store.js';
 import { STRINGS } from './strings.js';
 
 /* Title lines are whole lines: ## Name (a space after the marks, so #hashtag is content),
@@ -210,7 +210,7 @@ export function itemsWithText(persona) {
 
 /* Split by title, for a persona already managed: titled parts of each live body move to the
    items they name (or new ones). Nothing is lost or leaves the prompt: moved text is appended, a
-   target with no live pick gets its first choice picked, and every changed body is snapshotted. */
+   target with no live pick gets an empty choice picked, and every changed body is snapshotted. */
 
 // Removes an item's own title from the first line of its body; nothing else changes.
 export function stripSelfTitle(text, name) {
@@ -291,37 +291,59 @@ export function applyResplit(persona, plan, makeIdFn, now, defaultFormat, snapsh
         home.text = keep.filter(Boolean).join('\n\n');
     }
     const versions = Array.isArray(persona.versions) ? persona.versions : [];
+    // Which bodies a version picked, before any of its picks move below.
+    const pickedBefore = new Map(versions.map(version => [version, { ...version?.picks }]));
     for (const [index, moved] of appends) {
         const section = persona.sections[index];
         let target = liveVariant(persona, section);
         if (!target) {
-            target = (persona.variants?.[section.id] ?? [])[0] ?? null;
+            // Nothing picked here: an empty choice takes the parts, as another one's text was not in use.
+            if (!Array.isArray(persona.variants[section.id])) persona.variants[section.id] = [];
+            const list = persona.variants[section.id];
+            target = list.find(variant => variant && !String(variant.text ?? '').trim());
             if (!target) {
                 target = { id: makeId(makeIdFn), label: STRINGS.manager.defaultChoiceLabel, text: '', updatedAt: now };
-                persona.variants[section.id] = [target];
+                list.push(target);
             }
             persona.activePicks[section.id] = target.id;
         }
+        const choices = persona.variants[section.id];
+        const textBefore = new Map(choices.map(variant => [variant?.id, String(variant?.text ?? '')]));
+        const withMoved = (text, bodies) => (bodies.length ? [text.trim(), ...bodies].filter(Boolean).join('\n\n') : text);
         touch(target);
-        target.text = [String(target.text ?? '').trim(), ...moved.map(m => m.body)].filter(Boolean).join('\n\n');
-        // A saved version picking the source body lost the moved text too: add it to
-        // that version's own pick for this item, if different.
-        const extra = new Map();
-        for (const { body, source } of moved) {
-            const sourceId = persona.sections[source.index]?.id;
-            for (const version of versions) {
-                if (!version?.picks || version.picks[sourceId] !== source.variantId) continue;
-                const pickId = version.picks[section.id];
-                if (!pickId || pickId === target.id) continue;
-                if (!extra.has(pickId)) extra.set(pickId, []);
-                if (!extra.get(pickId).includes(body)) extra.get(pickId).push(body);
+        target.text = withMoved(textBefore.get(target.id), moved.map(part => part.body));
+        /* Each saved version keeps the text it had: the moved parts follow only a version that picks
+           the body they came from. Versions picking one choice but owed different parts cannot share
+           it any longer, so the odd one out gets a choice of its own. */
+        const given = new Set([target.id]);
+        for (const version of versions) {
+            if (!version?.picks) continue;
+            const bodies = moved.filter(({ source }) => pickedBefore.get(version)[persona.sections[source.index]?.id] === source.variantId)
+                .map(part => part.body);
+            const pickId = version.picks[section.id];
+            const picked = textBefore.has(pickId) ? choices.find(variant => variant?.id === pickId) : null;
+            // No choice picked here, and nothing owed.
+            if (!picked && !bodies.length) continue;
+            const wanted = withMoved(picked ? textBefore.get(pickId) : '', bodies);
+            if (picked && !given.has(pickId)) {
+                given.add(pickId);
+                if (picked.text !== wanted) { touch(picked); picked.text = wanted; }
+                continue;
             }
-        }
-        for (const [pickId, bodies] of extra) {
-            const variant = (persona.variants?.[section.id] ?? []).find(entry => entry?.id === pickId);
-            if (!variant) continue;
-            touch(variant);
-            variant.text = [String(variant.text ?? '').trim(), ...bodies].filter(Boolean).join('\n\n');
+            if (picked?.text === wanted) continue;
+            let own = choices.find(variant => variant?.text === wanted);
+            if (!own) {
+                own = {
+                    id: makeId(makeIdFn),
+                    label: wanted.trim() ? STRINGS.common.copySuffix((picked ?? target).label ?? '') : STRINGS.manager.emptyChoiceLabel,
+                    text: wanted,
+                    updatedAt: now,
+                };
+                choices.push(own);
+                textBefore.set(own.id, wanted);
+            }
+            given.add(own.id);
+            version.picks = { ...version.picks, [section.id]: own.id };
         }
     }
     // Titles leave the bodies, so a format of none would drop item names from the prompt.
@@ -440,7 +462,7 @@ export function seedOwnSections(persona, split, makeIdFn, now = Date.now()) {
 // Line-for-line equality ignoring blank lines and trailing spaces, which the prompt does
 // not care about and the composer normalises anyway.
 export function sameText(a, b) {
-    const lines = text => linesOf(text).map(line => line.replace(/[ \t]+$/, '')).filter(line => line.trim() !== '');
+    const lines = text => linesOf(text).filter(line => line.trim()).map(lineKey);
     const left = lines(a);
     const right = lines(b);
     return left.length === right.length && left.every((line, i) => line === right[i]);
