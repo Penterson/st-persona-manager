@@ -16,6 +16,21 @@ let pending = null;
 // Called once the request in flight settles; each asks again for its own text.
 const waiting = new Set();
 
+// What the kept counts were made with: another API, model or tokenizer setting makes them, and the
+// failures, stale.
+let countedWith = null;
+
+function dropStaleCounts(ctx) {
+    let model = '';
+    try { model = ctx?.getTokenizerModel?.() ?? ''; } catch { /* the other three tell */ }
+    const now = [ctx?.mainApi, ctx?.onlineStatus, ctx?.powerUserSettings?.tokenizer, model].join('|');
+    if (now === countedWith) return;
+    countedWith = now;
+    counts.clear();
+    // The request in flight was for the old one; its askers wait for the next.
+    pending = null;
+}
+
 function remember(text, count) {
     counts.delete(text);
     counts.set(text, count);
@@ -51,11 +66,13 @@ function request(text) {
    a request settles (this text's or the one ahead of it), so the caller can ask again. */
 export function tokensOf(text, onReady) {
     const key = String(text ?? '');
+    const ctx = freshContext();
+    dropStaleCounts(ctx);
     if (counts.has(key)) {
         const stored = counts.get(key);
         return stored >= 0 ? stored : null;
     }
-    if (typeof freshContext()?.getTokenCountAsync !== 'function') return null;
+    if (typeof ctx?.getTokenCountAsync !== 'function') return null;
     if (typeof onReady === 'function') waiting.add(onReady);
     request(key);
     return null;

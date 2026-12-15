@@ -77,12 +77,14 @@ function resolveActive(ctx) {
     });
 }
 
-// Whether the active persona is unknowable right now, asked of the live context as every save
-// asks it (the cache can lag an event behind).
-export function ambiguousNow() {
+// Who is active right now, asked of the live context as every save asks it (the cache can lag an
+// event behind).
+export function activeNow() {
     const ctx = provider();
-    return ctx ? resolveActive(ctx).ambiguous : false;
+    return ctx ? resolveActive(ctx) : { avatar: null, source: 'none', ambiguous: false };
 }
+
+export function ambiguousNow() { return activeNow().ambiguous; }
 
 function refreshWith(ctx) {
     const root = rootOf(ctx);
@@ -105,7 +107,8 @@ function refreshWith(ctx) {
         avatar: resolved.avatar,
         source: resolved.source,
         ambiguous: resolved.ambiguous,
-        duplicateNames: findDuplicateNames(pu.personas),
+        // The name in use first: that one locks the writes, and the warnings name the first.
+        duplicateNames: findDuplicateNames(pu.personas).sort((a, b) => (b === ctx.name1) - (a === ctx.name1)),
         persona,
         diverged: persona ? hasDiverged(ctx, resolved.avatar, persona) : false,
         assetNames: sameAvatar ? cache.assetNames : [],

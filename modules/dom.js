@@ -21,20 +21,18 @@ export function button(className, label, onClick, enabled = true) {
     return btn;
 }
 
-/* Turns a labelled button into a quiet icon button (SillyTavern's own persona and message rows use
+/* Turns a labelled copy button into a quiet icon button (SillyTavern's own persona and message rows use
    icon buttons for copy, rename and the like). The label stays as the accessible name, the
    tooltip and hidden text; the glyph is drawn here, so it needs no icon font. */
-const ICONS = {
-    copy: 'M9 3h9a2 2 0 0 1 2 2v11h-2V5H9V3zM6 7h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm0 2v10h8V9H6z',
-};
-export function asIcon(btn, name = 'copy') {
+const COPY_ICON = 'M9 3h9a2 2 0 0 1 2 2v11h-2V5H9V3zM6 7h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2zm0 2v10h8V9H6z';
+export function asCopyIcon(btn) {
     const label = btn.textContent;
     btn.textContent = '';
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('aria-hidden', 'true');
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', ICONS[name]);
+    path.setAttribute('d', COPY_ICON);
     svg.append(path);
     btn.append(svg, el('span', 'pm-sr', label));
     btn.classList.add('pm-iconbtn');
@@ -224,8 +222,11 @@ export function opaqueGround(tintText, inkText) {
 }
 
 // Sets (or clears) the composited ground on a .pm-panel or .pm-settings node already in the page.
+// Not without relative colour syntax: style.css then pairs the system's own ground and text, and a
+// ground chosen for the theme's text would not go with them.
 export function applyGround(node) {
     if (!node?.style || typeof getComputedStyle !== 'function') return;
+    if (!globalThis.CSS?.supports?.('color', 'rgb(from white r g b)')) return;
     const theme = getComputedStyle(node);
     const ground = opaqueGround(theme.getPropertyValue('--SmartThemeBlurTintColor'), theme.getPropertyValue('--SmartThemeBodyColor'));
     if (ground) node.style.setProperty('--pm-on-mass', ground);
@@ -248,7 +249,12 @@ export function openHost(id, className, children, onCancel, cleanups) {
     host.className = className;
     host.tabIndex = -1;
     blockDrawerClose(host);
-    host.addEventListener('cancel', e => { e.preventDefault(); onCancel(); });
+    host.addEventListener('cancel', e => {
+        // A file picker backed out of fires a bubbling cancel on its input, which is inside.
+        if (e.target !== host) return;
+        e.preventDefault();
+        onCancel();
+    });
     host.append(...children);
     document.body.append(host);
     // Per open, so a theme change is picked up.
@@ -299,12 +305,7 @@ export function imagePool(selector) {
             const key = `${className}|${url}`;
             const kept = pool.get(key);
             if (kept) { pool.delete(key); return kept; }
-            const img = document.createElement('img');
-            img.className = className;
-            img.loading = 'lazy';
-            img.alt = '';
-            img.src = url;
-            return img;
+            return lazyImg(className, url);
         },
         clear: () => pool.clear(),
     };
@@ -503,9 +504,10 @@ export function emptyBlock(text) {
 
 export function lazyImg(className, src) {
     const img = el('img', className);
-    img.src = src;
-    img.alt = '';
+    // Before the address: set after it, a browser may have begun the load already.
     img.loading = 'lazy';
+    img.alt = '';
+    img.src = src;
     return img;
 }
 
@@ -521,12 +523,6 @@ export function bandRow(word) {
 export function bannerOf(prefix, className, message) {
     const box = el('div', `${prefix}-banner pm-mass ${className}`);
     box.append(el('div', `${prefix}-banner-text`, message));
-    return box;
-}
-
-export function groupOf(prefix, title) {
-    const box = el('div', `${prefix}-group`);
-    box.append(el('div', `${prefix}-head`, title));
     return box;
 }
 
@@ -569,7 +565,7 @@ function onPointerDown(e) {
     if (releaseTimer) clearTimeout(releaseTimer);
     releaseTimer = 0;
     press = {
-        target: e?.target ?? null, released: false, clicked: false,
+        id: e?.pointerId, target: e?.target ?? null, released: false, clicked: false,
         x: e?.clientX ?? 0, y: e?.clientY ?? 0, tap: !!e?.pointerType && e.pointerType !== 'mouse',
     };
     if (limitTimer) clearTimeout(limitTimer);
@@ -581,6 +577,8 @@ function onPointerDown(e) {
 }
 
 function onPointerUp(e) {
+    // An earlier finger lifting while the last one is still down.
+    if (press && e?.pointerId !== press.id) return;
     if (limitTimer) clearTimeout(limitTimer);
     limitTimer = 0;
     if (!press) return;

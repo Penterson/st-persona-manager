@@ -3743,6 +3743,250 @@ async function review047() {
     await browser.close();
 }
 
+// 0.4.8 on a phone. Each check failed on 0.4.7, but for the one on a picture given up for a new
+// persona, which guards the rule that keeps work begun during the mint.
+async function review048() {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+    await openPanel(page, { tools: false });
+    await adopt(page);
+    // Three items, the first with a body longer than its box, and a version showing Walk.png cropped.
+    await page.evaluate(alice => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        p.sections[0].name = '첫째';
+        p.variants[p.sections[0].id][0].text = Array.from({ length: 120 }, (_, i) => `${i + 1}번째 줄`).join('\n');
+        for (const [id, name] of [['two', '둘째'], ['three', '셋째']]) {
+            p.sections.push({ id, name });
+            p.variants[id] = [{ id: `${id}-v`, label: '기본', text: `${name} 본문`, updatedAt: 1 }];
+            p.activePicks[id] = `${id}-v`;
+        }
+        p.versions.push({ id: 'v-048', name: 'v048', picks: { ...p.activePicks }, tags: [], avatarAsset: 'Walk', avatarAssetExact: true, avatarCrop: { x: 0, y: 0, w: 0.5, h: 0.5 } });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    const record = read => page.evaluate(([alice, body]) => {
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        return new Function('p', `return ${body}`)(p);
+    }, [ALICE, read]);
+    const pmButton = (text, scope = '#pm-manager-panel') => page.locator(`${scope} .pm-manager-btn`, { hasText: text }).first();
+    const pictures = () => page.evaluate(() => [...document.querySelectorAll('#chat [mesid="0"] img.pm-asset')].map(img => decodeURIComponent(img.getAttribute('src').split('?')[0])));
+
+    /* Chat pictures: a tag naming a picture uploaded later, and the style picked afterwards. */
+    await page.evaluate(() => {
+        document.querySelector('#chat [mesid="0"] .mes_text').textContent = '{{pimg::wave}} / {{pimg::persona_1700000000001-bob/hi}}';
+    });
+    await page.waitForTimeout(300);
+    const before = await pictures();
+    await page.evaluate(() => {
+        window.__spriteFiles['persona_1700000000000-alice'].push('wave.png');
+        window.__spriteFiles['persona_1700000000001-bob'] = ['hi.png'];
+    });
+    await openManager(page, '에셋');
+    await pmButton('목록 새로고침').click();
+    await page.waitForTimeout(300);
+    const own = await pictures();
+    expect('a tag naming a picture uploaded later becomes that picture in the open chat',
+        before.length === 0 && own.length === 1 && own[0].endsWith('/wave.png'), { before, own });
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:assets-changed', { detail: { avatar: '1700000000001-bob.png' } })));
+    await page.waitForTimeout(300);
+    const both = await pictures();
+    expect('a tag naming another persona\'s folder is asked again once that folder changed',
+        both.length === 2 && both[1].endsWith('/hi.png'), both);
+    await page.evaluate(() => {
+        window.SillyTavern.getContext().extensionSettings['persona-manager'].settings.assetStyle = 'polaroid';
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    });
+    await page.waitForTimeout(250);
+    const styled = await page.evaluate(() => {
+        const thumb = document.querySelector('.pm-manager-assetrow .pm-asset');
+        const style = getComputedStyle(thumb);
+        return {
+            chat: [...document.querySelectorAll('#chat img.pm-asset')].map(img => img.className),
+            thumb: thumb.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        };
+    });
+    expect('a picture style picked later reaches the pictures already in the chat',
+        styled.chat.length >= 2 && styled.chat.every(name => name.includes('pm-asset-polaroid')), styled);
+    expect('the asset tab\'s thumbnail keeps its picture whole in the polaroid style', styled.thumb >= 50, styled);
+
+    /* Assets: the picker backed out of, a search typed during a refresh, and crops of a cut picture. */
+    const upload = page.locator('#pm-manager-panel input[type="file"]').first();
+    await upload.evaluate(input => input.dispatchEvent(new Event('cancel', { bubbles: true })));
+    await page.waitForTimeout(150);
+    expect('backing out of the file picker leaves the manager open', await page.locator('#pm-manager-panel').count() === 1);
+    await pmButton(/^검색$/).click();
+    await page.waitForTimeout(150);
+    await page.evaluate(() => { window.__spriteDelay = 500; });
+    await pmButton('목록 새로고침').click();
+    await page.locator('#pm-manager-panel input[type="search"], #pm-manager-panel .pm-quickbar-search').first().fill('wa');
+    await page.waitForTimeout(250);
+    const during = await page.locator('.pm-manager-assetrow').count();
+    await page.evaluate(() => { document.activeElement?.blur?.(); });
+    await page.waitForTimeout(700);
+    const query = await page.locator('#pm-manager-panel input[type="search"], #pm-manager-panel .pm-quickbar-search').first().inputValue().catch(() => null);
+    await page.evaluate(() => { window.__spriteDelay = 0; });
+    expect('a search typed while the list is read again keeps its rows and its words', during === 2 && query === 'wa', { during, query });
+
+    const walk = page.locator('.pm-manager-assetrow', { hasText: 'Walk' }).first();
+    await walk.locator('.pm-manager-rowname').first().click();
+    await page.waitForTimeout(200);
+    await pmButton('위치·크기 조절').click();
+    await page.waitForTimeout(400);
+    await page.evaluate(() => { window.__spriteFail = true; });
+    await pmButton('현재 위치로 적용').click();
+    await page.waitForTimeout(500);
+    await page.evaluate(() => { window.__spriteFail = false; });
+    const cutInPlace = await record('p.versions.find(v => v.id === "v-048").avatarCrop');
+    expect('a picture cut in place drops the version\'s old crop though the folder could not be listed', cutInPlace === null, cutInPlace);
+    await record('void (p.versions.find(v => v.id === "v-048").avatarCrop = { x: 0, y: 0, w: 0.5, h: 0.5 })');
+    await pmButton('다시 시도').click();
+    await page.waitForTimeout(300);
+    await page.locator('#pm-manager-panel input[type="file"]').first().setInputFiles({ name: 'Walk.png', mimeType: 'image/png', buffer: PICTURE });
+    await page.waitForTimeout(400);
+    await pmButton('현재 위치로 적용').click();
+    await page.waitForTimeout(500);
+    const cutUpload = await record('p.versions.find(v => v.id === "v-048").avatarCrop');
+    expect('a cut picture uploaded under the same name drops the version\'s old crop too', cutUpload === null, cutUpload);
+
+    /* Groups: a name half typed outlives a redraw. */
+    await page.locator('.pm-manager-tab', { hasText: '그룹' }).click();
+    await page.waitForTimeout(200);
+    await page.locator('#pm-manager-panel .pm-quickbar-newlabel-input').fill('새 그룹');
+    await pmButton(/^검색$/).click();
+    await page.waitForTimeout(250);
+    const group = await page.locator('#pm-manager-panel .pm-quickbar-newlabel-input').inputValue();
+    expect('a group name half typed outlives a redraw', group === '새 그룹', group);
+
+    /* The body editor: scroll and marks after a save, an undo beside it, a drag, the full text. */
+    await page.locator('.pm-manager-tab', { hasText: '편집' }).click();
+    await page.waitForTimeout(200);
+    const item = name => page.locator('.pm-manager-section', { hasText: name }).first();
+    const field = page.locator('.pm-manager-editor-text');
+    await item('첫째').locator('.pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    await field.evaluate(area => { area.focus(); area.setSelectionRange(0, 0); });
+    await page.keyboard.type('고침 ');
+    await field.evaluate(area => { area.scrollTop = 400; });
+    // Past the typing pause and its token count, either of which repaints the line by itself.
+    await page.waitForTimeout(900);
+    await page.keyboard.press('Control+s');
+    await page.waitForTimeout(250);
+    const saved = await page.evaluate(() => ({
+        focused: document.activeElement?.className,
+        line: document.querySelector('.pm-size-editor').textContent,
+        filled: document.querySelector('[data-pm-save]').classList.contains('pm-manager-primary'),
+    }));
+    expect('a save by Ctrl+S takes the unsaved marks off at once',
+        saved.focused === 'pm-manager-editor-text' && !saved.line.includes('저장 전 변경') && !saved.filled, saved);
+    await page.evaluate(() => document.activeElement.blur());
+    await page.waitForTimeout(300);
+    const scrolled = await field.evaluate(area => area.scrollTop);
+    expect('the body box keeps its scroll position over the redraw', scrolled > 300, { scrolled });
+
+    await field.focus();
+    const names = () => page.locator('.pm-manager-section').evaluateAll(rows => rows.map(row => row.dataset.pmSection));
+    const grip = await item('셋째').locator('.pm-draghandle').boundingBox();
+    const onto = await item('둘째').boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + grip.width / 2, onto.y + 4, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(350);
+    const shown = await names();
+    const stored = await record('p.sections.map(s => s.id)');
+    expect('an item dropped while a text box has the focus shows in its new place at once',
+        stored.indexOf('three') < stored.indexOf('two') && JSON.stringify(shown) === JSON.stringify(stored), { shown, stored });
+
+    await item('둘째').locator('.pm-manager-more').first().click();
+    await page.waitForTimeout(200);
+    await item('둘째').locator('.pm-manager-btn', { hasText: /^삭제$/ }).first().click();
+    await page.waitForTimeout(350);
+    const undo = await page.locator('.pm-manager-undo').count();
+    expect('a delete beside an open body editor offers its undo', undo === 1 && await field.count() === 1, { undo });
+
+    await field.fill('임시 글');
+    await pmButton('전문 편집').click();
+    await page.waitForTimeout(300);
+    await page.locator('.pm-full-text').first().fill('전문에서 고친 글');
+    await pmButton('전체 저장').click();
+    await page.waitForTimeout(300);
+    const kept = await record('({ text: p.variants[p.sections[0].id][0].text, history: (p.history[p.variants[p.sections[0].id][0].id] ?? []).map(e => e.text) })');
+    expect('typing kept as a draft joins the history when the full text replaces its body',
+        kept.text === '전문에서 고친 글' && kept.history.includes('임시 글'), { text: kept.text, history: kept.history.map(text => text.slice(0, 20)) });
+    await pmButton('목록으로').click();
+    await page.waitForTimeout(250);
+
+    /* A new persona made with typing open: the typing waits as a draft on the persona left. */
+    await item('첫째').locator('.pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    await field.fill('만들기 전 글');
+    await tapFold(page, '페르소나');
+    await page.waitForTimeout(200);
+    await page.evaluate(() => { window.__popupAnswers.push('Dora'); });
+    await pmButton('새 페르소나 생성').click();
+    await page.waitForTimeout(900);
+    const landed = await page.locator('.pm-manager-target').first().textContent();
+    await page.locator('.pm-manager-target').first().click();
+    await page.waitForTimeout(250);
+    await page.locator('.pm-manager-personarow', { hasText: 'Alice' }).first().click();
+    await page.waitForTimeout(300);
+    await item('첫째').locator('.pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    const draft = await field.inputValue();
+    expect('typing open when a new persona is made is there on coming back', landed.includes('Dora') && draft === '만들기 전 글', { landed, draft });
+
+    /* A picked picture given up for a new persona: the screen goes to the persona made. */
+    await tapFold(page, '페르소나');
+    await page.waitForTimeout(200);
+    await page.locator('#pm-manager-panel input[type="file"]').first().setInputFiles({ name: 'face.png', mimeType: 'image/png', buffer: PICTURE });
+    await page.waitForTimeout(400);
+    const placing = await page.locator('.pm-framing').count();
+    await page.evaluate(() => { window.__popupAnswers.push(true, 'Eve', true); });
+    await pmButton('새 페르소나 생성').click();
+    await page.waitForTimeout(900);
+    const given = { placing, target: await page.locator('.pm-manager-target').first().textContent(), left: await page.locator('.pm-framing').count() };
+    expect('a new persona made after giving up a picked picture is the one shown', given.placing === 1 && given.target.includes('Eve') && given.left === 0, given);
+
+    /* The picker's mark on a round tile is whole. */
+    await page.evaluate(() => {
+        window.SillyTavern.getContext().extensionSettings['persona-manager'].settings.pickerViewMode = 'tiles';
+    });
+    await page.locator('.pm-manager-target').first().click();
+    await page.waitForTimeout(300);
+    const mark = await page.evaluate(() => {
+        const node = document.querySelector('.pm-manager-tileuse');
+        if (!node) return null;
+        node.scrollIntoView({ block: 'center' });
+        const r = node.getBoundingClientRect();
+        return [[r.left + 2, r.top + 2], [r.right - 2, r.bottom - 2]].map(([x, y]) => document.elementFromPoint(x, y) === node);
+    });
+    await page.screenshot({ path: path.join(OUT, 'review048-picker-tiles.png') });
+    expect('the 사용 중 mark on a round tile is not cut by the picture\'s shape', mark?.every(Boolean) === true, mark);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+
+    /* The settings drawer: a refused cap goes back in a field that kept the focus. */
+    const cap = page.locator('[data-pm-key="historyPerVariant"]');
+    await page.evaluate(() => {
+        document.querySelector('#pm-quickbar-panel') && document.querySelector('#pm-quickbar-backdrop')?.click();
+        const content = document.querySelector('.pm-settings-content');
+        if (content.style.display === 'none') document.querySelector('.pm-settings .inline-drawer-toggle, .pm-settings-header')?.click();
+        window.__popupAnswers.push(false);
+    });
+    await page.waitForTimeout(250);
+    await cap.focus();
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(250);
+    const number = { shown: await cap.inputValue(), stored: await page.evaluate(() => window.SillyTavern.getContext().extensionSettings['persona-manager'].settings.historyPerVariant) };
+    expect('a lowered history cap answered with no goes back in the field', number.shown === String(number.stored), number);
+    expect('0.4.8 scenes raise no console or page errors', errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
@@ -3752,6 +3996,7 @@ try {
     await redesign045();
     await release046();
     await review047();
+    await review048();
 } finally {
     server.close();
 }

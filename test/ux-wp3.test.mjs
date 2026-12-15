@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rowsFor, editorRows, isSaveShortcut, closeKind, NARROW_WIDTH } from '../modules/manager-pure.js';
+import { rowsFor, editorRows, isSaveShortcut, NARROW_WIDTH } from '../modules/manager-pure.js';
 import { STRINGS } from '../modules/strings.js';
 
 test('rowsFor: a line per newline and per 44 characters, within min and max', () => {
@@ -39,17 +39,6 @@ test('isSaveShortcut: not a bare s, another key, AltGr, or a key inside an IME c
     assert.equal(isSaveShortcut({ key: 's', ctrlKey: true, isComposing: true }), false);
     assert.equal(isSaveShortcut({ key: 'Process', ctrlKey: true, keyCode: 229 }), false);
     assert.equal(isSaveShortcut(null), false);
-});
-
-test('closeKind: editor typing alone is kept as a draft without a question', () => {
-    assert.equal(closeKind({ editorDirty: true, revising: 0, fullDirty: 0 }), 'keep');
-    assert.equal(closeKind({ editorDirty: false }), 'plain');
-    assert.equal(closeKind(), 'plain');
-});
-
-test('closeKind: revise steps or full-text copies are still asked about', () => {
-    assert.equal(closeKind({ editorDirty: true, revising: 2, fullDirty: 0 }), 'ask');
-    assert.equal(closeKind({ editorDirty: false, revising: 0, fullDirty: 1 }), 'ask');
 });
 
 test('strings: the saved-body toast names the item and the choice', () => {

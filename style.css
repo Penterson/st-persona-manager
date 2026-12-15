@@ -6,21 +6,16 @@
     /* Break Korean between words rather than inside them; an overlong token still wraps. */
     word-break: keep-all;
     overflow-wrap: break-word;
-    /* Surfaces, in order of how far they sit above the panel's ground. */
+    /* A surface lifted off the panel's ground. */
     --pm-lift-1: color-mix(in srgb, currentColor 6%, transparent);
-    --pm-lift-2: color-mix(in srgb, currentColor 11%, transparent);
-    --pm-lift-3: color-mix(in srgb, currentColor 17%, transparent);
     /* Lines: a hairline inside a block, an edge around one. */
     --pm-hairline: color-mix(in srgb, currentColor 12%, transparent);
     --pm-edge: color-mix(in srgb, currentColor 18%, transparent);
-    /* The accent, and the two weights it is used at. */
+    /* The accent, and the weight its edges take. */
     --pm-accent: var(--SmartThemeQuoteColor);
-    --pm-accent-wash: color-mix(in srgb, var(--SmartThemeQuoteColor) 20%, transparent);
     --pm-accent-edge: color-mix(in srgb, var(--SmartThemeQuoteColor) 55%, transparent);
     /* Radii: none. The only curves are the avatar shapes (--pm-avatar-radius). */
-    --pm-r-card: 0;
     --pm-r-inner: 0;
-    --pm-r-pill: 0;
     /* The grid line: 55% ink, since as an unfilled input's only edge it needs 3:1. */
     --pm-rule: 1px solid color-mix(in srgb, currentColor 55%, transparent);
     --pm-rule-strong: 1px solid currentColor;
@@ -198,12 +193,6 @@
     font-variant-numeric: tabular-nums;
 }
 
-.pm-quickbar-current {
-    padding: 4px 12px 8px;
-    font-weight: 600;
-    color: var(--SmartThemeQuoteColor);
-}
-
 /* The current persona's line with [설명문 복사] at its right; the name gives way, the button never. */
 .pm-quickbar-currentrow {
     display: flex;
@@ -281,8 +270,6 @@
     clip-path: inset(50%);
     white-space: nowrap;
 }
-
-/* The icon goes to the far end of the row it belongs to. */
 
 /* The header's buttons keep their width; the persona picker beside them shrinks. */
 .pm-manager-header > .pm-manager-btn {
@@ -1002,14 +989,9 @@
     white-space: nowrap;
 }
 
-/* A pick naming a deleted choice must be repaired: struck, and bold at full ink. */
+/* A pick naming a deleted choice must be repaired: struck. */
 .pm-manager-dead {
     text-decoration: line-through;
-}
-
-.pm-manager-dead .pm-manager-pickvalue {
-    color: var(--pm-ink);
-    font-weight: 700;
 }
 
 /* A disabled button's reason, as text: a phone cannot hover for a tooltip. */
@@ -1051,10 +1033,6 @@
     font-weight: 600;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
-}
-
-@media (hover: hover) {
-    .pm-manager-target:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 }
 
 .pm-manager-targetimg {
@@ -1115,7 +1093,6 @@
 .pm-manager-compare .pm-manager-note,
 .pm-manager-historydetail .pm-manager-note,
 .pm-manager-logbox .pm-manager-loghead,
-.pm-manager-headingbox .pm-manager-note,
 .pm-full .pm-manager-note {
     padding-inline: 0;
 }
@@ -1201,6 +1178,8 @@
     object-fit: cover;
     flex: none;
     margin: 0;
+    /* The polaroid frame's padding would leave a slit of the picture in a box this small. */
+    padding: 0;
 }
 
 .pm-manager-assetsel {
@@ -1789,7 +1768,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     flex-wrap: wrap;
 }
 
-.pm-manager-headingbox,
 .pm-manager-tabbody > .pm-quickbar-newlabel {
     padding: 4px 12px 0;
 }
@@ -1864,14 +1842,11 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 }
 
 .pm-mass .pm-manager-name,
-.pm-mass strong,
 .pm-mass .pm-quickbar-current {
     color: var(--pm-on-mass);
 }
 
-.pm-mass .pm-quickbar-head,
-.pm-mass .pm-manager-head,
-.pm-mass .pm-manager-note {
+.pm-mass .pm-quickbar-head {
     color: var(--pm-mass-muted);
 }
 
@@ -1938,8 +1913,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 }
 
 /* The display voice also names the current persona and the manager's target. */
-.pm-mass .pm-quickbar-current,
-.pm-mass strong {
+.pm-mass .pm-quickbar-current {
     font-family: var(--pm-font-display);
     font-weight: 900;
     letter-spacing: -0.02em;
@@ -1996,7 +1970,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     background-repeat: no-repeat;
 }
 
-/* The roster's compact selects share one line with three buttons, so their caret is smaller and
+/* The roster's compact selects share one line with two buttons, so their caret is smaller and
    sits in less padding: the longest sort label (오래전 만든 순) still fits at 411px wide. */
 .pm-quickbar-sort {
     padding-left: 6px;
@@ -2049,19 +2023,9 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 /* Controls on an ink block invert with it. */
 .pm-mass .pm-quickbar-btn,
 .pm-mass .pm-manager-btn,
-.pm-mass .pm-manager-select,
-.pm-mass .pm-manager-caret,
-.pm-mass .pm-check {
+.pm-mass .pm-manager-caret {
     border-color: var(--pm-on-mass);
     color: var(--pm-on-mass);
-}
-
-/* A filled control on an ink block flips to the ground colour. */
-.pm-mass .pm-manager-primary,
-.pm-mass .pm-quickbar-chip-active {
-    background: var(--pm-on-mass);
-    color: var(--pm-mass);
-    border-color: var(--pm-on-mass);
 }
 
 .pm-manager-editor-text,
@@ -2109,7 +2073,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     font-weight: 700;
 }
 
-/* ── Empty states: one large glyph and the message ───────────────────────── */
+/* ── Empty states: the message, centred ───────────────────────── */
 .pm-empty {
     display: flex;
     flex-direction: column;
@@ -2435,6 +2399,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 .pm-quickbar-chip-active:focus-visible,
 .pm-manager-primary:focus-visible,
 .pm-quickbar-btn[aria-pressed="true"]:focus-visible,
+.pm-quickbar-vrow-open > .pm-quickbar-vmore:focus-visible,
+.pm-revise-popup:focus-visible,
 .pm-row.pm-picked:focus-visible {
     outline-color: var(--pm-on-mass);
 }
@@ -2445,10 +2411,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     outline: 2px solid var(--pm-mass, var(--SmartThemeBodyColor));
     outline-offset: 2px;
     box-shadow: none;
-}
-
-.pm-mass input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):focus-visible {
-    outline-color: var(--pm-on-mass);
 }
 
 /* A tile's picture covers anything drawn inside the tile, so its ring sits outside, clear of
@@ -2498,14 +2460,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     border-color: var(--pm-mass);
 }
 
-/* On an ink block the press inverts too. */
-.pm-mass .pm-manager-primary:active,
-.pm-mass .pm-quickbar-chip-active:active {
-    background: color-mix(in srgb, var(--pm-on-mass) 84%, var(--pm-mass));
-    color: var(--pm-mass);
-    border-color: var(--pm-on-mass);
-}
-
 /* Press feedback where the tap highlight is off; filled controls keep the treatment above. */
 .pm-quickbar-tile:active,
 .pm-manager-tab:not(.pm-manager-tab-active):active,
@@ -2522,13 +2476,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
         background: color-mix(in srgb, var(--pm-mass) 84%, var(--pm-on-mass));
         color: var(--pm-on-mass);
         border-color: var(--pm-mass);
-    }
-
-    .pm-mass .pm-manager-primary:hover,
-    .pm-mass .pm-quickbar-chip-active:hover {
-        background: color-mix(in srgb, var(--pm-on-mass) 84%, var(--pm-mass));
-        color: var(--pm-mass);
-        border-color: var(--pm-on-mass);
     }
 }
 
@@ -2610,8 +2557,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 }
 
 /* No doubled rule above the footer. */
-.pm-quickbar-group:has(+ .pm-quickbar-footer),
-.pm-quickbar-group:last-child {
+.pm-quickbar-group:has(+ .pm-quickbar-footer) {
     border-bottom: none;
 }
 
@@ -2691,11 +2637,6 @@ input[type="range"].pm-framing-zoom {
     color: var(--pm-muted-2);
 }
 
-/* The caption right after the band is the first (:first-of-type cannot find it). */
-.pm-band + .pm-settings-section {
-    border-top: none;
-}
-
 /* The raw full description: the whole screen is for this text, so no height cap. */
 .pm-full-raw .pm-manager-textscroll {
     max-height: none;
@@ -2733,8 +2674,7 @@ input[type="range"].pm-framing-zoom {
 }
 
 /* A search hit on ink inverts. */
-.pm-picked .pm-mark,
-.pm-mass .pm-mark {
+.pm-picked .pm-mark {
     background: var(--pm-on-mass);
     color: var(--pm-mass);
 }
@@ -2755,7 +2695,6 @@ input[type="range"].pm-framing-zoom {
     .pm-settings {
         --pm-on-mass: Canvas;
         --pm-mass: CanvasText;
-        --pm-mass-muted: color-mix(in srgb, Canvas 68%, CanvasText);
         color-scheme: light dark;
     }
 
@@ -3138,10 +3077,7 @@ input[type="range"].pm-framing-zoom {
     padding: 4px 0 6px var(--pm-gutter);
 }
 
-.pm-manager-expand .pm-manager-picks,
-.pm-manager-expand .pm-manager-note,
-.pm-manager-expand .pm-manager-actions,
-.pm-manager-expand .pm-manager-actionswrap {
+.pm-manager-expand .pm-manager-note {
     padding-left: 0;
     padding-right: 0;
 }

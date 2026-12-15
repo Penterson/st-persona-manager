@@ -180,7 +180,7 @@ test('quickbar.js: the version delete arms the slot and the row sits above the r
     const drop = text.slice(text.indexOf('function dropVersionFromPanel('), text.indexOf('function undoDeleteFromPanel('));
     assert.ok(/if \(commit\('version-delete', name\)\) armUndo\(/.test(drop));
     const group = text.slice(text.indexOf('function versionGroup('), text.indexOf('let versionToolsAt'));
-    assert.ok(group.indexOf('peekUndo(s.avatar)') !== -1 && group.indexOf('peekUndo(s.avatar)') < group.indexOf('peekCombo(s.avatar)'));
+    assert.ok(group.indexOf('peekUndo(s.avatar, s.persona)') !== -1 && group.indexOf('peekUndo(s.avatar, s.persona)') < group.indexOf('peekCombo(s.avatar)'));
 });
 
 test('settings drawer: three captioned rows, the deletes apart, [관리자 열기] first', () => {

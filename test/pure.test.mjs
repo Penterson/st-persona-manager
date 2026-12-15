@@ -247,10 +247,10 @@ test('previewText and historyView', () => {
     const p = makeDefaultPersona(ids);
     const v = p.variants[p.sections[0].id][0];
     p.history = { [v.id]: [{ at: 1, text: 'old' }, { at: 2, text: 'newer' }] };
-    const view = historyView(p, p.sections[0].id);
+    const view = historyView(p);
     assert.equal(view[0].variants[0].count, 2);
     assert.deepEqual(view[0].variants[0].snapshots.map(s => s.index), [1, 0]);
-    assert.deepEqual(historyView(p, null, null)[0].variants[0].snapshots, []);
+    assert.deepEqual(historyView(p, null)[0].variants[0].snapshots, []);
 });
 
 test('clampSetting and parseImportedRoot', () => {
@@ -378,8 +378,9 @@ test('waitFor, popups and commands', async () => {
     assert.equal(await waitFor(() => false, resolve => resolve(), 2), false);
     assert.equal(popupVerdict({ before: ['x'], during: ['x', 'y'], openAtEnd: ['y'] }), true);
     assert.equal(popupVerdict({ before: [], during: ['flash'], openAtEnd: [] }), false);
-    assert.equal(shouldSelfCorrect({ needsDrop: false, elapsedMs: 4000, foreignOpen: false }), true);
-    assert.equal(shouldSelfCorrect({ needsDrop: true, elapsedMs: 4000, foreignOpen: false }), false);
+    assert.equal(shouldSelfCorrect({ needsDrop: false, foreignOpen: false }), true);
+    assert.equal(shouldSelfCorrect({ needsDrop: true, foreignOpen: false }), false);
+    assert.equal(shouldSelfCorrect({ needsDrop: false, foreignOpen: true }), false);
     assert.equal(pickPersonaCommand({ persona: {}, 'persona-set': {} }), 'persona-set');
     assert.equal(pickPersonaCommand({ constructor: {} }), null);
     // Strict parsing: | and a newline need no escape (command.test.mjs).

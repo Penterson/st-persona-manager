@@ -4,7 +4,7 @@ import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAn
 import { freshContext, saveSettings } from './modules/ctx.js';
 import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
-    listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath,
+    listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath, assetClass,
 } from './modules/assets.js';
 import { mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning } from './modules/quickbar.js';
 import { STRINGS } from './modules/strings.js';
@@ -101,6 +101,17 @@ function resolveTag({ folderKey, filename }) {
 
 function render(el) {
     renderInElement(el, resolveTag, getState()?.settings.assetStyle);
+}
+
+/* The style picked in the settings drawer, on the pictures already in the chat too: render sets it
+   only as it replaces a tag. */
+let drawnStyle = null;
+
+function restyleImages() {
+    const style = getState()?.settings.assetStyle ?? null;
+    if (style === drawnStyle) return;
+    drawnStyle = style;
+    for (const img of document.querySelectorAll('#chat img.pm-asset')) img.className = assetClass(style);
 }
 
 function renderOne(messageIndex) {
@@ -213,15 +224,20 @@ function startChatObserver() {
 }
 
 /* A folder changed in the manager (manager.js refreshAssetViews, detail.avatar): it is no longer
-   known to be empty, so the next switch to it waits for its listing again (needsHold). For the
-   persona in use, a picture replaced under the same name: rendered <img>s are repointed,
-   dropping the old size. */
-function onAssetsChanged(event) {
-    const avatar = event?.detail?.avatar ?? null;
-    if (avatar) emptyFolders.delete(avatar);
+   known to be empty, so the next switch to it waits for its listing again (needsHold). Tags still
+   shown as text may name a picture just uploaded, so they are asked again, another persona's
+   folder through a new listing. For the persona in use, a picture replaced under the same name:
+   rendered <img>s are repointed, dropping the old size. */
+function onAssetsChanged({ detail: { avatar } }) {
+    emptyFolders.delete(avatar);
     const s = getState();
-    if (avatar && avatar !== s?.avatar) return;
-    if (!s?.assetPaths?.size) return;
+    if (!s) return;
+    folders.delete(resolveFolderKey(s.root, avatar));
+    if (avatar === s.avatar) repointImages(s);
+    renderAll();
+}
+
+function repointImages(s) {
     for (const img of document.querySelectorAll('#chat img.pm-asset')) {
         const src = img.getAttribute('src') ?? '';
         const fresh = lookupLabel(s.assetPaths, assetNameFromPath(src));
@@ -425,6 +441,7 @@ async function init() {
         onChatText();
     });
     document.addEventListener('pm:assets-changed', onAssetsChanged);
+    document.addEventListener('pm:changed', restyleImages);
 
     await initPrecise();
     // Torn down while waiting: stop (destroy() has removed the listeners above).
@@ -454,6 +471,7 @@ function destroy() {
     alive = false;
     stopChatObserver();
     document.removeEventListener('pm:assets-changed', onAssetsChanged);
+    document.removeEventListener('pm:changed', restyleImages);
     unmountQuickbar();
     unmountManager();
     // The id sweep at the end also catches a panel built by a previous load of this file.

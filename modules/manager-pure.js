@@ -1,7 +1,7 @@
 // Pure logic behind the manager screen; the DOM half is manager.js.
 import { addLog } from './history.js';
 import {
-    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, findVersion, liveVariant, migrate, pickInEveryVersion,
+    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, findSection, findVariant, findVersion, liveVariant, migrate, pickInEveryVersion,
 } from './store.js';
 import { STRINGS } from './strings.js';
 import { validCrop, writtenKey } from './framing.js';
@@ -125,7 +125,6 @@ export function versionSummary(persona, version) {
         return {
             sectionId: section.id,
             sectionName: section.name ?? '',
-            variantId: variantId ?? null,
             label: variant ? (variant.label ?? '') : NO_PICK_LABEL,
             dead: !variant,
         };
@@ -196,6 +195,16 @@ export function dropVersionFrom(persona, versionId) {
 // Display order only (no prompt reads it).
 export function moveVersion(persona, versionId, delta) {
     return stepById(persona?.versions, versionId, delta);
+}
+
+// Moves one item's live pick and asks write(detail) to store it. A refused write takes the pick
+// back, or it would go out with the next unrelated save. Answers whether the write was accepted.
+export function setPick(persona, sectionId, variantId, write) {
+    const previous = persona.activePicks;
+    persona.activePicks = { ...(previous ?? {}), [sectionId]: variantId };
+    if (write(`${findSection(persona, sectionId)?.name ?? ''}: ${findVariant(persona, sectionId, variantId)?.label ?? ''}`)) return true;
+    persona.activePicks = previous;
+    return false;
 }
 
 // Points the live picks at the version's and asks write() to store them. A refused write puts the
@@ -299,8 +308,11 @@ export function armUndo(avatar, label, beforeJson, afterJson, kind = 'item') {
     return undoSlot;
 }
 
-export function peekUndo(avatar) {
-    return undoSlot && undoSlot.avatar === avatar ? undoSlot : null;
+// persona, when given: the record the way back is offered on. Anything that changed it since the
+// delete, through whatever path, leaves nothing to offer.
+export function peekUndo(avatar, persona) {
+    if (undoSlot?.avatar !== avatar) return null;
+    return persona === undefined || undoShape(persona) === undoSlot.after ? undoSlot : null;
 }
 
 // No argument empties the slot whoever it belongs to.
@@ -357,12 +369,11 @@ export function previewText(text, max = PREVIEW_CHARS) {
 // Variants grouped by section, snapshots newest first, each keeping its storage index (what
 // history.js restore() takes). previewFor limits the costly previews: omit it for all, pass a
 // variantId for that variant's only, or null for counts alone.
-export function historyView(persona, sectionId, previewFor) {
+export function historyView(persona, previewFor) {
     const history = persona?.history ?? {};
     const everything = previewFor === undefined;
     const groups = [];
     for (const section of persona?.sections ?? []) {
-        if (sectionId && section.id !== sectionId) continue;
         const variants = (persona?.variants?.[section.id] ?? []).map(variant => {
             const list = history[variant.id] ?? [];
             const wanted = everything || previewFor === variant.id;
@@ -411,12 +422,15 @@ const plainObject = value => !!value && typeof value === 'object' && !Array.isAr
 
 /* Items and choices a hand-edited file broke would throw in every composition (a null item has
    no id, a number has no trim), so an import drops entries that hold nothing readable and turns
-   a non-text body into text. */
+   a non-text body into text. A keyed container of another type starts empty: a text refuses the
+   first key written, and an array loses its keys on save. */
 function repairItems(persona) {
     persona.sections = Array.isArray(persona.sections)
         ? persona.sections.filter(section => plainObject(section) && typeof section.id === 'string' && section.id !== '')
         : [];
-    if (!plainObject(persona.variants)) persona.variants = {};
+    for (const key of ['variants', 'activePicks', 'history', 'names']) {
+        if (!plainObject(persona[key])) persona[key] = {};
+    }
     for (const [sectionId, list] of Object.entries(persona.variants)) {
         const choices = Array.isArray(list) ? list.filter(plainObject) : [];
         for (const choice of choices) {
@@ -509,7 +523,6 @@ export function planFullTextSave(persona, blocks, texts) {
         writes.push({
             sectionId: block.sectionId,
             variantId: block.variantId,
-            label: variant.label ?? '',
             before,
             after: next,
         });
@@ -1074,7 +1087,7 @@ export function latestHistoryVariant(persona) {
 // The storage index of the snapshot the history tab lists first for a choice (the newest), or
 // null without one.
 export function firstSnapshotIndex(persona, variantId) {
-    const entry = historyView(persona, null, variantId)
+    const entry = historyView(persona, variantId)
         .flatMap(group => group.variants)
         .find(item => item.variantId === variantId);
     return entry?.snapshots?.[0]?.index ?? null;
@@ -1092,11 +1105,4 @@ export function shortTime(at, now) {
     const current = new Date(Number(now));
     const sameYear = !Number.isNaN(current.getTime()) && current.getFullYear() === d.getFullYear();
     return sameYear ? day : `${d.getFullYear()}-${day}`;
-}
-
-// What a close does about unsaved work: 'ask' for working copies the draft store does not keep,
-// 'keep' for typing in the body editor alone (stored as a draft, said in a toast), else 'plain'.
-export function closeKind({ editorDirty = false, revising = 0, fullDirty = 0 } = {}) {
-    if (revising > 0 || fullDirty > 0) return 'ask';
-    return editorDirty ? 'keep' : 'plain';
 }

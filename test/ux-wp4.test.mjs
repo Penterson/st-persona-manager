@@ -111,9 +111,7 @@ test('manager.js: commit passes outside and force on, and clears the kept combin
 
 test('manager.js: a version apply keeps an unsaved combination and says it was applied', () => {
     const body = bodyOf('applyVersion');
-    assert.match(body, /selectionSaved\(after\.persona\)/);
-    assert.match(body, /rememberCombo\(startAvatar, before\)/);
-    assert.match(body, /clearCombo\(startAvatar\)/);
+    assert.match(body, /applyVersionKeepingCombo\(startAvatar, after\.persona, version,/);
     assert.match(body, /STRINGS\.manager\.versionApplied/);
 });
 

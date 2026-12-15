@@ -1,5 +1,6 @@
 // Pure logic behind the quick panel; the DOM half is quickbar.js.
 import { findVersion } from './store.js';
+import { applyVersionPicks } from './manager-pure.js';
 import { livingLabels, filterByLabel, sortEntries } from './roster.js';
 import { STRINGS } from './strings.js';
 import { chatSources, contextLanguage } from './search-pure.js';
@@ -72,10 +73,8 @@ export function popupVerdict({ before, during, openAtEnd } = {}) {
 
 // Whether a long-unanswered popup means the verdict was wrong. Not if our host is already
 // dropped (the user is just reading) or a foreign dialog is open (the question is reachable).
-export function shouldSelfCorrect({ needsDrop, elapsedMs, foreignOpen } = {}) {
-    if (needsDrop) return false;
-    if (!(Number(elapsedMs) >= POPUP_STUCK_MS)) return false;
-    return !foreignOpen;
+export function shouldSelfCorrect({ needsDrop, foreignOpen } = {}) {
+    return !needsDrop && !foreignOpen;
 }
 
 // The diverged banner's controls. Revert and absorb mutate settings before state.js can
@@ -316,29 +315,34 @@ export function peekCombo(avatar) {
     return lastCombo && lastCombo.avatar === avatar ? lastCombo : null;
 }
 
+// No argument empties the slot whoever it belongs to.
 export function clearCombo(avatar) {
-    if (lastCombo && lastCombo.avatar === avatar) lastCombo = null;
+    if (avatar === undefined || lastCombo?.avatar === avatar) lastCombo = null;
+}
+
+// A version put on (applyVersionPicks), the combination it replaces kept when no version holds it:
+// a saved one has its own version row to tap, an unsaved one would be gone.
+export function applyVersionKeepingCombo(avatar, persona, version, write) {
+    const before = selectionSaved(persona) ? null : { ...persona };
+    if (!applyVersionPicks(persona, version, write)) return false;
+    if (before) rememberCombo(avatar, before);
+    else clearCombo(avatar);
+    return true;
 }
 
 /* Puts a remembered combination back, as applyVersionPicks puts a version on: true once write()
    accepts it, false (and the picks as they were) when it does not, 'gone' with nothing touched
-   when a pick names a choice deleted since. Picks of deleted items are carried as they are, as
-   in versionApplicable. */
+   when a pick names a choice deleted since, or every item it names is gone. Picks of deleted
+   items are carried as they are, as in versionApplicable. Used up either way, unless refused. */
 export function restoreCombo(persona, combo, write) {
-    if (!persona || !combo) return 'gone';
     const living = new Set(livingSections(persona));
-    for (const [sectionId, variantId] of Object.entries(combo.picks ?? {})) {
-        if (!living.has(sectionId)) continue;
-        if (!pickApplicable(persona, sectionId, variantId)) return 'gone';
-    }
-    const previous = { id: persona.activeVersionId, picks: persona.activePicks };
+    const picks = Object.entries(combo?.picks ?? {}).filter(([sectionId]) => living.has(sectionId));
     // A version deleted since leaves the combination with no version to name.
-    persona.activeVersionId = findVersion(persona, combo.versionId) ? combo.versionId : null;
-    persona.activePicks = { ...(combo.picks ?? {}) };
-    if (write()) return true;
-    persona.activeVersionId = previous.id;
-    persona.activePicks = previous.picks;
-    return false;
+    const version = { id: findVersion(persona, combo?.versionId) ? combo.versionId : null, picks: combo?.picks };
+    const result = picks.length && picks.every(([sectionId, variantId]) => pickApplicable(persona, sectionId, variantId))
+        ? applyVersionPicks(persona, version, write) : 'gone';
+    if (result && combo === lastCombo) lastCombo = null;
+    return result;
 }
 
 // The name offered for a new version: the lowest '버전 N' no version of the persona carries.

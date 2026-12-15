@@ -46,8 +46,10 @@ export function validTemplate(template) {
 
 const fill = (pattern, name) => String(pattern ?? '').split('{name}').join(name);
 
+const trimEnd = line => String(line ?? '').replace(/[ \t]+$/, '');
+
 // Whether a line is the wanted title line, trailing spaces aside.
-const sameLine = (line, wanted) => !!wanted && line.replace(/[ \t]+$/, '') === wanted;
+const sameLine = (line, wanted) => !!wanted && trimEnd(line) === trimEnd(wanted);
 
 // Items printed without a title line: an own-format preamble or the whole-text item.
 export function untitledIds(persona) {
@@ -120,8 +122,6 @@ export function writePlacement(ctx, avatarId, patch, activeAvatar = null) {
 export function compose(persona) {
     return composePicked(persona, persona?.activePicks);
 }
-
-const trimEnd = line => String(line ?? '').replace(/[ \t]+$/, '');
 
 // The first line after index with any text on it, or ''.
 function nextFilledLine(lines, index) {
@@ -274,6 +274,25 @@ export function fullTextSplittable(persona, blocks) {
         || (!untitled.has(block?.sectionId) && !!headingLine(persona?.headingFormat, block?.sectionName ?? '', persona?.headingTemplate)));
 }
 
+/* The lines of the edited joined view that read like a title but are a body's own: those that
+   already stood in a body when the view was joined. Their place in the run of title-like lines
+   tells them from the titles, while that run is as it was printed. None are known once such a line
+   was added, removed or moved past another title, or past its own: then the look-alike, not the
+   title, has the title's first body line under it. */
+function bodyLookalikes(list, lines) {
+    const heads = new Set(list.map(block => trimEnd(block.head)).filter(Boolean));
+    const printed = list.filter(block => block.required).flatMap(block => [
+        { line: trimEnd(block.head), opens: block },
+        ...[...block.body, block.close].map(line => ({ line: trimEnd(line), opens: null })),
+    ]).filter(entry => heads.has(entry.line));
+    const found = [...lines.keys()].filter(at => heads.has(trimEnd(lines[at])));
+    if (found.length !== printed.length || found.some((at, i) => trimEnd(lines[at]) !== printed[i].line)) return new Set();
+    const above = (at, block) => sameLine(nextFilledLine(lines, at), block.body[0]);
+    const swapped = printed.some(({ line, opens }, i) => opens && !above(found[i], opens)
+        && found.some((at, j) => !printed[j].opens && printed[j].line === line && above(at, opens)));
+    return new Set(swapped ? [] : found.filter((_, i) => !printed[i].opens));
+}
+
 /* The joined view, edited, divided back into its blocks (buildReplaceBlocks', empty bodies
    included). current holds the working texts the view was joined from: a block printed there must
    keep its title line; an empty one is filled only if its title line is typed in, in item order.
@@ -291,6 +310,7 @@ export function splitFullText(persona, blocks, text, current) {
             name,
             head: bare ? '' : headingLine(format, name, template),
             close: bare ? '' : closingLine(format, name, template),
+            body: linesOf(body.trim()),
             required: !!body.trim(),
         };
     });
@@ -301,15 +321,17 @@ export function splitFullText(persona, blocks, text, current) {
     const headless = list.find((block, index) => index > 0 && !block.head);
     if (headless) return { ok: false, reason: 'missing', name: headless.name };
     const lines = linesOf(text);
+    const own = bodyLookalikes(list, lines);
     const starts = list.map(() => -1);
     let last = -1;
     for (const [at, line] of lines.entries()) {
+        if (own.has(at)) continue;
         /* Items may share a name. With fewer such title lines left than items, the lines belong
            to the filled ones (an empty item's title is never printed); with as many, in order. */
         const same = [];
         for (const [index, block] of list.entries()) if (index > last && sameLine(line, block.head)) same.push(index);
         if (same.length > 1) {
-            const left = lines.slice(at).filter(other => sameLine(other, list[same[0]].head)).length;
+            const left = lines.filter((other, i) => i >= at && !own.has(i) && sameLine(other, list[same[0]].head)).length;
             while (same.length > left) {
                 const spare = same.findIndex(index => !list[index].required);
                 if (spare === -1) break;
@@ -373,16 +395,16 @@ export function composeFrom(persona, blocks, texts) {
     return joinBlocks(persona, parts);
 }
 
-function ensureDescriptor(pu, avatarId) {
+function ensureDescriptor(pu, avatarId, activeAvatar) {
     if (!pu.persona_descriptions) pu.persona_descriptions = {};
     let descriptor = pu.persona_descriptions[avatarId];
     if (!descriptor) {
-        // No invented values: SillyTavern falls back to its defaults for missing
-        // position, depth and role. The active settings are mirrored when present.
+        // No invented values: SillyTavern falls back to its defaults for missing position, depth
+        // and role. The singular settings are the persona's in use, so only that one takes them.
         descriptor = { description: '', lorebook: '', title: '' };
-        if (pu.persona_description_position !== undefined) descriptor.position = pu.persona_description_position;
-        if (pu.persona_description_depth !== undefined) descriptor.depth = pu.persona_description_depth;
-        if (pu.persona_description_role !== undefined) descriptor.role = pu.persona_description_role;
+        for (const key of avatarId === activeAvatar ? ['position', 'depth', 'role'] : []) {
+            if (pu[`persona_description_${key}`] !== undefined) descriptor[key] = pu[`persona_description_${key}`];
+        }
         pu.persona_descriptions[avatarId] = descriptor;
     }
     return descriptor;
@@ -392,7 +414,7 @@ export function writeDescription(ctx, avatarId, persona, activeAvatar) {
     const result = compose(persona);
     const pu = ctx.powerUserSettings;
 
-    const descriptor = ensureDescriptor(pu, avatarId);
+    const descriptor = ensureDescriptor(pu, avatarId, activeAvatar);
     descriptor.description = result.text;
 
     if (avatarId === activeAvatar) pu.persona_description = result.text;

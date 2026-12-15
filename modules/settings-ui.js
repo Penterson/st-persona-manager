@@ -1,6 +1,8 @@
 // The settings screen: an inline drawer among the other extensions' settings, toggled by its own
 // handler (see buildPanel). Handlers look everything up when they run.
-import { MODULE_NAME, makeId, pruneEmpty, HEADING_FORMATS, TILE_SHAPES, ADOPT_MODES, carryServerFacts } from './store.js';
+import {
+    MODULE_NAME, makeId, pruneEmpty, HEADING_FORMATS, TILE_SHAPES, ADOPT_MODES, carryServerFacts, clampSetting, SETTING_RANGES,
+} from './store.js';
 import { holdImportedAbsorb } from './compose.js';
 import { getRoot, getState, readUsageBytes, refresh, refreshAssets, autoAbsorbAnnounced, writeSetting } from './state.js';
 import { freshContext, saveSettings, getPrecisePath, avatarBlockReport } from './ctx.js';
@@ -9,7 +11,6 @@ import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets, resetBackup
 import { notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager } from './quickbar.js';
 import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button, applyGround } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
-import { clampSetting, SETTING_RANGES } from './store.js';
 import { serializeRoot, parseImportedRoot } from './manager-pure.js';
 import { STRINGS } from './strings.js';
 
@@ -91,22 +92,21 @@ function numberField(key, labelText, hint) {
     input.step = String(range.step);
     input.inputMode = 'numeric';
     input.dataset.pmKey = key;
+    // syncFields leaves the focused field alone, and a spinner or an arrow key keeps the focus.
+    const putBack = () => { input.value = String(getRoot()?.settings?.[key] ?? ''); syncFields(); };
     const apply = async () => {
         const root = getRoot();
-        if (!root || root.readOnly) { syncFields(); return; }
+        if (!root || root.readOnly) { putBack(); return; }
         const value = clampSetting(key, input.value);
         const previous = root.settings[key];
         if (value === previous) { input.value = String(value); return; }
         // A tighter cap deletes existing history at once, so it is confirmed and reported.
         const destructive = tightensCap(key, previous, value);
-        if (destructive && !(await askConfirm(STRINGS.settings.confirmTightenCap))) {
-            syncFields();
-            return;
-        }
+        if (destructive && !(await askConfirm(STRINGS.settings.confirmTightenCap))) { putBack(); return; }
         // Re-read after the await: an import can replace the whole root meanwhile. Stored
         // quietly: the save below follows the trim.
         const after = getRoot();
-        if (!after || after.readOnly || !writeSetting(key, value, { quiet: true })) { syncFields(); return; }
+        if (!after || after.readOnly || !writeSetting(key, value, { quiet: true })) { putBack(); return; }
         let dropped = 0;
         if (destructive) {
             const now = Date.now();
@@ -415,12 +415,12 @@ function syncFields() {
     box.querySelector('.pm-settings-readonly')?.classList.toggle('pm-hidden', !readOnly);
 }
 
-// The identification line: which route named the active persona (it decides whether same-named
-// personas are editable). An indirect route adds ST's avatar tile classes, for a screenshot.
 // The persona and source the identification line was last drawn for (identityKey).
 let identified = null;
 const identityKey = s => `${s?.avatar ?? ''}\u0000${s?.source ?? 'none'}`;
 
+// The identification line: which route named the active persona (it decides whether same-named
+// personas are editable). An indirect route adds ST's avatar tile classes, for a screenshot.
 function refreshIdentify() {
     const box = panel();
     const line = box?.querySelector('.pm-settings-identify');

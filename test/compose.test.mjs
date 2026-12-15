@@ -79,10 +79,10 @@ test('hasDiverged sees an outside edit and markComposed clears it', () => {
     assert.equal(baselineSignature({}), textSignature(''));
 });
 
-test('ensureDescriptor mirrors active placement without inventing values', () => {
+test('a new descriptor for the persona in use mirrors its placement without inventing values', () => {
     const p = personaWith(['x']);
     const ctx = fakeContext({ persona_description_position: 4, persona_description_depth: 2 });
-    writeDescription(ctx, 'n.png', p, null);
+    writeDescription(ctx, 'n.png', p, 'n.png');
     const d = ctx.powerUserSettings.persona_descriptions['n.png'];
     assert.equal(d.position, 4);
     assert.equal(d.depth, 2);

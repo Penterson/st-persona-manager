@@ -42,6 +42,12 @@ export function toChosung(s) {
     return out;
 }
 
+// Korean keyboards join two initial consonants typed in a row where a final cluster exists
+// (ㄱ then ㅅ is ㄳ), and no syllable starts with a cluster.
+const CLUSTERS = Object.freeze({
+    ㄳ: 'ㄱㅅ', ㄵ: 'ㄴㅈ', ㄶ: 'ㄴㅎ', ㄺ: 'ㄹㄱ', ㄻ: 'ㄹㅁ', ㄼ: 'ㄹㅂ', ㄽ: 'ㄹㅅ', ㄾ: 'ㄹㅌ', ㄿ: 'ㄹㅍ', ㅀ: 'ㄹㅎ', ㅄ: 'ㅂㅅ',
+});
+
 function isSubsequence(text, q) {
     let i = 0;
     for (let j = 0; j < text.length && i < q.length; j++) if (text[j] === q[i]) i++;
@@ -114,7 +120,7 @@ let lastQuery = null;
 function prepQuery(term) {
     if (!lastQuery || lastQuery.raw !== term) {
         const qn = normalize(term);
-        lastQuery = { raw: term, qn, qc: toChosung(qn) };
+        lastQuery = { raw: term, qn, qc: toChosung(qn).replace(/[ㄳㄵㄶㄺ-ㅀㅄ]/g, ch => CLUSTERS[ch]) };
     }
     return lastQuery;
 }

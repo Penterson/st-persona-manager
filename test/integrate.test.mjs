@@ -43,7 +43,7 @@ test('quickbar.js: a chat-scope rename to the name the list already holds catche
     const block = body.slice(same, body.indexOf('// The duplicate-name rule'));
     // Unchanged only when nothing is left to do; otherwise the switch runs with no map write.
     assert.match(block, /!toChat \|\| \(getState\(\)\?\.avatar \?\? null\) !== avatar \|\| ctx\.name1 === name/);
-    assert.match(block, /await switchPersona\(avatar, name, \{ closeOnDone, quiet, announce: false \}\)/);
+    assert.match(block, /await switchPersona\(avatar, name, \{ quiet, announce: false \}\)/);
     assert.ok(!block.includes('personas[avatar] ='), 'no map write, so nothing to roll back');
 });
 

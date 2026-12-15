@@ -67,7 +67,7 @@ export const STRINGS = deepFreeze({
         // The count is what the user acts on, so it leads.
         emptyItems: n => `선택지 미지정 항목 ${n}개`,
         cannotSaveNow: '현재 저장 불가',
-        personaChanged: '페르소나 변경으로 패널 새로고침',
+        personaChanged: '페르소나 변경으로 작업 취소',
         personaChangedNotSaved: '페르소나 변경으로 저장 취소',
         readOnly: '더 새로운 확장 버전의 데이터라 읽기 전용. 확장 업데이트 후 편집 가능',
         versionNotApplicable: '해당 버전은 현재 페르소나에 적용 불가',
@@ -685,6 +685,7 @@ export const STRINGS = deepFreeze({
         framingWhole: '원본 그대로 적용',
         framingUploading: '올리는 중',
         framingConfirmLeave: '고른 이미지 버리고 닫기',
+        framingConfirmReplace: '고른 이미지 버리고 다른 이미지 열기',
         framingConfirmSwitch: '고른 이미지 버리고 다른 페르소나로 이동',
         // A version's picture written to the avatar; the upload can take seconds after the tap.
         // The first write backs up the old avatar into the asset folder, which is announced.
@@ -890,11 +891,11 @@ export const STRINGS = deepFreeze({
         defaultHeadingFormatHint: '관리를 새로 시작하는 페르소나가 쓸 형식. 이미 만든 페르소나는 편집 탭에서 각각 변경',
         splitOnAdopt: '관리 시작 때 설명문 넣는 방식',
         splitOnAdoptHint: '전문 항목에 그대로: 설명문 전체를 "전문" 항목 하나에 배치, 나누기는 나중에 편집 탭의 [원래 항목으로 재구성]·[제목별 분류]로. 바로 분류(설명문의 제목대로): 설명문에 이미 있는 제목의 이름·순서·모양으로 항목 구성, 설명문 글자 변경 없음. 같은 모양의 제목이 2개 미만이거나 그대로 재현되지 않으면 전문 항목에 배치. 바로 분류(기본 항목에 맞춰): 외모·성격 같은 기본 항목으로 이동. 관리 시작 단추 옆에서도 선택 가능',
-        adoptModeNames: Object.freeze({
+        adoptModeNames: {
             whole: '전문 항목에 그대로 (기본)',
             own: '바로 분류: 설명문의 제목대로',
             defaults: '바로 분류: 기본 항목에 맞춰',
-        }),
+        },
         autoAbsorbOutside: 'SillyTavern에서 고친 설명문 자동 반영',
         autoAbsorbOutsideHint: 'SillyTavern 페르소나 화면에서 설명문을 고치면 항목 본문에 바로 반영(이전 본문은 이력에 보관). 본문이 여러 항목에 있으면 항목 제목 줄 기준으로 나누므로, 제목 줄이 지워졌거나 순서가 바뀌었거나 항목 제목 형식이 없음이면 반영하지 않고 SillyTavern 수정 알림 표시',
         autoLocalName: '언어별 이름 자동 적용',
@@ -942,7 +943,7 @@ export const STRINGS = deepFreeze({
         // Every asset prompt ever shipped as the default. migrate swaps a stored template
         // that is byte-identical to one of these for the current default and leaves any
         // other (the user's own) alone, so retired defaults must stay listed.
-        legacyAssetPrompts: Object.freeze([
+        legacyAssetPrompts: [
             '아래는 {{user}}의 이미지 목록이다. 장면에 어울리면 {{pimg::파일명}} 형태로 한 번만 넣어라.\n{{persona_assets}}',
             '{{user}}의 이미지는 아래 목록이 전부다.\n'
             + '{{persona_assets}}\n'
@@ -953,7 +954,7 @@ export const STRINGS = deepFreeze({
             + '- 한 응답에 최대 두 개. 문단이 끝난 자리에만 넣고 문장 중간에는 넣지 않는다.\n'
             + '- 장면의 내용이나 분위기와 맞는 것이 있을 때만 넣는다. 없으면 넣지 않는다.\n'
             + '- 최근 응답에서 쓴 이름은 다시 쓰지 않는다.',
-        ]),
+        ],
         // Sent to the model, never shown, hence English. Tags must carry no file extension
         // (labels have none, so such a tag resolves to nothing) and no form but pimg.
         assetPromptDefault:
