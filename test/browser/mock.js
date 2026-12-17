@@ -11,7 +11,7 @@
         PERSONA_UPDATED: 'persona_updated', PERSONA_RENAMED: 'persona_renamed', PERSONA_CREATED: 'persona_created',
         PERSONA_DELETED: 'persona_deleted', CHAT_CHANGED: 'chat_changed', USER_MESSAGE_RENDERED: 'user_message_rendered',
         CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated',
-        MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent',
+        MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent', CHARACTER_RENAMED: 'character_renamed',
     };
     const characters = [{
         name: 'Char', avatar: 'char.png', description: 'A friendly guide who lives by the park.',
@@ -44,6 +44,7 @@
     ];
     let name1 = 'Alice';
     const macros = {};
+    const slashCommands = window.__slashCommands = { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {} };
     const popupAnswers = window.__popupAnswers = [];
     const saveCalls = window.__saveCalls = [];
     const slash = window.__slash = [];
@@ -180,7 +181,7 @@
     const ctxOf = () => ({
         eventSource, event_types, powerUserSettings, extensionSettings, chat, name1,
         name2: window.__homeScreen ? 'Assistant' : 'Char',
-        characters, characterId: window.__homeScreen ? undefined : 0, chatId: 'Char - 2026-12-06',
+        characters, characterId: window.__homeScreen ? undefined : 0, chatId: window.__chatId ?? 'Char - 2026-12-06',
         chatMetadata,
         // Saved at once here; SillyTavern's saves the whole chat a moment later.
         saveMetadataDebounced() { window.__metadataSaves++; saveChatFile(); },
@@ -205,7 +206,9 @@
             // An answer given as a function: something else happens while the question is up.
             return typeof next === 'function' ? next() : next;
         },
-        SlashCommandParser: { commands: { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {} } },
+        SlashCommandParser: { commands: slashCommands, addCommandObject(command) { slashCommands[command.name] = command; } },
+        SlashCommand: { fromProps: props => ({ ...props }) },
+        SlashCommandArgument: { fromProps: props => ({ ...props }) },
         // Read as SillyTavern reads it (st-command.js): parsed with the flags given, else loosely
         // (the usual user default), then every argument substituted as the macro setting says.
         async executeSlashCommandsWithOptions(text, options = {}) {
@@ -240,6 +243,9 @@
     window.SillyTavern = { getContext: ctxOf };
     window.__macros = macros;
     window.__setName1 = v => { name1 = v; };
+    // Another chat with the same character, or the same one again.
+    window.__openChat = async id => { window.__chatId = id; await eventSource.emit(event_types.CHAT_CHANGED, id); };
+    window.__emit = (type, ...args) => eventSource.emit(event_types[type], ...args);
     window.__selectAvatar = id => {
         for (const n of document.querySelectorAll('#user_avatar_block [data-avatar-id]')) n.classList.toggle('selected', n.dataset.avatarId === id);
         name1 = powerUserSettings.personas[id];

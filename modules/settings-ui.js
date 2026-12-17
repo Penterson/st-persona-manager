@@ -11,7 +11,7 @@ import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets, resetBackup
 import { notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager } from './quickbar.js';
 import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button, applyGround } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
-import { serializeRoot, parseImportedRoot } from './manager-pure.js';
+import { serializeRoot, parseImportedRoot, clearUndo } from './manager-pure.js';
 import { STRINGS } from './strings.js';
 
 // index.js also removes this id on teardown, so the two must agree on it.
@@ -109,6 +109,8 @@ function numberField(key, labelText, hint) {
         if (!after || after.readOnly || !writeSetting(key, value, { quiet: true })) { putBack(); return; }
         let dropped = 0;
         if (destructive) {
+            // A delete's undo holds the whole record as it was, history included.
+            clearUndo();
             const now = Date.now();
             dropped = expireOldHistory(after, after.settings, now)
                 + trimPerVariant(after, after.settings, now)
@@ -221,6 +223,8 @@ async function clearEveryPersona(question, clear, done, nothing) {
 
 function doClearHistory() {
     return clearEveryPersona(STRINGS.settings.confirmClearHistory, (persona, now) => {
+        // A delete's undo would bring the history it kept back.
+        clearUndo();
         let had = 0;
         for (const list of Object.values(persona.history)) had += Array.isArray(list) ? list.length : 0;
         if (!had) return 0;

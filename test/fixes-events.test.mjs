@@ -200,7 +200,10 @@ test('the state says whether the asset folder has been listed', async () => {
         fail = true;
         await refreshAssets();
         assert.equal(getState().assetsListed, false);
-        assert.equal(getState().assetPaths.size, 0);
+        // The names stay for the prompt's macros; nothing else takes them for a listing.
+        assert.deepEqual(getState().assetNames, ['pic1']);
+        assert.equal(getState().assetPaths.size, 1);
+        assert.ok(getState().assetError);
     } finally {
         globalThis.fetch = realFetch;
         setContextProvider();

@@ -633,17 +633,21 @@ export function applyReplacement(text, start, end, replacement) {
 }
 
 // Saves the revise screen as a new version: each changed section gets a new choice named after the
-// version and picked; nothing is overwritten. Logs variant-add only (the caller logs version-
-// create). Answers { version, changed, skipped }, or null for no name.
+// version and picked; nothing is overwritten. An item left as it was takes the choice the screen
+// showed, whatever was picked for it meanwhile. Logs variant-add only (the caller logs version-create). Answers { version, changed, skipped }, or null for no name.
 export function makeReplaceVersion(persona, blocks, workingTexts, name, makeIdFn, now) {
     const trimmed = String(name ?? '').trim();
     if (!persona || !trimmed) return null;
     const changed = [];
     const skipped = [];
+    if (!persona.activePicks) persona.activePicks = {};
     (blocks ?? []).forEach((block, index) => {
         // A missing working text means unchanged, never a deletion.
         const working = String(workingTexts?.[index] ?? block.text);
-        if (working === block.text) return;
+        if (working === block.text) {
+            if (findVariant(persona, block.sectionId, block.variantId)) persona.activePicks[block.sectionId] = block.variantId;
+            return;
+        }
         const list = persona.variants?.[block.sectionId];
         if (!Array.isArray(list) || !persona.sections?.some(section => section.id === block.sectionId)) {
             skipped.push(block.sectionName);
@@ -651,7 +655,6 @@ export function makeReplaceVersion(persona, blocks, workingTexts, name, makeIdFn
         }
         const variantId = makeId(makeIdFn);
         list.push({ id: variantId, label: trimmed, text: working, updatedAt: now });
-        if (!persona.activePicks) persona.activePicks = {};
         persona.activePicks[block.sectionId] = variantId;
         addLog(persona, 'variant-add', trimmed, now);
         changed.push({ sectionId: block.sectionId, variantId });
@@ -842,6 +845,7 @@ export function duplicatePersona(source, makeIdFn) {
             picks[fresh(sectionId)] = fresh(variantId);
         }
         const next = { ...version, id: makeId(makeIdFn), picks, tags: [...(version.tags ?? [])] };
+        if (Array.isArray(version.characters)) next.characters = [...version.characters];
         // Asset selections name files in a folder the copy does not own yet.
         next.assetSelection = null;
         delete next.assetSelectionExact;

@@ -21,6 +21,7 @@ import {
 } from './compose.js';
 import { addLog, snapshot, capHistory, restore, diffWords } from './history.js';
 import { tokensOf, resetTokens } from './tokens.js';
+import { characterKey, characterName, linkedCharacters, linkCharacter, unlinkCharacter } from './version-link.js';
 import { toggleMember, modifiedAt, sortEntries, SORT_KEYS } from './roster.js';
 import { itemsWithText, planResplit, applyResplit, splitOwnSections, seedOwnSections, sameText } from './classify.js';
 import {
@@ -1724,7 +1725,7 @@ function sectionBlock(persona, section, index, writable, reason) {
     if (active) editBtn.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
     pick.append(editBtn);
     head.append(pick);
-    head.append(dragHandle(section.id, writable, reason));
+    head.append(dragHandle(section.id, writable));
     // The name unfolds the choices; move, rename and delete wait behind [⋯] alone.
     head.append(foldMark(menu, () => toggleMenu(key)));
     box.append(head);
@@ -1754,7 +1755,7 @@ function sectionBlock(persona, section, index, writable, reason) {
     } else if (getState()?.settings.showItemPreview) {
         // The setting 본문 미리보기 줄 표시.
         const preview = el('div', `pm-manager-preview${active ? '' : ' pm-disabled'}`,
-            active ? (previewText(active.text, 60) || STRINGS.manager.previewEmpty) : STRINGS.manager.editNeedsPick);
+            active ? previewText(active.text, 60) : STRINGS.manager.editNeedsPick);
         if (active) {
             makeRowActivatable(preview, edit);
             preview.setAttribute('aria-label', STRINGS.manager.editorOpenAria(section.name ?? '', active.label ?? ''));
@@ -1843,7 +1844,6 @@ function redrawManagerListNow(key) {
 const languageMemo = new Map();
 
 function versionLanguage(persona, version, stamp) {
-    if (typeof stamp !== 'number') return detectLanguage(composePicked(persona, version?.picks).text);
     const key = `${version?.id}|${version?.updatedAt}|${stamp}`;
     if (languageMemo.has(key)) return languageMemo.get(key);
     if (languageMemo.size > 500) languageMemo.clear();
@@ -1942,25 +1942,21 @@ function doFillDefaults() {
 
 // Splits are refused over unsaved typing (editor, drafts, revise or full-text copies), which
 // would put the old whole text back on top of the split.
-function hasUnsavedBody(avatar, persona) {
+function hasUnsavedBody(persona) {
     if (editorDirty) return true;
     if (reviseDirtyCount() > 0 || fullDirtyCount() > 0) return true;
-    // Same rule as pendingDraft.
-    return (persona.sections ?? []).some(section =>
-        (persona.variants?.[section?.id] ?? []).some(variant => {
-            const draft = peekDraft(avatar, section.id, variant?.id);
-            return draft !== null && draft !== (variant?.text ?? '');
-        }));
+    return persona.sections.some(section =>
+        (persona.variants[section.id] ?? []).some(variant => pendingDraft(section.id, variant) !== null));
 }
 
 function doResplit() {
     return afterAsking(s => {
-        if (hasUnsavedBody(targetAvatar, s.persona)) { notify('warning', STRINGS.manager.resplitDraft); return false; }
+        if (hasUnsavedBody(s.persona)) { notify('warning', STRINGS.manager.resplitDraft); return false; }
         const plan = planResplit(s.persona);
         if (!plan) { notify('info', STRINGS.manager.resplitNothing); return false; }
         return askConfirm(STRINGS.manager.confirmResplit(plan.targets, plan.created));
     }, (persona, _, after) => {
-        if (hasUnsavedBody(after.avatar, persona)) { notify('warning', STRINGS.manager.resplitDraft); return; }
+        if (hasUnsavedBody(persona)) { notify('warning', STRINGS.manager.resplitDraft); return; }
         // Planned again on the persona as it stands now.
         const fresh = planResplit(persona);
         if (!fresh) { notify('info', STRINGS.manager.resplitNothing); scheduleDraw(); return; }
@@ -1994,7 +1990,7 @@ function doOwnSplit() {
     let own = null;
     let names = '';
     return afterAsking(s => {
-        if (hasUnsavedBody(targetAvatar, s.persona)) { notify('warning', STRINGS.manager.resplitDraft); return false; }
+        if (hasUnsavedBody(s.persona)) { notify('warning', STRINGS.manager.resplitDraft); return false; }
         const source = ownSplitSource(s.persona);
         if (!source) { notify('warning', STRINGS.manager.ownSplitNotOnly); return false; }
         body = source.variant.text;
@@ -2006,10 +2002,12 @@ function doOwnSplit() {
         names = trial.sections.map(section => section.name).join(', ');
         return askConfirm(STRINGS.manager.confirmOwnSplit(trial.sections.length, names));
     }, (persona, _, after) => {
-        if (hasUnsavedBody(after.avatar, persona)) { notify('warning', STRINGS.manager.resplitDraft); return; }
+        if (hasUnsavedBody(persona)) { notify('warning', STRINGS.manager.resplitDraft); return; }
         const again = ownSplitSource(persona);
         if (!again || again.variant.text !== body) { fail(STRINGS.manager.ownSplitNotOnly); return; }
         const now = Date.now();
+        // A version that printed nothing (a blank choice, or none) goes on printing nothing.
+        const blank = new Set(persona.versions.filter(version => !composePicked(persona, version.picks).text));
         const oldVariantId = again.variant.id;
         // Their history would linger under ids nothing can open, still counted against the cap.
         const replaced = Object.values(persona.variants).flat().map(variant => variant?.id);
@@ -2023,7 +2021,14 @@ function doOwnSplit() {
         historyVariant = null;
         historyIndex = null;
         // Every saved version points at the new items; the old ones are gone.
-        for (const version of persona.versions) version.picks = { ...persona.activePicks };
+        const none = {};
+        if (blank.size) {
+            for (const section of persona.sections) {
+                none[section.id] = makeId(freshContext()?.uuidv4);
+                persona.variants[section.id].push({ id: none[section.id], label: STRINGS.manager.emptyChoiceLabel, text: '', updatedAt: now });
+            }
+        }
+        for (const version of persona.versions) version.picks = { ...(blank.has(version) ? none : persona.activePicks) };
         trimHistory(after.root, after.settings, now);
         openVariant = null;
         closeRows();
@@ -2047,7 +2052,7 @@ function sizeTextOf(text) {
 }
 
 // Trailing, so a sentence typed at speed costs one count of the whole body.
-const sizeLines = debounced(() => refreshSizeLines(), 500);
+const sizeLines = debounced(() => { noteEditorTyping(); refreshSizeLines(); }, 500);
 
 function refreshSizeLines() {
     const panel = document.getElementById(PANEL_ID);
@@ -2064,7 +2069,20 @@ function refreshSizeLines() {
     if (s?.persona) fullLine.textContent = fullSizeText(s.persona);
 }
 
-// The editor's size line, with the unsaved mark while the text differs from what was opened.
+/* Typed and taken back is no edit: the mark goes, and a draft kept earlier with it. Only after typing
+   (sizeLines), and only ever takes the mark off: a body replaced from elsewhere under the field is no
+   typing. Until the next draw the field can still be the body's that was open before. */
+function noteEditorTyping() {
+    const field = document.getElementById(PANEL_ID)?.querySelector('.pm-manager-editor-text');
+    const { sectionId, variantId } = openVariant ?? {};
+    if (!field || field.dataset.pmBody !== variantId) return;
+    const variant = findVariant(getPersona(getRoot(), targetAvatar), sectionId, variantId);
+    if (!variant || field.value !== asField(variant.text)) return;
+    editorDirty = false;
+    takeDraft(targetAvatar, sectionId, variantId);
+}
+
+// The editor's size line, with the unsaved mark while the text differs from the stored body.
 function editorSizeText(text) {
     return sizeTextOf(text) + (editorDirty ? STRINGS.manager.dirtyMark : '');
 }
@@ -2162,12 +2180,36 @@ function openFullText() {
     stashDraft();
     openVariant = null;
     editorDirty = false;
+    showBlocks(blocks);
+    closeRows();
+    scheduleDraw();
+}
+
+function showBlocks(blocks) {
     resetFullText();
     fullActive = true;
     fullBlocks = blocks;
     fullTexts = blocks.map(block => block.text);
-    closeRows();
-    scheduleDraw();
+}
+
+/* Another tab, or an edit taken in from SillyTavern, can change the bodies while the screen is open.
+   With nothing typed it shows them as they are now; typing keeps the bodies it was made on
+   (planFullTextSave skips those no longer picked). */
+function followBodies(persona) {
+    const shape = blocks => JSON.stringify(blocks.map(block => [block.sectionId, block.sectionName, block.variantId, block.text.trim()]));
+    const now = buildReplaceBlocks(persona, true);
+    if (!now.length || shape(now) === shape(fullBlocks) || fullDirtyCount() > 0) return;
+    const view = fullView;
+    showBlocks(now);
+    fullView = view;
+    if (view === 'raw') openRaw(persona);
+}
+
+// The joined view's box, where its text can be divided back.
+function openRaw(persona) {
+    if (!fullTextSplittable(persona, fullBlocks)) return;
+    const text = composeFrom(persona, fullBlocks, fullTexts);
+    fullRaw = { text, start: text };
 }
 
 // Leaves an editing screen, asking first when that would discard working copies.
@@ -2202,6 +2244,9 @@ function saveFullText() {
         // The next draw harvests the box first, so the box takes the new text now.
         if (area && area.value !== text) area.value = text;
     };
+    // Outer blanks typed back as they are stored: no write, and no edit to ask about either.
+    fullBlocks = fullBlocks.map((block, index) => (fullTexts[index] === findVariant(s.persona, block.sectionId, block.variantId)?.text
+        ? { ...block, text: fullTexts[index] } : block));
     if (!plan.writes.length) { reopenRaw(); notify('info', STRINGS.manager.nothingChanged); return; }
     const now = Date.now();
     for (const write of plan.writes) {
@@ -2326,10 +2371,7 @@ function fullTextScreen(s, writable, reason) {
             // The boxes leave the screen; their typing lives on in the working copies.
             harvestFullTexts();
             if (fullView === 'raw' && !takeRaw()) return;
-            if (key === 'raw' && fullTextSplittable(persona, blocks)) {
-                const text = composeFrom(persona, blocks, fullTexts);
-                fullRaw = { text, start: text };
-            }
+            if (key === 'raw') openRaw(persona);
             fullView = key;
             scheduleDraw();
         });
@@ -2695,7 +2737,7 @@ async function applyNameWithScope(name, toChat, detail, started) {
         return;
     }
     const persona = getPersona(getRoot(), startAvatar);
-    if (persona) addLog(persona, 'name-apply', detail ?? name, Date.now());
+    if (persona) addLog(persona, 'name-apply', detail, Date.now());
     saveSettings();
     notify('info', toChat
         ? STRINGS.manager.localNameApplied(name)
@@ -2837,7 +2879,7 @@ function localNamesBox(ctx, s, writable, reason) {
     const base = ctx?.powerUserSettings?.personas?.[s.avatar] ?? '';
     if (base) box.append(noteOf(STRINGS.manager.localNameBase(base)));
     // The check marks the name in effect (SillyTavern's), trimmed as the quick panel does.
-    const appliedName = String(base ?? '');
+    const appliedName = String(base).trim();
     const isApplied = lang => {
         const name = String(stored[lang] ?? '').trim();
         return !!name && name === appliedName;
@@ -3015,8 +3057,7 @@ async function runBoundImage(avatarId, versionId, force) {
     if (!result || result.skipped) return;
     // The shared writer redraws only the quick panel.
     scheduleDraw();
-    if (result.ok) { notifyBoundImageApplied(result); return; }
-    if (result.error === 'listing') notify('warning', STRINGS.manager.imageListingFailed(result.detail));
+    if (result.ok) notifyBoundImageApplied(result);
     else notifyBoundImageFailure(result);
 }
 
@@ -3649,7 +3690,11 @@ function composeTab(s, writable, reason) {
     const persona = s.persona;
     if (!persona) return box;
 
-    if (fullActive) { box.append(fullTextScreen(s, writable, reason)); return box; }
+    if (fullActive) {
+        followBodies(persona);
+        box.append(fullTextScreen(s, writable, reason));
+        return box;
+    }
 
     // The body editor opens inside its item's row (sectionBlock); a body that is gone closes it.
     if (openVariant && !openBody(persona)) {
@@ -3863,11 +3908,48 @@ function versionRow(persona, version, writable, reason) {
     box.append(versionPart(version, 'tags', STRINGS.manager.personaTagsHead,
         tags.length ? tags.join(', ') : STRINGS.common.none,
         () => tagChipsRow(tags, writable, reason, version.name ?? '', p => findVersion(p, version.id))));
+    box.append(versionPart(version, 'link', STRINGS.manager.linkHead,
+        linkedCharacters(version).map(linkName).join(', ') || STRINGS.common.none,
+        () => versionLinkBlock(version, writable, reason)));
 
     box.append(expansionOf(null, [
         actionButton(STRINGS.common.remove, () => versions.remove(version.id), writable, '', reason),
     ]));
     return box;
+}
+
+const linkName = key => characterName(freshContext(), key) ?? STRINGS.manager.linkGone;
+
+// The characters whose chats put this version on (quickbar.js applyLinkedVersion). Only the open chat's
+// can be added: a list of every character would run to hundreds.
+function versionLinkBlock(version, writable, reason) {
+    const box = el('div', 'pm-manager-fieldbox');
+    const linked = linkedCharacters(version);
+    const current = characterKey(freshContext());
+    if (current && !linked.includes(current)) {
+        box.append(valueRow(STRINGS.manager.linkCurrent, linkName(current), STRINGS.manager.linkAdd,
+            () => setVersionLink(version.id, current, true), writable, reason));
+    }
+    for (const key of linked) {
+        box.append(valueRow(STRINGS.manager.linkedLabel, linkName(key), STRINGS.manager.linkRemove,
+            () => setVersionLink(version.id, key, false), writable, reason));
+    }
+    if (!current && !linked.length) box.append(noteOf(STRINGS.manager.linkNoChat));
+    box.append(noteOf(STRINGS.manager.linkHint));
+    if (!writable && reason) box.append(el('div', 'pm-manager-hint', reason));
+    return box;
+}
+
+function setVersionLink(versionId, key, on) {
+    const s = guardWrite();
+    if (!s) return;
+    const version = findVersion(s.persona, versionId);
+    if (!version) { fail(STRINGS.manager.versionGone); return; }
+    const name = linkName(key);
+    const from = on ? linkCharacter(s.persona, version, key) : unlinkCharacter(s.persona, key);
+    if (!commit('version-link', on ? STRINGS.manager.logDetails.linked(version.name ?? '', name) : STRINGS.manager.logDetails.unlinked(version.name ?? '', name))) return;
+    if (!on) notify('info', STRINGS.manager.linkRemoved(name));
+    else notify('success', from && from !== version ? STRINGS.manager.linkMoved(name, from.name ?? '') : STRINGS.manager.linkAdded(name));
 }
 
 // The parts of open version rows that are unfolded, as "versionId:part"; shut with the rows.
@@ -3911,7 +3993,7 @@ function reviseDirtyCount() {
     if (reviseEditing) {
         const input = document.getElementById(PANEL_ID)?.querySelector('.pm-revise-input');
         const current = input ? input.value : (reviseEditing.typed ?? reviseEditing.original);
-        if (current !== reviseEditing.original) count++;
+        if (asField(current) !== asField(reviseEditing.original)) count++;
     }
     return count;
 }
@@ -3919,8 +4001,9 @@ function reviseDirtyCount() {
 function openRevise() {
     const s = guardTarget();
     if (!s) return;
-    const blocks = buildReplaceBlocks(s.persona);
-    if (!blocks.length) { notify('info', STRINGS.manager.reviseNothing); return; }
+    // Blank items too, though the screen leaves them out: the version keeps them blank.
+    const blocks = buildReplaceBlocks(s.persona, true);
+    if (!blocks.some(block => block.text)) { notify('info', STRINGS.manager.reviseNothing); return; }
     resetRevise();
     reviseActive = true;
     reviseBlocks = blocks;
@@ -4037,7 +4120,7 @@ function applyReviseBox() {
     if (!input) return;
     const { block, start, end, original } = reviseEditing;
     // Unchanged text is a cancel, not a no-op step.
-    if (input.value === original) { reviseEditing = null; scheduleDraw(); return; }
+    if (input.value === asField(original)) { reviseEditing = null; scheduleDraw(); return; }
     const prev = reviseTexts[block];
     reviseTexts[block] = applyReplacement(prev, start, end, input.value);
     reviseSteps.push({ block, prevText: prev, from: original, to: input.value });
@@ -4087,9 +4170,11 @@ function reviseScreen(writable, reason) {
     const wrap = el('div', 'pm-revise');
     wrap.append(noteOf(STRINGS.manager.reviseGuide));
     const blocks = reviseBlocks ?? [];
-    if (blocks.length > 1) wrap.append(noteOf(STRINGS.manager.reviseOneItemOnly));
+    const several = blocks.filter(block => block.text).length > 1;
+    if (several) wrap.append(noteOf(STRINGS.manager.reviseOneItemOnly));
     blocks.forEach((block, index) => {
-        if (blocks.length > 1) wrap.append(el('div', 'pm-revise-caption', block.sectionName));
+        if (!block.text) return;
+        if (several) wrap.append(el('div', 'pm-revise-caption', block.sectionName));
         const body = el('div', 'pm-revise-text');
         body.dataset.pmBlock = String(index);
         body.textContent = reviseTexts?.[index] ?? '';
@@ -4371,7 +4456,7 @@ function historyTab(s, writable, reason) {
         // 'constructor' from a hand-edited settings.json cannot hit an inherited member.
         row.append(el('span', 'pm-manager-logkind',
             Object.hasOwn(STRINGS.manager.logKinds, line.kind) ? STRINGS.manager.logKinds[line.kind] : String(line.kind ?? '')));
-        row.append(el('span', 'pm-manager-name', previewText(line.detail, 30)));
+        row.append(el('span', 'pm-manager-name', line.detail ? previewText(line.detail, 30) : ''));
         logBox.append(row);
     }
     box.append(logBox);
@@ -5044,14 +5129,13 @@ function startAutoScroll(getY) {
     dragAutoScroll = requestAnimationFrame(step);
 }
 
-function dragHandle(sectionId, writable, reason) {
+function dragHandle(sectionId, writable) {
     const handle = el('button', 'pm-manager-btn pm-draghandle', '⠿');
     handle.type = 'button';
     handle.setAttribute('aria-label', STRINGS.manager.dragHandle);
     handle.title = STRINGS.manager.dragHandle;
     if (!writable) {
         disable(handle);
-        if (reason) handle.dataset.pmReason = reason;
         return handle;
     }
     let lastY = 0;

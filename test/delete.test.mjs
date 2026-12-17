@@ -64,6 +64,6 @@ test('a deleted persona\'s asset folder is not handed to a later persona with th
 });
 
 test('the question names the first few personas and counts the rest', () => {
-    assert.equal(namesForQuestion(['A', 'B']), '"A", "B"');
+    assert.equal(namesForQuestion(['A', 'B'], 3), '"A", "B"');
     assert.equal(namesForQuestion(['A', 'B', 'C', 'D', 'E'], 3, n => `외 ${n}개`), '"A", "B", "C" 외 2개');
 });

@@ -238,7 +238,7 @@ export function adopt() {
    description alone. Exported as a question only, since a frozen Set still answers .add(). */
 const KEEP_KINDS = new Set([
     'version-create', 'version-rename', 'version-duplicate', 'version-overwrite',
-    'version-repick', 'version-move', 'version-delete',
+    'version-repick', 'version-move', 'version-delete', 'version-link',
     'variant-add', 'variant-rename', 'variant-duplicate',
     'tag-add', 'tag-remove', 'asset-select', 'image-bind', 'image-crop', 'avatar-cycle',
 ]);
@@ -513,8 +513,8 @@ export async function refreshAssets() {
     } catch (e) {
         const after = getState();
         if (seq === listingSeq && after && after.avatar === avatar) {
-            after.assetNames = [];
-            after.assetPaths = new Map();
+            // The last listing stays: emptied, one failed request left the next prompt without the
+            // picture names.
             after.assetsListed = false;
             // Shown in the asset tab, since a phone has no console.
             after.assetError = String(e?.message ?? e);

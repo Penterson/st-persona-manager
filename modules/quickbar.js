@@ -3,10 +3,11 @@
 import { MODULE_NAME, getPersona, findVersion, TILE_SHAPES, VIEW_MODES, makeId, ADOPT_MODES, textSignature } from './store.js';
 import {
     getState, saveAndCompose, adopt, setAdoptMode, getPreciseApi, getRoot, adoptFor, refresh, KEEP_DESCRIPTION_KINDS, applyAbsorb, logFor,
-    writeSetting, autoAbsorbRefused, activeNow,
+    writeSetting, autoAbsorbRefused, autoAbsorbOutside, activeNow,
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import { tokensOf } from './tokens.js';
+import { characterKey, linkedVersion, versionNamed } from './version-link.js';
 import { compose, planAbsorb, hasDiverged } from './compose.js';
 import { addLog } from './history.js';
 import { toggleMember, leaveGroups, SORT_KEYS } from './roster.js';
@@ -556,13 +557,13 @@ async function afterAsking(ask, act) {
 
 // force defaults on for a version apply: with an outside edit pending, state.js keeps
 // SillyTavern's text when the composition is unchanged, but this tap must write it.
-function commit(kind, detail, { outside, force, write } = {}) {
+function commit(kind, detail, { outside, force, write, avatar = panelAvatar } = {}) {
     // Any save moves on from the last delete; a delete arms its own undo after this returns.
-    clearUndo(panelAvatar);
+    clearUndo(avatar);
     // Read before the save; the log line is added only once the write is accepted.
     const persona = getState()?.persona ?? null;
     const writes = write ?? !KEEP_DESCRIPTION_KINDS.has(kind);
-    const result = saveAndCompose(panelAvatar, {
+    const result = saveAndCompose(avatar, {
         write: writes,
         outside,
         force: force ?? kind === 'version-apply',
@@ -574,7 +575,7 @@ function commit(kind, detail, { outside, force, write } = {}) {
         return false;
     }
     // Any other write of the description moves on from the combination a version apply replaced.
-    if (kind !== 'version-apply' && writes) clearCombo(panelAvatar);
+    if (kind !== 'version-apply' && writes) clearCombo(avatar);
     lastMissing = reportCommit(persona, kind, detail, result, lastMissing);
     scheduleDraw();
     return true;
@@ -616,11 +617,9 @@ function openDialogs(ours) {
     return all.filter(node => String(node.id ?? '').startsWith('pm-') === ours);
 }
 
-// The topmost of our open hosts: the manager opens over the quick panel, so the
-// last one in document order is the one covering the popup.
+// Our open host, the quick panel's or the manager's: the manager closes the panel as it opens.
 function ourOpenHost() {
-    const hosts = openDialogs(true);
-    return hosts[hosts.length - 1] ?? null;
+    return openDialogs(true).at(-1) ?? null;
 }
 
 function dropHost(host) {
@@ -930,6 +929,76 @@ function applyVersion(versionId) {
     if (versions.apply(versionId)) void runBoundImageFromPanel(avatar, versionId);
 }
 
+/* Versions put on with no screen open (version-link.js), for the persona in use. */
+
+// The state, when the persona in use can be written: the cache and SillyTavern agree on it.
+function inUseState() {
+    const s = getState();
+    const live = activeNow();
+    return s?.persona && !s.readOnly && !live.ambiguous && live.avatar === s.avatar ? s : null;
+}
+
+const unseenVersions = versionActions({
+    guard: inUseState,
+    ask: afterAsking,
+    commit: (kind, detail) => commit(kind, detail, { avatar: getState()?.avatar }),
+    redraw: scheduleDraw,
+});
+
+function applyUnseen(avatar, versionId) {
+    if (!unseenVersions.apply(versionId)) return false;
+    void runBoundImageFromPanel(avatar, versionId);
+    return true;
+}
+
+/* The chat last seen open, and the personas already looked up in it: a version picked by hand there
+   stays. SillyTavern announces the same chat again on every reload. Its integrity number outlives a
+   rename of the chat or the character, but an old chat not saved since gets a new one each time, so
+   the name is asked too. */
+let openedChat = null;
+
+function sameChat(chat) {
+    if (!openedChat) return false;
+    if (chat.integrity && chat.integrity === openedChat.integrity) return true;
+    return chat.id === openedChat.id && chat.character === openedChat.character;
+}
+
+// The version linked to the open chat's character goes on, once per opening and persona.
+export function applyLinkedVersion() {
+    const ctx = freshContext();
+    const character = characterKey(ctx);
+    if (!character) { openedChat = null; return; }
+    const chat = { id: ctx.chatId, integrity: ctx.chatMetadata?.integrity, character };
+    openedChat = { ...chat, seen: sameChat(chat) ? openedChat.seen : new Set() };
+    const { avatar, ambiguous } = activeNow();
+    if (!avatar || ambiguous || getState()?.avatar !== avatar || openedChat.seen.has(avatar)) return;
+    // Seen without a record too: managed later in this chat, it is linked for the next opening.
+    openedChat.seen.add(avatar);
+    const s = inUseState();
+    const version = s && linkedVersion(s.persona, character);
+    if (!version) return;
+    // An edit waiting in SillyTavern's box is taken in first, where the setting allows; one that cannot be
+    // is the user's to settle.
+    if (hasDiverged(ctx, s.avatar, s.persona)) autoAbsorbOutside();
+    if (hasDiverged(ctx, s.avatar, s.persona)) { notify('warning', STRINGS.quick.linkHeld(version.name ?? '')); return; }
+    if (applyUnseen(s.avatar, version.id)) notify('info', STRINGS.quick.linkApplied(version.name ?? ''));
+}
+
+// /pm-version: puts the named version on; with no name, only answers. Answers the active version's name.
+export function runVersionCommand(name) {
+    const active = () => {
+        const persona = getState()?.persona;
+        return findVersion(persona, persona?.activeVersionId)?.name ?? '';
+    };
+    if (!name.trim()) return active();
+    const s = inUseState();
+    if (!s) { notify('error', getState()?.persona ? STRINGS.common.cannotSaveNow : STRINGS.manager.notAdopted); return active(); }
+    const version = versionNamed(s.persona, name);
+    if (version) applyUnseen(s.avatar, version.id);
+    else notify('error', STRINGS.quick.versionNotFound(name.trim()));
+    return active();
+}
+
 /* The per-version image write, shared by both screens; only the messages live in the
    callers. Everything is re-read after the await: applyBoundImage makes three round
    trips, and a settings import meanwhile installs a whole new root. */
@@ -990,6 +1059,7 @@ export async function runBoundImageWrite(avatarId, versionId, force, known) {
 // A failed runBoundImageWrite, told to the user the same way from both screens.
 export function notifyBoundImageFailure(result) {
     if (result.error === 'missing') notify('warning', STRINGS.manager.imageAssetMissing(result.detail));
+    else if (result.error === 'listing') notify('warning', STRINGS.manager.imageListingFailed(result.detail));
     else if (result.error === 'backup') notify('error', STRINGS.manager.imageBackupFailed(result.detail));
     else if (result.error === 'decode') notify('error', STRINGS.manager.framingDecodeFailed(result.detail));
     else notify('error', STRINGS.manager.imageApplyFailed(result.detail ?? result.error));
@@ -2048,7 +2118,7 @@ const DELETE_COMMANDS = Object.freeze(['persona-delete']);
 const DELETE_COMMAND_WAIT_MS = 15000;
 let personaDeleteRunning = false;
 
-const listedPersonas = () => freshContext()?.powerUserSettings?.personas ?? {};
+const listedPersonas = () => personaNames(freshContext());
 
 export function personaDeleteAvailable() {
     return !!pickPersonaCommand(freshContext()?.SlashCommandParser?.commands, DELETE_COMMANDS);
@@ -2792,4 +2862,5 @@ export function unmountQuickbar() {
     shownToasts.clear();
     popupNeedsDrop = false;
     thumbBumps.clear();
+    openedChat = null;
 }

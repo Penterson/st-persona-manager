@@ -36,7 +36,8 @@ export function snapshot(persona, variantId, previousText, now, settings, { forc
     // A last entry dated later than now (the clock set back, a file imported from a device running
     // ahead) starts no window: taken as one, nothing was kept until that time came.
     const since = last ? now - last.at : -1;
-    if (!force && since >= 0 && since < windowMs) return false;
+    // Nor does one a restore left on top (restore): the text it brought back may stand nowhere else.
+    if (!force && !last?.restored && since >= 0 && since < windowMs) return false;
 
     list.push({ at: now, text: previousText });
     if (list.length > cap) list.splice(0, list.length - cap);
@@ -154,6 +155,10 @@ export function restore(persona, variantId, index, now, settings) {
     const variant = section ? persona.variants[section.id].find(v => v.id === variantId) : null;
     if (variant) {
         snapshot(persona, variantId, variant.text ?? '', now, { ...settings, historyCoalesceMinutes: 0 });
+        // At the cap that push drops the oldest entry, which can be the very one brought back, so the
+        // next save keeps a copy even inside the merge window.
+        const top = persona.history?.[variantId]?.at(-1);
+        if (top) top.restored = true;
         variant.text = wanted;
         variant.updatedAt = now;
     }

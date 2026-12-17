@@ -176,7 +176,7 @@ test('manager.js: every save empties the slot and each delete arms it only after
 test('quickbar.js: a save empties the slot and the undo row sits above the restore row', () => {
     const text = source('modules/quickbar.js');
     const commit = text.slice(text.indexOf('function commit('), text.indexOf('export function reportCommit('));
-    assert.ok(commit.includes('clearUndo(panelAvatar)'));
+    assert.ok(commit.includes('clearUndo(avatar)'));
     const group = text.slice(text.indexOf('function versionGroup('), text.indexOf('let versionToolsAt'));
     assert.ok(group.indexOf('peekUndo(s.avatar, s.persona)') !== -1 && group.indexOf('peekUndo(s.avatar, s.persona)') < group.indexOf('peekCombo(s.avatar)'));
 });

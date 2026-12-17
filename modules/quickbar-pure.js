@@ -187,7 +187,7 @@ export function planPersonaDelete(picked, personas, activeAvatar, { defaultAvata
 }
 
 // Names for a question, quoted, the first few in full and the rest counted.
-export function namesForQuestion(names, shown = 3, more = n => `+${n}`) {
+export function namesForQuestion(names, shown, more) {
     const list = (names ?? []).map(name => `"${name}"`);
     if (list.length <= shown) return list.join(', ');
     return `${list.slice(0, shown).join(', ')} ${more(list.length - shown)}`;
@@ -438,9 +438,10 @@ export function switchLanded({ avatar, wanted, name1, apiAvatar } = {}) {
 /* Whether a character or group chat is open. On the home screen SillyTavern still fills name2
    ("Assistant", "SillyTavern System") and the chat (its English welcome message), which are no
    conversation to follow. */
+const isSet = id => id !== undefined && id !== null && id !== '';
+
 export function chatIsOpen(ctx) {
-    if (ctx?.groupId !== undefined && ctx?.groupId !== null && ctx?.groupId !== '') return true;
-    return ctx?.characterId !== undefined && ctx?.characterId !== null && ctx?.characterId !== '';
+    return isSet(ctx?.groupId) || isSet(ctx?.characterId);
 }
 
 // What search-pure.js contextLanguage votes on, read from a SillyTavern context. In a group
@@ -452,11 +453,11 @@ export function languageContextOf(ctx) {
     const { user, reply, greeting } = chatSources(chat);
     const characters = Array.isArray(ctx?.characters) ? ctx.characters : [];
     let cards = [];
-    if (ctx?.groupId !== undefined && ctx?.groupId !== null && ctx?.groupId !== '') {
+    if (isSet(ctx?.groupId)) {
         const group = (Array.isArray(ctx?.groups) ? ctx.groups : []).find(g => g?.id == ctx.groupId);
         const members = Array.isArray(group?.members) ? group.members : [];
         cards = characters.filter(c => c && members.includes(c.avatar));
-    } else if (ctx?.characterId !== undefined && ctx?.characterId !== null) {
+    } else {
         const card = characters[Number(ctx.characterId)];
         if (card) cards = [card];
     }

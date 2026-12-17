@@ -661,7 +661,7 @@ export async function applyBoundImage({ ctx, root, persona, avatarId, label, exa
                 try {
                     // Saved at once, so the claimed key survives a later failure on this path.
                     const folder = claimFolderKey(root, avatarId, ctx?.saveSettingsDebounced);
-                    await uploadAsset(ctx, folder ?? key, captured.file);
+                    await uploadAsset(ctx, folder, captured.file);
                 } catch (e) {
                     backedUpThisSession.delete(avatarId);
                     return { error: 'backup', detail: String(e?.message ?? e) };
@@ -707,21 +707,20 @@ function activeAssetNames(s) {
     return names.filter(name => chosen.has(name));
 }
 
+// What {{persona_assets}} prints for this state.
+function assetListText(s) {
+    return s?.settings.injectAssetMacros ? activeAssetNames(s).join(', ') : '';
+}
+
 export function registerAssetMacros(ctx, getState) {
     if (typeof ctx.registerMacro !== 'function') return;
     // Registered even when injection is off, so raw macro text never reaches a prompt.
-    ctx.registerMacro('persona_assets', () => {
-        const s = getState();
-        if (!s || !s.settings.injectAssetMacros) return '';
-        return activeAssetNames(s).join(', ');
-    });
+    ctx.registerMacro('persona_assets', () => assetListText(getState()));
     ctx.registerMacro('persona_asset_prompt', () => {
         const s = getState();
-        if (!s || !s.settings.injectAssetMacros || !s.assetNames.length) return '';
-        const active = activeAssetNames(s);
+        const names = assetListText(s);
         // A version excluding every file gets no block, not a template with an empty list.
-        if (!active.length) return '';
-        const names = active.join(', ');
+        if (!names) return '';
         // A function replacement keeps $ sequences literal.
         return s.settings.assetPromptTemplate.replace(/\{\{persona_assets\}\}/g, () => names);
     });

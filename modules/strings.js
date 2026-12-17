@@ -200,6 +200,12 @@ export const STRINGS = deepFreeze({
             ambiguous: '이름 중복으로 편집 잠금',
         },
         noVersions: '저장된 버전 없음',
+        // A version linked to the character whose chat was opened, and /pm-version.
+        linkApplied: name => `캐릭터에 연결된 버전 적용: ${name}`,
+        linkHeld: name => `SillyTavern에서 고친 설명문이 있어 캐릭터에 연결된 버전 적용 보류: ${name}`,
+        versionNotFound: name => `해당 이름의 버전 없음: ${name}`,
+        versionCommandHelp: '현재 페르소나의 버전을 이름으로 적용. 이름을 생략하면 사용 중인 버전 이름만 반환',
+        versionCommandName: '버전 이름',
         // The version group's row that takes back the last version delete.
         undoRow: label => `삭제 취소: ${label}`,
         // Per-language names in the quick panel. It always shows the persona being played,
@@ -316,6 +322,7 @@ export const STRINGS = deepFreeze({
             'version-repick': '버전 구성 수정',
             'version-delete': '버전 삭제',
             'version-move': '버전 순서 변경',
+            'version-link': '캐릭터 연결 변경',
             restore: '되돌리기',
             'history-evicted': '이력 정리',
             'history-expired': '이력 기간 만료',
@@ -351,6 +358,8 @@ export const STRINGS = deepFreeze({
             // A lowered per-choice cap: the byte budget's kind, with its own reason.
             trimmed: n => `보관 개수 상한으로 이력 ${n}건 정리`,
             restored: n => `${n}번째 이력으로 복원`,
+            linked: (version, name) => `${version}: ${name} 연결`,
+            unlinked: (version, name) => `${version}: ${name} 연결 해제`,
             imported: '기존 설명문 그대로',
             importedSplit: n => `기존 설명문을 항목 ${n}개로 분리`,
             resplit: n => `본문 ${n}개`,
@@ -656,6 +665,18 @@ export const STRINGS = deepFreeze({
         versionName: '버전 이름',
         versionGone: '삭제된 버전',
 
+        // Characters whose chats put the version on.
+        linkHead: '캐릭터 연결',
+        linkCurrent: '현재 캐릭터·그룹',
+        linkedLabel: '연결 대상',
+        linkAdd: '연결',
+        linkRemove: '연결 해제',
+        linkGone: '(삭제된 캐릭터·그룹)',
+        linkNoChat: '열린 채팅 없음',
+        linkHint: '연결한 캐릭터나 그룹의 채팅을 열 때 해당 버전 자동 적용. 페르소나마다 캐릭터 하나에 버전 하나만 연결 가능',
+        linkAdded: name => `${name} 연결 완료. 다음에 채팅을 열 때부터 적용`,
+        linkMoved: (name, from) => `${name} 연결 완료. 버전 "${from}"의 연결은 해제`,
+        linkRemoved: name => `${name} 연결 해제 완료`,
         // Per-version persona image. Missing and unknown are separate facts: an asset
         // gone from the folder versus a folder not read.
         versionImageHead: '페르소나 이미지',

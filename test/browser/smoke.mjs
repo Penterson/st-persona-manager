@@ -3307,13 +3307,13 @@ async function redesign045() {
         };
     });
     await shot('version-row');
-    expect('an open version row runs name, buttons, choices, three folded parts, delete',
-        JSON.stringify(rowShape.order) === '["head","buttons","picks","part:image","part:assets","part:tags","delete"]'
+    expect('an open version row runs name, buttons, choices, four folded parts, delete',
+        JSON.stringify(rowShape.order) === '["head","buttons","picks","part:image","part:assets","part:tags","part:link","delete"]'
         && JSON.stringify(rowShape.buttons) === '["이름 변경","복제","덮어쓰기","위로 이동","아래로 이동","현재와 비교"]'
         && rowShape.gap >= 0 && rowShape.gap <= 12, rowShape);
-    expect('picture, assets and tags are one line each with what they hold, on the row\'s edge, and the row is short',
-        JSON.stringify(rowShape.parts) === '[["페르소나 이미지","지정 없음","false"],["에셋","전체","false"],["태그","없음","false"]]'
-        && rowShape.partLeft.every(left => left === 13) && rowShape.images === 0 && rowShape.height < 420, rowShape);
+    expect('picture, assets, tags and linked characters are one line each with what they hold, on the row\'s edge, and the row is short',
+        JSON.stringify(rowShape.parts) === '[["페르소나 이미지","지정 없음","false"],["에셋","전체","false"],["태그","없음","false"],["캐릭터 연결","없음","false"]]'
+        && rowShape.partLeft.every(left => left === 13) && rowShape.images === 0 && rowShape.height < 470, rowShape);
     await vrow.locator('.pm-manager-vpart[data-pm-version-part="tags"] .pm-manager-rowname').click();
     await page.waitForTimeout(200);
     const tagsOpen = await page.evaluate(() => {
@@ -3324,7 +3324,7 @@ async function redesign045() {
         };
     });
     expect('a part opens on its own, with its controls under it',
-        JSON.stringify(tagsOpen.open) === '["false","false","true"]' && tagsOpen.add.includes('+ 태그'), tagsOpen);
+        JSON.stringify(tagsOpen.open) === '["false","false","true","false"]' && tagsOpen.add.includes('+ 태그'), tagsOpen);
     await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
     await page.waitForTimeout(250);
 
@@ -4316,6 +4316,230 @@ async function review049Phone() {
     await browser.close();
 }
 
+/* 0.5.0: versions linked to a character, /pm-version, and the screens that kept a text another tab had
+   replaced. */
+async function release050(width, label) {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width, height: 860 } });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+    const pmButton = (text, scope = '#pm-manager-panel') => page.locator(`${scope} .pm-manager-btn`, { hasText: text }).first();
+    const root = body => page.evaluate(([alice, source]) => {
+        const ctx = window.SillyTavern.getContext();
+        const all = ctx.extensionSettings['persona-manager'];
+        return new Function('root', 'p', 'ctx', `return ${source}`)(all, all.personas[alice], ctx);
+    }, [ALICE, body]);
+    const tab = async name => { await page.locator('.pm-manager-tab', { hasText: name }).click(); await page.waitForTimeout(250); };
+    const closeManager = async () => { await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click(); await page.waitForTimeout(250); };
+
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.adoptFor(alice);
+        Object.assign(p, {
+            headingFormat: 'markdown',
+            sections: [{ id: 's1', name: '외모' }, { id: 's2', name: '성격' }],
+            variants: {
+                s1: [{ id: 'a1', label: '하나', text: '검은 머리', updatedAt: 1 }, { id: 'a2', label: '둘', text: '갈색 머리', updatedAt: 1 }],
+                s2: [{ id: 'b1', label: '하나', text: '조용함', updatedAt: 1 }, { id: 'b2', label: '둘', text: '기분은 {{random::좋음::나쁨}}', updatedAt: 1 }],
+            },
+            activePicks: { s1: 'a1', s2: 'b1' }, activeVersionId: 'v1',
+            versions: [['v1', '평소', 'a1', 'b1'], ['v2', '변신', 'a2', 'b1']]
+                .map(([id, name, a, b]) => ({ id, name, picks: { s1: a, s2: b }, tags: [], assetSelection: null, avatarAsset: null })),
+        });
+        state.writeSetting('autoLocalName', false);
+        state.writeSetting('quickVersionOpen', false);
+        state.saveAndComposeFor(alice, { force: true });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+
+    /* A version linked to the open chat's character, from its row. */
+    const active = () => root('p.versions.find(version => version.id === p.activeVersionId)?.name ?? null');
+    const openChat = async id => { await page.evaluate(wanted => window.__openChat(wanted), id); await page.waitForTimeout(600); };
+    await openManager(page, '버전');
+    const versionLine = page.locator('.pm-manager-version', { hasText: '변신' }).first();
+    await versionLine.locator('.pm-manager-more').first().click();
+    await page.waitForTimeout(200);
+    const part = page.locator('[data-pm-version-part="link"]');
+    await part.locator('.pm-manager-rowname').click();
+    await page.waitForTimeout(200);
+    await part.locator('.pm-manager-btn', { hasText: /^연결$/ }).click();
+    await page.waitForTimeout(250);
+    const linked = { keys: await root('p.versions[1].characters'), text: await part.innerText(), active: await active() };
+    expect(`${label}: a version is linked to the open chat's character, and not put on by that`,
+        JSON.stringify(linked.keys) === '["char.png"]' && /Char/.test(linked.text) && linked.active === '평소', linked);
+    expect(`${label}: the link part fits the screen`,
+        await part.evaluate(node => [...node.querySelectorAll('*')].every(child => child.getBoundingClientRect().right <= innerWidth + 1)));
+    await part.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: path.join(OUT, `${label}-050-link.png`) });
+    await closeManager();
+
+    /* Opening a chat puts it on once; a version picked by hand there stays. */
+    await openChat('Char - second');
+    const opened2 = { active: await active(), st: await root(`ctx.powerUserSettings.persona_description.includes('갈색 머리')`) };
+    expect(`${label}: opening the character's chat puts the linked version on`, opened2.active === '변신' && opened2.st, opened2);
+    const said = await page.evaluate(async () => window.__slashCommands['pm-version'].callback({}, ' 평소 '));
+    await openChat('Char - second');
+    expect(`${label}: /pm-version puts a version on and answers its name, and a reload of the chat leaves it`,
+        said === '평소' && await active() === '평소', { said, active: await active() });
+    const asked = await page.evaluate(() => ({ blank: window.__slashCommands['pm-version'].callback({}, ''), wrong: window.__slashCommands['pm-version'].callback({}, '없는 버전') }));
+    expect(`${label}: /pm-version with no name or a wrong one changes nothing`, asked.blank === '평소' && asked.wrong === '평소', asked);
+
+    /* Renaming the chat, or a switch to another persona and back, is no new opening. */
+    const integrity = value => page.evaluate(wanted => { window.SillyTavern.getContext().chatMetadata.integrity = wanted; }, value);
+    await integrity('i-1');
+    await openChat('Char - second');
+    await openChat('Char - renamed');
+    const renamed = await active();
+    await page.evaluate(async () => { window.__selectAvatar('1700000000001-bob.png'); await window.__emit('PERSONA_CHANGED'); });
+    await page.waitForTimeout(600);
+    await page.evaluate(async () => { window.__selectAvatar('1700000000000-alice.png'); await window.__emit('PERSONA_CHANGED'); });
+    await page.waitForTimeout(600);
+    expect(`${label}: a renamed chat and a persona switched back keep the version picked by hand`,
+        renamed === '평소' && await active() === '평소', { renamed, active: await active() });
+
+    /* An edit the items can take in does not hold the link back. */
+    await page.evaluate(alice => {
+        const pu = window.SillyTavern.getContext().powerUserSettings;
+        pu.persona_description = pu.persona_descriptions[alice].description = pu.persona_descriptions[alice].description.replace('검은 머리', '검은 긴 머리');
+    }, ALICE);
+    await integrity('i-2');
+    await openChat('Char - absorbed');
+    const taken = { active: await active(), body: await root('p.variants.s1[0].text') };
+    expect(`${label}: an edit that can be taken in is, and the linked version goes on`, taken.active === '변신' && taken.body === '검은 긴 머리', taken);
+    await page.evaluate(() => window.__slashCommands['pm-version'].callback({}, '평소'));
+    await page.waitForTimeout(200);
+    await integrity('i-3');
+
+    /* An edit waiting in SillyTavern's box holds it back. */
+    await page.evaluate(async alice => {
+        (await import('/ext/modules/state.js')).writeSetting('autoAbsorbOutside', false);
+        const pu = window.SillyTavern.getContext().powerUserSettings;
+        pu.persona_description = pu.persona_descriptions[alice].description += '\n직접 쓴 글';
+    }, ALICE);
+    await openChat('Char - third');
+    const heldBack = { active: await active(), text: await root(`ctx.powerUserSettings.persona_description.includes('직접 쓴 글')`) };
+    expect(`${label}: a waiting outside edit holds the linked version back`, heldBack.active === '평소' && heldBack.text, heldBack);
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        state.saveAndComposeFor(alice, { force: true, outside: 'discard' });
+        state.writeSetting('autoAbsorbOutside', true);
+    }, ALICE);
+
+    /* The link follows a renamed character file. */
+    await page.evaluate(() => window.__emit('CHARACTER_RENAMED', 'char.png', 'char2.png'));
+    expect(`${label}: the link follows a renamed character`, JSON.stringify(await root('p.versions[1].characters')) === '["char2.png"]');
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.getRoot().personas[alice];
+        p.activePicks = { s1: 'a2', s2: 'b1' };
+        state.saveAndComposeFor(alice);
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await openManager(page);
+
+    /* Typing taken back is no edit. */
+    await page.locator('.pm-manager-section', { hasText: '외모' }).first().locator('.pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    const field = page.locator('.pm-manager-editor-text');
+    await field.focus();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('x');
+    const during = await page.locator('.pm-size-editor').innerText();
+    await page.keyboard.press('Backspace');
+    await page.waitForTimeout(700);
+    const after = await page.locator('.pm-size-editor').innerText();
+    expect(`${label}: the unsaved mark goes with the typing`, /저장 전/.test(during) && !/저장 전/.test(after), { during, after });
+    await pmButton(/^(목록으로|접기)$/, '.pm-manager-editorfoot').click();
+    await page.waitForTimeout(200);
+
+    /* An untouched full text follows a version applied on another tab; typing in it does not go. */
+    await pmButton(/^전문 편집$/).click();
+    await page.waitForTimeout(250);
+    const first = () => page.locator('.pm-full-text').first().inputValue();
+    const opened = await first();
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.getRoot().personas[alice];
+        p.activePicks = { ...p.activePicks, s1: 'a1' };
+        state.saveAndComposeFor(alice);
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(300);
+    const followed = await first();
+    await page.locator('.pm-full-text').first().fill('검은 머리, 단발');
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.getRoot().personas[alice];
+        p.activePicks = { ...p.activePicks, s1: 'a2' };
+        state.saveAndComposeFor(alice);
+        document.activeElement?.blur();
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(300);
+    const held = await first();
+    expect(`${label}: an untouched full text follows the bodies, typing stays`,
+        opened === '갈색 머리' && followed === '검은 긴 머리' && held === '검은 머리, 단발', { opened, followed, held });
+    await page.evaluate(() => window.__popupAnswers.push(true));
+    await pmButton(/^(목록으로|접기)$/, '.pm-manager-editorfoot').click();
+    await page.waitForTimeout(300);
+
+    /* The change log leaves an entry without a detail bare. */
+    await page.evaluate(alice => { window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice].log.push({ at: Date.now(), kind: 'diverge-revert', detail: '' }); }, ALICE);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:open-manager', { detail: { tab: 'history' } })));
+    await page.waitForTimeout(300);
+    const row = await page.locator('.pm-manager-logrow', { hasText: '관리자 내용 복원' }).first().innerText();
+    expect(`${label}: a log line with no detail says nothing more`, !/빈 내용/.test(row), row);
+    await tab('편집');
+
+    /* Split by its own titles: a version that printed nothing still prints nothing. */
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        Object.assign(state.getRoot().personas[alice], {
+            headingFormat: 'none', sections: [{ id: 'w', name: '전문', untitled: true }], history: {},
+            variants: { w: [{ id: 'full', label: '기본', text: '### 하나\n가\n\n### 둘\n나', updatedAt: 1 }, { id: 'nil', label: '빈 본문', text: '', updatedAt: 1 }] },
+            activePicks: { w: 'full' }, activeVersionId: 'v1',
+            versions: [['v1', '전체', 'full'], ['v2', '없음', 'nil']].map(([id, name, pick]) => ({ id, name, picks: { w: pick }, tags: [], assetSelection: null, avatarAsset: null })),
+        });
+        state.saveAndComposeFor(alice, { force: true });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await page.waitForTimeout(250);
+    const tools = page.locator('.pm-manager-fold .pm-manager-rowname', { hasText: '항목 정리' }).first();
+    if (!(await tools.count())) { await pmButton(/^설정$/).click(); await page.waitForTimeout(200); }
+    await tools.click();
+    await page.waitForTimeout(200);
+    await pmButton('원래 항목으로 재구성').click();
+    await page.waitForTimeout(500);
+    const split = await page.evaluate(async alice => {
+        const { composePicked } = await import('/ext/modules/compose.js');
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        return { items: p.sections.length, versions: p.versions.map(version => composePicked(p, version.picks)) };
+    }, ALICE);
+    expect(`${label}: a blank version stays blank across the split`,
+        split.items === 2 && split.versions[0].text.includes('### 둘') && split.versions[1].text === '' && !split.versions[1].missing.length, split);
+    await closeManager();
+
+    /* Emptying the history empties what a delete's undo still held of it. */
+    const undo = await page.evaluate(async alice => {
+        const pure = await import('/ext/modules/manager-pure.js');
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        const held = JSON.stringify(p);
+        p.history = {};
+        pure.armUndo(alice, 'x', held, pure.undoShape(p), 'choice');
+        const before = !!pure.peekUndo(alice, p);
+        window.__popupAnswers.push(true);
+        [...document.querySelectorAll('.pm-settings button')].find(node => node.textContent === '이력 전체 비우기').click();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        return { before, after: !!pure.peekUndo(alice, p) };
+    }, ALICE);
+    expect(`${label}: clearing the history drops the delete undo`, undo.before && !undo.after, undo);
+    expect(`${label}: 0.5.0 scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
@@ -4328,6 +4552,8 @@ try {
     await review048();
     await review049();
     await review049Phone();
+    await release050(411, 'phone');
+    await release050(1280, 'desktop');
 } finally {
     server.close();
 }

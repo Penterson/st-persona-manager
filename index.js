@@ -6,12 +6,13 @@ import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
     listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath, assetClass,
 } from './modules/assets.js';
-import { mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning } from './modules/quickbar.js';
+import { mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, runVersionCommand } from './modules/quickbar.js';
 import { STRINGS } from './modules/strings.js';
 import { mountManager, unmountManager } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced, pressedWithin } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
+import { renameCharacterLinks, registerVersionCommand, unregisterVersionCommand } from './modules/version-link.js';
 import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
 
 const listeners = [];
@@ -318,6 +319,10 @@ function syncGreeting() {
 // After SillyTavern's own reaction to a persona event, so this acts on the result.
 const greetingSync = debounced(() => syncGreeting(), 120);
 
+/* The version linked to the opened chat's character (quickbar.js). After a pause: SillyTavern switches to
+   the persona locked to the chat on the same event, and the link is that persona's. */
+const linkSync = debounced(() => applyLinkedVersion(), 250);
+
 // The chat took a name no persona event tells of (quickbar.js runSwitch).
 const onChatName = () => greetingSync.schedule();
 
@@ -359,6 +364,12 @@ async function init() {
         // registerAssetMacros returns quietly without registerMacro, so the warning is here.
         if (typeof early.registerMacro !== 'function') notify('warning', STRINGS.common.noRegisterMacro);
         safely('macros', () => registerAssetMacros(early, getState));
+        safely('command', () => registerVersionCommand(early, {
+            run: runVersionCommand,
+            names: () => (getState()?.persona?.versions ?? []).map(version => version.name ?? ''),
+            help: STRINGS.quick.versionCommandHelp,
+            argument: STRINGS.quick.versionCommandName,
+        }));
     }
 
     // Assets are refetched only on an avatar change; reseeded below, before the first listing.
@@ -385,7 +396,7 @@ async function init() {
     const onPersona = async origin => {
         refresh();
         absorbIfDiverged();
-        if (origin !== 'settings') greetingSync.schedule();
+        if (origin !== 'settings') { greetingSync.schedule(); linkSync.schedule(); }
         const avatar = getState()?.avatar ?? null;
         if (avatar !== lastAvatar) {
             lastAvatar = avatar;
@@ -431,6 +442,10 @@ async function init() {
         renderAll();
         onChatText();
     }, EVENT_HOLD_MS);
+    on('CHARACTER_RENAMED', (before, after) => {
+        const root = getState()?.root;
+        if (root && !root.readOnly && renameCharacterLinks(root, before, after)) saveSettings();
+    });
     on('MESSAGE_SENT', i => cycleMessageAvatar(i));
     on('USER_MESSAGE_RENDERED', i => { settleMessageAvatar(i); renderOne(i); });
     on('CHARACTER_MESSAGE_RENDERED', i => { renderOne(i); onChatText(); });
@@ -485,11 +500,13 @@ function destroy() {
     if (ctx) {
         for (const [type, fn] of listeners) ctx.eventSource.removeListener(type, fn);
         unregisterAssetMacros(ctx);
+        unregisterVersionCommand(ctx);
     }
     listeners.length = 0;
     folders.clear();
     emptyFolders.clear();
     greetingSync.cancel();
+    linkSync.cancel();
     stopEditorWatch();
     mendGreeting = false;
     greetingHeld = false;
