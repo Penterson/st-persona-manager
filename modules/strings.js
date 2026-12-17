@@ -203,6 +203,8 @@ export const STRINGS = deepFreeze({
         // A version linked to the character whose chat was opened, and /pm-version.
         linkApplied: name => `캐릭터에 연결된 버전 적용: ${name}`,
         linkHeld: name => `SillyTavern에서 고친 설명문이 있어 캐릭터에 연결된 버전 적용 보류: ${name}`,
+        linkHere: '현재 캐릭터 연결',
+        unlinkHere: '현재 캐릭터 연결 해제',
         versionNotFound: name => `해당 이름의 버전 없음: ${name}`,
         versionCommandHelp: '현재 페르소나의 버전을 이름으로 적용. 이름을 생략하면 사용 중인 버전 이름만 반환',
         versionCommandName: '버전 이름',

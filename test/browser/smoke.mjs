@@ -4540,6 +4540,202 @@ async function release050(width, label) {
     await browser.close();
 }
 
+/* 0.5.1: the revise screen follows bodies changed elsewhere, a version asked for by name stays, and a
+   version is linked from the quick panel. */
+async function release051(width, label) {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width, height: 860 } });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+    const record = () => page.evaluate(alice => window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice], ALICE);
+    const active = async () => { const p = await record(); return p.versions.find(version => version.id === p.activeVersionId)?.name ?? null; };
+    const change = (source, arg) => page.evaluate(async ([alice, body, value]) => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.getRoot().personas[alice];
+        new Function('p', 'value', body)(p, value);
+        state.saveAndComposeFor(alice, { force: true });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, [ALICE, source, arg]);
+    const openChat = async (id, wait = 600) => { await page.evaluate(wanted => window.__openChat(wanted), id); await page.waitForTimeout(wait); };
+    const command = name => page.evaluate(wanted => window.__slashCommands['pm-version'].callback({}, wanted), name);
+
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.adoptFor(alice);
+        Object.assign(p, {
+            headingFormat: 'markdown',
+            sections: [{ id: 's1', name: '외모' }, { id: 's2', name: '성격' }],
+            variants: {
+                s1: [{ id: 'a1', label: '하나', text: '나는 학생이다', updatedAt: 1 }, { id: 'a2', label: '둘', text: '갈색 머리', updatedAt: 1 }],
+                s2: [{ id: 'b1', label: '하나', text: '조용함', updatedAt: 1 }, { id: 'b2', label: '둘', text: '활발함', updatedAt: 1 }],
+            },
+            activePicks: { s1: 'a1', s2: 'b1' }, activeVersionId: 'v1',
+            versions: [['v1', '평소', 'a1', 'b1'], ['v2', '변신', 'a2', 'b1'], ['v3', '외출', 'a2', 'b2']]
+                .map(([id, name, a, b]) => ({ id, name, picks: { s1: a, s2: b }, tags: [], assetSelection: null, avatarAsset: null })),
+        });
+        state.writeSetting('autoLocalName', false);
+        state.writeSetting('quickVersionOpen', true);
+        state.saveAndComposeFor(alice, { force: true });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+
+    /* Linked from the quick panel's version tools. */
+    await openPanel(page);
+    const line = name => page.locator('.pm-quickbar-vrow', { hasText: name }).first();
+    const tool = text => page.locator('.pm-quickbar-vtools .pm-quickbar-btn', { hasText: text }).first();
+    await line('변신').locator('.pm-quickbar-vmore').click();
+    await page.waitForTimeout(200);
+    await page.locator('.pm-quickbar-vtools').scrollIntoViewIfNeeded();
+    await tool(/^현재 캐릭터 연결$/).click();
+    await page.waitForTimeout(250);
+    const linked = { keys: (await record()).versions.map(version => version.characters ?? null), row: await line('변신').innerText(), other: await line('평소').innerText(), active: await active() };
+    expect(`${label}: the quick panel links a version to the open chat's character, marks it and leaves the version on`,
+        JSON.stringify(linked.keys) === '[null,["char.png"],null]' && /캐릭터 연결/.test(linked.row) && !/캐릭터 연결/.test(linked.other) && linked.active === '평소', linked);
+    const fits = await page.locator('#pm-quickbar-panel').evaluate(node => ({
+        inside: [...node.querySelectorAll('.pm-quickbar-vrow *, .pm-quickbar-vtools *')].every(child => child.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1),
+        cut: [...node.querySelectorAll('.pm-quickbar-vtools .pm-quickbar-btn')].filter(btn => { const range = document.createRange(); range.selectNodeContents(btn); return range.getBoundingClientRect().width > btn.getBoundingClientRect().width; }).map(btn => btn.textContent),
+    }));
+    expect(`${label}: the version tools fit the panel`, fits.inside && !fits.cut.length, fits);
+    await page.screenshot({ path: path.join(OUT, `${label}-051-quicklink.png`) });
+    await tool(/^현재 캐릭터 연결 해제$/).click();
+    await page.waitForTimeout(250);
+    const off = (await record()).versions.every(version => !version.characters);
+    await tool(/^현재 캐릭터 연결$/).click();
+    await page.waitForTimeout(250);
+    expect(`${label}: the same button takes the link off and puts it back`, off && !!(await record()).versions[1].characters);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(250);
+
+    /* /pm-version in the moment before the link looks at the chat. */
+    await openChat('Char - quick', 20);
+    await command('외출');
+    await page.waitForTimeout(600);
+    expect(`${label}: a version asked for by name as the chat opens is not replaced by the link`, await active() === '외출', await active());
+
+    /* An unsaved combination outlives two linked chats in a row. */
+    await change("p.versions[2].characters = ['group:g1']; p.activePicks = { s1: 'a1', s2: 'b2' };");
+    await openChat('Char - combo');
+    const first = await active();
+    await change("p.versions[1].characters = ['group:g1']; p.versions[2].characters = ['char.png'];");
+    await openChat('Char - combo two');
+    const kept = await page.evaluate(async alice => (await import('/ext/modules/quickbar-pure.js')).peekCombo(alice)?.picks ?? null, ALICE);
+    expect(`${label}: the unsaved combination is kept across two linked chats`,
+        first === '변신' && await active() === '외출' && kept?.s1 === 'a1' && kept?.s2 === 'b2', { first, active: await active(), kept });
+
+    /* An edit that cannot be taken in, found by the link first, marks the send-row icon. */
+    await page.evaluate(alice => {
+        const pu = window.SillyTavern.getContext().powerUserSettings;
+        pu.persona_description = pu.persona_descriptions[alice].description = '제목 없는 글';
+        window.__heard = 0;
+        document.addEventListener('pm:changed', () => { window.__heard++; });
+    }, ALICE);
+    await openChat('Char - refused', 100);
+    const heard = await page.evaluate(() => window.__heard);
+    await page.waitForTimeout(400);
+    const now = await page.evaluate(() => window.__heard);
+    expect(`${label}: a refusal the link finds first is announced`, now > heard, { heard, now });
+    await change("for (const version of p.versions) delete version.characters; p.activePicks = { s1: 'a1', s2: 'b1' }; p.activeVersionId = 'v1';");
+
+    /* The name in use is marked whatever blanks SillyTavern's copy of it has around it. */
+    const name = await page.evaluate(async alice => {
+        const ctx = window.SillyTavern.getContext();
+        const before = ctx.powerUserSettings.personas[alice];
+        ctx.powerUserSettings.personas[alice] = ` ${before} `;
+        const state = await import('/ext/modules/state.js');
+        state.getRoot().personas[alice].names = { ko: before };
+        state.writeSetting('quickNamesOpen', true);
+        return before;
+    }, ALICE);
+    await openPanel(page);
+    const marks = await page.locator('.pm-quickbar-namerow').first().evaluate(node => node.innerHTML);
+    const plain = await page.evaluate(async () => (await import('/ext/modules/dom.js')).checkMark(true).outerHTML);
+    expect(`${label}: the quick panel checks the name in use`, marks.includes(plain), { marks, plain });
+    await page.evaluate(([alice, before]) => { window.SillyTavern.getContext().powerUserSettings.personas[alice] = before; }, [ALICE, name]);
+
+    /* The revise screen, left untouched, shows bodies changed elsewhere. */
+    const pmButton = text => page.locator('#pm-manager-panel .pm-manager-btn', { hasText: text }).first();
+    const shown = () => page.locator('.pm-revise-text').allInnerTexts();
+    const revise = async (block, from, to, typed) => {
+        await page.evaluate(([index, start, end]) => {
+            const node = document.querySelectorAll('.pm-revise-text')[index].firstChild;
+            document.getSelection().setBaseAndExtent(node, start, node, end);
+        }, [block, from, to]);
+        await page.waitForTimeout(150);
+        await page.locator('.pm-revise-popup').click();
+        await page.waitForTimeout(250);
+        await page.locator('.pm-revise-input').fill(typed);
+        await page.locator('.pm-revise-box .pm-manager-btn', { hasText: '적용' }).click();
+        await page.waitForTimeout(250);
+    };
+    const saveAs = async wanted => {
+        await page.evaluate(value => window.__popupAnswers.push(value), wanted);
+        await pmButton(/^버전으로 저장$/).click();
+        await page.waitForTimeout(400);
+    };
+    await openManager(page, '버전');
+    await pmButton('일부 수정').click();
+    await page.waitForTimeout(250);
+    await page.locator('.pm-manager-tab', { hasText: '편집' }).click();
+    await change("p.variants.s1[0].text = '나는 학생이다. 새 사실.'; p.variants.s2[0].text = '조용하고 차분함';");
+    await page.locator('.pm-manager-tab', { hasText: '버전' }).click();
+    await page.waitForTimeout(300);
+    expect(`${label}: an untouched revise screen shows the bodies as they are now`,
+        JSON.stringify(await shown()) === '["나는 학생이다. 새 사실.","조용하고 차분함"]', await shown());
+    await revise(0, 1, 2, '');
+    expect(`${label}: a particle taken out leaves the space after it`, (await shown())[0] === '나 학생이다. 새 사실.', await shown());
+
+    /* With something revised, the items left alone still follow, and the version holds what was shown. */
+    await change("p.variants.s2[0].text = '밝음';");
+    await page.waitForTimeout(300);
+    const seen = await shown();
+    await page.screenshot({ path: path.join(OUT, `${label}-051-revise.png`) });
+    await saveAs('고친 판');
+    const saved = await page.evaluate(async alice => {
+        const { composePicked } = await import('/ext/modules/compose.js');
+        const p = window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice];
+        return { name: p.versions.at(-1).name, text: composePicked(p, p.versions.at(-1).picks).text };
+    }, ALICE);
+    expect(`${label}: the revised version holds what its screen showed`,
+        saved.name === '고친 판' && JSON.stringify(seen) === '["나 학생이다. 새 사실.","밝음"]' && seen.every(text => saved.text.includes(text)), { seen, saved });
+
+    /* A revision whose item is gone makes no version and stays on screen. */
+    await pmButton('일부 수정').click();
+    await page.waitForTimeout(250);
+    await revise(0, 0, 1, '우리');
+    const count = (await record()).versions.length;
+    await change("p.sections = p.sections.filter(section => section.id !== 's1'); delete p.variants.s1; delete p.activePicks.s1;");
+    await page.waitForTimeout(250);
+    await saveAs('없는 판');
+    const lost = { versions: (await record()).versions.length, shown: await shown() };
+    expect(`${label}: a revision that fits nowhere makes no version and is kept on screen`,
+        lost.versions === count && lost.shown[0]?.startsWith('우리'), { count, ...lost });
+
+    /* Another persona picked on the history tab opens on its latest change. */
+    await page.evaluate(() => window.__popupAnswers.push(true));
+    await pmButton(/^(목록으로|접기)$/).click();
+    await page.waitForTimeout(250);
+    await change("p.history = { b1: [{ at: 5, text: '예전 성격' }] };");
+    await page.evaluate(async () => (await import('/ext/modules/state.js')).adoptFor('1700000000001-bob.png'));
+    const pickPersona = async wanted => {
+        await page.locator('.pm-manager-target').first().click();
+        await page.waitForTimeout(250);
+        await page.locator('.pm-manager-personarow', { hasText: wanted }).first().click();
+        await page.waitForTimeout(300);
+    };
+    const names = await page.evaluate(() => Object.values(window.SillyTavern.getContext().powerUserSettings.personas));
+    await page.locator('.pm-manager-tab', { hasText: '이력' }).click();
+    await pickPersona(names[1]);
+    await pickPersona(names[0]);
+    const history = await page.locator('#pm-manager-panel').innerText();
+    expect(`${label}: the history tab opens another persona on its latest change`, /예전 성격/.test(history), history.slice(0, 400));
+
+    expect(`${label}: 0.5.1 scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
@@ -4554,6 +4750,8 @@ try {
     await review049Phone();
     await release050(411, 'phone');
     await release050(1280, 'desktop');
+    await release051(411, 'phone');
+    await release051(1280, 'desktop');
 } finally {
     server.close();
 }

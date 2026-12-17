@@ -3,11 +3,11 @@
 import { MODULE_NAME, getPersona, findVersion, TILE_SHAPES, VIEW_MODES, makeId, ADOPT_MODES, textSignature } from './store.js';
 import {
     getState, saveAndCompose, adopt, setAdoptMode, getPreciseApi, getRoot, adoptFor, refresh, KEEP_DESCRIPTION_KINDS, applyAbsorb, logFor,
-    writeSetting, autoAbsorbRefused, autoAbsorbOutside, activeNow,
+    writeSetting, autoAbsorbRefused, autoAbsorbAnnounced, activeNow,
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import { tokensOf } from './tokens.js';
-import { characterKey, linkedVersion, versionNamed } from './version-link.js';
+import { characterKey, characterName, linkedCharacters, linkedVersion, linkCharacter, unlinkCharacter, versionNamed } from './version-link.js';
 import { compose, planAbsorb, hasDiverged } from './compose.js';
 import { addLog } from './history.js';
 import { toggleMember, leaveGroups, SORT_KEYS } from './roster.js';
@@ -823,6 +823,9 @@ export async function askText(message, initial) {
     return value;
 }
 
+// What a linked character or group is called.
+export const linkName = key => characterName(freshContext(), key) ?? STRINGS.manager.linkGone;
+
 // A typed name, trimmed, or null when cancelled or blank. Only a blank confirm is told so.
 export async function askName(message, initial) {
     const name = await askText(message, initial);
@@ -845,7 +848,7 @@ export function versionActions({ guard, ask, commit: save, redraw }) {
         // Answers whether the version went on. Its picture follows only then (the caller's, as each
         // screen knows the folder its own way): otherwise the avatar would show a combination the
         // prompt lacks, and the one pre-overwrite backup would be spent.
-        apply(id) {
+        apply(id, held = false) {
             const s = guard();
             if (!s?.persona) return false;
             if (!versionApplicable(s.persona, id)) { notify('error', STRINGS.common.versionNotApplicable); return false; }
@@ -854,7 +857,7 @@ export function versionActions({ guard, ask, commit: save, redraw }) {
             if (!hasDiverged(freshContext(), s.avatar, s.persona) && versionAlreadyApplied(s.persona, id)
                 && pictureSettled(s.persona, id, pendingImageKey(s.avatar))) return false;
             const version = findVersion(s.persona, id);
-            return applyVersionKeepingCombo(s.avatar, s.persona, version, () => save('version-apply', version.name ?? ''));
+            return applyVersionKeepingCombo(s.avatar, s.persona, version, () => save('version-apply', version.name ?? ''), held);
         },
         // The unsaved combination the last apply replaced, put back. Written as a version apply,
         // forced, so an outside edit waiting is kept as a choice the same way. The picture stays.
@@ -899,6 +902,19 @@ export function versionActions({ guard, ask, commit: save, redraw }) {
         move(id, delta) {
             const s = guard();
             if (s?.persona && moveVersion(s.persona, id, delta)) save('version-move', nameOf(s.persona, id));
+        },
+        // The character (version-link.js characterKey) whose chats put the version on, added or taken off.
+        link(id, key, on) {
+            const s = guard();
+            if (!s?.persona) return;
+            const version = findVersion(s.persona, id);
+            if (!version) { gone(); return; }
+            const name = linkName(key);
+            const from = on ? linkCharacter(s.persona, version, key) : unlinkCharacter(s.persona, key);
+            const detail = on ? STRINGS.manager.logDetails.linked : STRINGS.manager.logDetails.unlinked;
+            if (!save('version-link', detail(version.name ?? '', name))) return;
+            if (!on) notify('info', STRINGS.manager.linkRemoved(name));
+            else notify('success', from && from !== version ? STRINGS.manager.linkMoved(name, from.name ?? '') : STRINGS.manager.linkAdded(name));
         },
         // A version delete never writes the description, so no outside edit is copied by it, and its
         // undo is always offered.
@@ -945,8 +961,8 @@ const unseenVersions = versionActions({
     redraw: scheduleDraw,
 });
 
-function applyUnseen(avatar, versionId) {
-    if (!unseenVersions.apply(versionId)) return false;
+function applyUnseen(avatar, versionId, held) {
+    if (!unseenVersions.apply(versionId, held)) return false;
     void runBoundImageFromPanel(avatar, versionId);
     return true;
 }
@@ -963,13 +979,20 @@ function sameChat(chat) {
     return chat.id === openedChat.id && chat.character === openedChat.character;
 }
 
+// Brings openedChat up to the chat open now; answers its character, or null on the home screen.
+function noteOpenedChat(ctx) {
+    const character = characterKey(ctx);
+    if (!character) { openedChat = null; return null; }
+    const chat = { id: ctx.chatId, integrity: ctx.chatMetadata?.integrity, character };
+    openedChat = { ...chat, seen: sameChat(chat) ? openedChat.seen : new Set() };
+    return character;
+}
+
 // The version linked to the open chat's character goes on, once per opening and persona.
 export function applyLinkedVersion() {
     const ctx = freshContext();
-    const character = characterKey(ctx);
-    if (!character) { openedChat = null; return; }
-    const chat = { id: ctx.chatId, integrity: ctx.chatMetadata?.integrity, character };
-    openedChat = { ...chat, seen: sameChat(chat) ? openedChat.seen : new Set() };
+    const character = noteOpenedChat(ctx);
+    if (!character) return;
     const { avatar, ambiguous } = activeNow();
     if (!avatar || ambiguous || getState()?.avatar !== avatar || openedChat.seen.has(avatar)) return;
     // Seen without a record too: managed later in this chat, it is linked for the next opening.
@@ -979,9 +1002,9 @@ export function applyLinkedVersion() {
     if (!version) return;
     // An edit waiting in SillyTavern's box is taken in first, where the setting allows; one that cannot be
     // is the user's to settle.
-    if (hasDiverged(ctx, s.avatar, s.persona)) autoAbsorbOutside();
+    if (hasDiverged(ctx, s.avatar, s.persona) && autoAbsorbAnnounced()) document.dispatchEvent(new CustomEvent('pm:changed'));
     if (hasDiverged(ctx, s.avatar, s.persona)) { notify('warning', STRINGS.quick.linkHeld(version.name ?? '')); return; }
-    if (applyUnseen(s.avatar, version.id)) notify('info', STRINGS.quick.linkApplied(version.name ?? ''));
+    if (applyUnseen(s.avatar, version.id, true)) notify('info', STRINGS.quick.linkApplied(version.name ?? ''));
 }
 
 // /pm-version: puts the named version on; with no name, only answers. Answers the active version's name.
@@ -994,8 +1017,12 @@ export function runVersionCommand(name) {
     const s = inUseState();
     if (!s) { notify('error', getState()?.persona ? STRINGS.common.cannotSaveNow : STRINGS.manager.notAdopted); return active(); }
     const version = versionNamed(s.persona, name);
-    if (version) applyUnseen(s.avatar, version.id);
-    else notify('error', STRINGS.quick.versionNotFound(name.trim()));
+    if (!version) { notify('error', STRINGS.quick.versionNotFound(name.trim())); return active(); }
+    // A version asked for by name stays, also when the link has yet to look at this chat: it waits a
+    // moment after the event that opened it or switched the persona (index.js linkSync).
+    noteOpenedChat(freshContext());
+    openedChat?.seen.add(s.avatar);
+    applyUnseen(s.avatar, version.id);
     return active();
 }
 
@@ -1763,17 +1790,20 @@ function versionGroup(s, writable) {
         return box;
     }
     if (!count) box.append(el('div', 'pm-quickbar-note', STRINGS.quick.noVersions));
+    const character = characterKey(freshContext());
     list.forEach((version, index) => {
         const open = versionToolsOpen(s, version.id);
         // Siblings: nested, a keypress on [⋯] would bubble into the row and apply the version.
         const line = el('div', `pm-quickbar-vrow${open ? ' pm-quickbar-vrow-open' : ''}`);
         line.dataset.pmVersion = version.id;
         const row = rowOf(version.name ?? '', writable ? () => { if (!rowTapTooSoon()) applyVersion(version.id); } : null);
+        const linked = !!character && linkedCharacters(version).includes(character);
+        if (linked) row.append(el('span', 'pm-quickbar-vlink', STRINGS.manager.linkHead));
         row.append(checkMark(version.id === s.persona.activeVersionId));
         line.append(row);
         line.append(versionMoreButton(version, open, writable));
         box.append(line);
-        if (open) box.append(versionTools(version, index, count, writable));
+        if (open) box.append(versionTools(version, index, count, writable, character, linked));
     });
     box.append(rowOf(STRINGS.quick.saveCurrentAsVersion, writable ? () => versions.add() : null));
     return box;
@@ -1849,7 +1879,8 @@ function versionMoreButton(version, open, writable) {
     return btn;
 }
 
-function versionTools(version, index, count, writable) {
+// character: the open chat's, or null; linked says whether the version is linked to it.
+function versionTools(version, index, count, writable, character, linked) {
     const bar = el('div', 'pm-manager-actions pm-quickbar-vtools');
     const atTop = index === 0;
     const atEnd = index === count - 1;
@@ -1859,6 +1890,8 @@ function versionTools(version, index, count, writable) {
         [STRINGS.common.duplicate, () => duplicateVersion(version.id), true, false],
         [STRINGS.manager.moveUp, () => versions.move(version.id, -1), !atTop, false],
         [STRINGS.manager.moveDown, () => versions.move(version.id, 1), !atEnd, false],
+        ...(character ? [[linked ? STRINGS.quick.unlinkHere : STRINGS.quick.linkHere,
+            () => versions.link(version.id, character, !linked), true, false]] : []),
         [STRINGS.common.remove, () => versions.remove(version.id), true, true],
     ]) {
         const run = () => { toolTappedAt = Date.now(); action(); };
@@ -1965,7 +1998,8 @@ function namesGroup(s, writable) {
         + (s.settings.autoLocalName ? STRINGS.common.dotSeparator + STRINGS.quick.foldAuto : '');
     box.append(foldHead(STRINGS.quick.headNames, open, () => namesFold.toggle(), summary));
     if (!open) return box;
-    const current = freshContext()?.powerUserSettings?.personas?.[s.avatar] ?? '';
+    // Trimmed like the registered names it is compared with.
+    const current = String(freshContext()?.powerUserSettings?.personas?.[s.avatar] ?? '').trim();
     if (!listed.length) {
         box.append(el('div', 'pm-quickbar-note', STRINGS.quick.noLocalNames));
         box.append(rowOf(STRINGS.quick.localNamesElsewhere, () => {

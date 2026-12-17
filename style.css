@@ -1686,7 +1686,15 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     color: var(--pm-on-mass);
 }
 
-/* Six buttons in two rows of three at 411px; the actions row already wraps. */
+/* The version linked to the open chat's character. */
+.pm-quickbar-vlink {
+    flex: 0 0 auto;
+    margin-left: 8px;
+    font-size: 0.82em;
+    color: var(--pm-muted);
+}
+
+/* Three buttons to a row at 411px; the actions row already wraps. */
 .pm-quickbar-vtools {
     padding: 8px 12px;
     border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);

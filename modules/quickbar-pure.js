@@ -316,12 +316,13 @@ export function clearCombo(avatar) {
 }
 
 // A version put on (applyVersionPicks), the combination it replaces kept when no version holds it:
-// a saved one has its own version row to tap, an unsaved one would be gone.
-export function applyVersionKeepingCombo(avatar, persona, version, write) {
+// a saved one has its own version row to tap, an unsaved one would be gone. held: nobody asked for
+// this apply (a linked version), so a combination already kept stays.
+export function applyVersionKeepingCombo(avatar, persona, version, write, held = false) {
     const before = selectionSaved(persona) ? null : { ...persona };
     if (!applyVersionPicks(persona, version, write)) return false;
     if (before) rememberCombo(avatar, before);
-    else clearCombo(avatar);
+    else if (!held) clearCombo(avatar);
     return true;
 }
 

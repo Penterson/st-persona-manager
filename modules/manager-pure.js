@@ -610,8 +610,9 @@ export function copyPersonaOnto(root, sourceAvatar, destAvatar, makeIdFn, now, d
 }
 
 // Applies one replacement to a block's text; offsets (from a DOM selection) are clamped. A
-// deletion also takes the following whitespace (the preceding run at the end of the text), but
-// stops at a newline unless the span starts a line, so paragraphs never fuse.
+// deletion of whole words also takes the following whitespace (the preceding run at the end of the
+// text), but stops at a newline unless the span starts a line, so paragraphs never fuse. A word's
+// end deleted on its own (a particle, a comma) leaves the space after it.
 export function applyReplacement(text, start, end, replacement) {
     const source = String(text ?? '');
     const from = Number.isInteger(start) ? Math.max(0, Math.min(start, source.length)) : 0;
@@ -621,6 +622,7 @@ export function applyReplacement(text, start, end, replacement) {
     let cutFrom = from;
     let cutTo = to;
     if (cutTo < source.length && /\s/.test(source[cutTo])) {
+        if (from > 0 && !/\s/.test(source[from - 1])) return source.slice(0, from) + source.slice(to);
         const wholeLine = from === 0 || source[from - 1] === '\n';
         while (cutTo < source.length && /\s/.test(source[cutTo])) {
             if (!wholeLine && source[cutTo] === '\n') break;

@@ -21,7 +21,7 @@ import {
 } from './compose.js';
 import { addLog, snapshot, capHistory, restore, diffWords } from './history.js';
 import { tokensOf, resetTokens } from './tokens.js';
-import { characterKey, characterName, linkedCharacters, linkCharacter, unlinkCharacter } from './version-link.js';
+import { characterKey, linkedCharacters } from './version-link.js';
 import { toggleMember, modifiedAt, sortEntries, SORT_KEYS } from './roster.js';
 import { itemsWithText, planResplit, applyResplit, splitOwnSections, seedOwnSections, sameText } from './classify.js';
 import {
@@ -38,7 +38,7 @@ import {
     applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, notifyBoundImageApplied, adoptModeRow,
     setAutoName, takeBackDelete, releaseToasts, reportCommit, personaTileOf, takeDropMark, deletePersonas,
     personaDeleteAvailable, personaDeleteRefusal, runCommand, commandArg, copyAndSay, storedDescription,
-    archivedDescription, absorbRefusal, switchToPersona, importHeld, versionActions, questionUp,
+    archivedDescription, absorbRefusal, switchToPersona, importHeld, versionActions, linkName, questionUp,
 } from './quickbar.js';
 import {
     el, track, runCleanups, blockDrawerClose, makeRowActivatable, checkMark, emptyBlock, bannerOf as sharedBanner,
@@ -1261,6 +1261,7 @@ async function selectTarget(avatar) {
     // Before the target moves, so the draft is stored under the persona being left.
     stashDraft();
     moveTarget(avatar);
+    if (managerTab === 'history') enterHistory();
     scheduleDraw();
 }
 
@@ -2192,13 +2193,14 @@ function showBlocks(blocks) {
     fullTexts = blocks.map(block => block.text);
 }
 
+const blocksShape = blocks => JSON.stringify(blocks.map(block => [block.sectionId, block.sectionName, block.variantId, block.text.trim()]));
+
 /* Another tab, or an edit taken in from SillyTavern, can change the bodies while the screen is open.
    With nothing typed it shows them as they are now; typing keeps the bodies it was made on
    (planFullTextSave skips those no longer picked). */
 function followBodies(persona) {
-    const shape = blocks => JSON.stringify(blocks.map(block => [block.sectionId, block.sectionName, block.variantId, block.text.trim()]));
     const now = buildReplaceBlocks(persona, true);
-    if (!now.length || shape(now) === shape(fullBlocks) || fullDirtyCount() > 0) return;
+    if (!now.length || blocksShape(now) === blocksShape(fullBlocks) || fullDirtyCount() > 0) return;
     const view = fullView;
     showBlocks(now);
     fullView = view;
@@ -3918,8 +3920,6 @@ function versionRow(persona, version, writable, reason) {
     return box;
 }
 
-const linkName = key => characterName(freshContext(), key) ?? STRINGS.manager.linkGone;
-
 // The characters whose chats put this version on (quickbar.js applyLinkedVersion). Only the open chat's
 // can be added: a list of every character would run to hundreds.
 function versionLinkBlock(version, writable, reason) {
@@ -3928,28 +3928,16 @@ function versionLinkBlock(version, writable, reason) {
     const current = characterKey(freshContext());
     if (current && !linked.includes(current)) {
         box.append(valueRow(STRINGS.manager.linkCurrent, linkName(current), STRINGS.manager.linkAdd,
-            () => setVersionLink(version.id, current, true), writable, reason));
+            () => versions.link(version.id, current, true), writable, reason));
     }
     for (const key of linked) {
         box.append(valueRow(STRINGS.manager.linkedLabel, linkName(key), STRINGS.manager.linkRemove,
-            () => setVersionLink(version.id, key, false), writable, reason));
+            () => versions.link(version.id, key, false), writable, reason));
     }
     if (!current && !linked.length) box.append(noteOf(STRINGS.manager.linkNoChat));
     box.append(noteOf(STRINGS.manager.linkHint));
     if (!writable && reason) box.append(el('div', 'pm-manager-hint', reason));
     return box;
-}
-
-function setVersionLink(versionId, key, on) {
-    const s = guardWrite();
-    if (!s) return;
-    const version = findVersion(s.persona, versionId);
-    if (!version) { fail(STRINGS.manager.versionGone); return; }
-    const name = linkName(key);
-    const from = on ? linkCharacter(s.persona, version, key) : unlinkCharacter(s.persona, key);
-    if (!commit('version-link', on ? STRINGS.manager.logDetails.linked(version.name ?? '', name) : STRINGS.manager.logDetails.unlinked(version.name ?? '', name))) return;
-    if (!on) notify('info', STRINGS.manager.linkRemoved(name));
-    else notify('success', from && from !== version ? STRINGS.manager.linkMoved(name, from.name ?? '') : STRINGS.manager.linkAdded(name));
 }
 
 // The parts of open version rows that are unfolded, as "versionId:part"; shut with the rows.
@@ -4004,12 +3992,34 @@ function openRevise() {
     // Blank items too, though the screen leaves them out: the version keeps them blank.
     const blocks = buildReplaceBlocks(s.persona, true);
     if (!blocks.some(block => block.text)) { notify('info', STRINGS.manager.reviseNothing); return; }
+    reviseFrom(blocks);
+    closeRows();
+    scheduleDraw();
+}
+
+function reviseFrom(blocks) {
     resetRevise();
     reviseActive = true;
     reviseBlocks = blocks;
     reviseTexts = blocks.map(block => block.text);
-    closeRows();
-    scheduleDraw();
+}
+
+/* The bodies can change elsewhere while this screen is open (followBodies). With nothing revised it
+   starts over from them; with something revised only the items left alone take their choice's new
+   text, as the version will hold that text. A revised item keeps what it was revised from. */
+function followRevise(persona) {
+    if (!reviseDirtyCount()) {
+        const now = buildReplaceBlocks(persona, true);
+        if (blocksShape(now) === blocksShape(reviseBlocks)) return;
+        if (now.some(block => block.text)) reviseFrom(now);
+        else resetRevise();
+        return;
+    }
+    reviseBlocks.forEach((block, index) => {
+        if (reviseEditing?.block === index || reviseSteps.some(step => step.block === index)) return;
+        const variant = findVariant(persona, block.sectionId, block.variantId);
+        if (variant) block.text = reviseTexts[index] = (variant.text ?? '').trim();
+    });
 }
 
 function leaveRevise() {
@@ -4144,6 +4154,9 @@ function saveRevise() {
         const result = makeReplaceVersion(persona, reviseBlocks, reviseTexts, name, freshContext()?.uuidv4, Date.now());
         if (!result) return;
         if (result.skipped.length) notify('warning', STRINGS.manager.reviseSkipped(result.skipped.join(', ')));
+        // Every revised item is gone: a version without the revisions is not what was asked for, and
+        // leaving the screen would drop them.
+        if (result.skipped.length && !result.changed.length) { undoReplaceVersion(persona, result, undo); return; }
         // write: the edited items' picks move to their new choices. A refusal keeps the working
         // copies and undoes the version.
         if (commit('version-create', result.version.name, { write: true })) resetRevise();
@@ -4236,10 +4249,11 @@ function fillVersionList(container, s, writable, reason) {
 }
 
 function versionsTab(s, writable, reason) {
+    const persona = s.persona;
     // Revise state lives in module variables, so coming back to the tab resumes it.
+    if (reviseActive && persona) followRevise(persona);
     if (reviseActive) return reviseScreen(writable, reason);
     const box = el('div', 'pm-manager-tabbody');
-    const persona = s.persona;
     if (!persona) return box;
     // Saving comes first, always on screen above the list.
     const save = actionButton(STRINGS.manager.saveCurrentAsVersion, () => versions.add(), writable, '', reason);
