@@ -148,7 +148,7 @@ function seedDescription(persona, description, makeIdFn, settings) {
         ? splitDescription(description, persona.sections.map(section => section.name))
         : null;
     if (split) return seedFromSplit(persona, split, makeIdFn, settings.defaultHeadingFormat);
-    if (mode !== 'defaults') {
+    if (mode !== 'defaults' && String(description ?? '').trim()) {
         // One untitled 전문 item in place of the shipped names, so no heading format prints a title
         // over it: the description stays exactly as written.
         persona.sections = [];
@@ -239,7 +239,7 @@ export function adopt() {
 const KEEP_KINDS = new Set([
     'version-create', 'version-rename', 'version-duplicate', 'version-overwrite',
     'version-repick', 'version-move', 'version-delete', 'version-link',
-    'variant-add', 'variant-rename', 'variant-duplicate',
+    'variant-add', 'variant-rename', 'variant-duplicate', 'variant-move',
     'tag-add', 'tag-remove', 'asset-select', 'image-bind', 'image-crop', 'avatar-cycle',
 ]);
 export const KEEP_DESCRIPTION_KINDS = Object.freeze({ has: kind => KEEP_KINDS.has(kind) });

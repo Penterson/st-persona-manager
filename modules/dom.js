@@ -623,7 +623,7 @@ const DOUBLE_TAP_PX = 24;
 let lastTap = null;
 
 // What a control reads, letters only.
-const controlName = node => (node ? `${node.tagName} ${node.classList[0] ?? ''} ${(node.getAttribute('aria-label') || node.textContent || '').replace(/[^\p{L}]+/gu, '')}` : '');
+const controlName = node => (node ? `${node.tagName} ${node.classList[0] ?? ''} ${(node.dataset?.pmTap || node.getAttribute('aria-label') || node.textContent || '').replace(/[^\p{L}]+/gu, '')}` : '');
 
 function isStrayTap(e) {
     const control = e.target?.closest?.(PRESSABLE) ?? null;

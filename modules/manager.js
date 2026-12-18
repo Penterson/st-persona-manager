@@ -56,6 +56,7 @@ import {
 } from './assets.js';
 import {
     canDeleteSection, removeSection, removeSections, moveSection, reorderSection, deleteVariant,
+    moveVariant, snapshotAsVariant,
     renameLabel, deleteLabel, versionSummary, versionSummaryLine, NO_PICK_LABEL,
     putDraft, peekDraft, takeDraft, clearDrafts, rowKey,
     historyView, hasEvictionNotice, previewText,
@@ -173,6 +174,12 @@ const lists = {
 // What a list's open search asks for, as typed; '' while its search row is closed.
 function listQuery(key) {
     return lists[key].open ? lists[key].query : '';
+}
+
+// Something just made must show: a search it does not match is closed.
+function closeSearchHiding(key, matches) {
+    const query = listQuery(key).trim();
+    if (query && !matches(query)) Object.assign(lists[key], listUi());
 }
 
 // In place: search and pager handlers hold these objects.
@@ -560,7 +567,10 @@ function addSection() {
         const { sectionId, variantId } = appendSection(persona, { name }, freshContext()?.uuidv4, '', Date.now());
         pickInEveryVersion(persona, sectionId, variantId);
         // The button is in the top row and the item lands at the end of the list.
-        if (commit('section-add', name)) focusSection = sectionId;
+        if (!commit('section-add', name)) return;
+        focusSection = sectionId;
+        // A search that the new name does not match would leave it out of the list.
+        closeSearchHiding('compose', query => sectionMatchesQuery(persona, findSection(persona, sectionId), query));
     });
 }
 
@@ -584,6 +594,8 @@ function renameSection(sectionId, current) {
         const section = findSection(persona, sectionId);
         if (!section) { fail(STRINGS.manager.itemGone); return; }
         section.name = name;
+        // Named by the user, it is an item like the others: its title prints where the format has one.
+        delete section.untitled;
         commit('section-rename', name);
     });
 }
@@ -729,6 +741,14 @@ function duplicateVariant(sectionId, variantId) {
     commit('variant-duplicate', copy.label);
 }
 
+function shiftVariant(sectionId, variantId, delta) {
+    const s = guardWrite();
+    if (!s) return;
+    const label = findVariant(s.persona, sectionId, variantId)?.label ?? '';
+    if (!moveVariant(s.persona, sectionId, variantId, delta)) return;
+    commit('variant-move', label);
+}
+
 function dropVariant(sectionId, variantId, label) {
     return afterAsking(s => {
         if ((s.persona.variants?.[sectionId] ?? []).length <= 1) { notify('error', STRINGS.manager.lastChoiceKept); return false; }
@@ -833,6 +853,18 @@ function setVersionPick(versionId, sectionId, variantId) {
 }
 
 /* Writes: history */
+
+// The snapshot becomes a choice of its own beside the one it was taken from, whose body stays.
+function snapshotToChoice(variantId, index) {
+    const s = guardWrite();
+    const entry = s?.persona?.history?.[variantId]?.[index];
+    const found = entry ? locateVariant(s.persona, variantId) : null;
+    if (!found) { if (s) fail(STRINGS.manager.snapshotGone); return; }
+    const copy = snapshotAsVariant(s.persona, found.section.id, variantId, entry,
+        STRINGS.manager.historyChoiceName(found.variant.label ?? ''), makeId(freshContext()?.uuidv4), Date.now());
+    if (!copy) { fail(STRINGS.manager.snapshotGone); return; }
+    if (commit('variant-add', copy.label)) notify('success', STRINGS.manager.historyAsChoiceDone(copy.label));
+}
 
 function restoreSnapshot(variantId, index) {
     // The selection may have been cleared since the draw.
@@ -1152,6 +1184,8 @@ function addLabel(name) {
     if (!trimmed) return false;
     s.root.labels.push({ id: makeId(freshContext()?.uuidv4), name: trimmed, members: [] });
     saveSettings();
+    // A search that the new name does not match would leave the group out of the list.
+    closeSearchHiding('groups', query => rankByQuery([{ name: trimmed }], query, label => [label.name]).length > 0);
     scheduleDraw();
     return true;
 }
@@ -1291,8 +1325,14 @@ async function adoptTarget() {
 /* Drafts */
 
 // Read from the document, not a captured node: the redraw a blur releases can detach it.
+// The open body's field. One still on screen for a body opened before (a draw waiting) is not it.
+function openEditorField(panel = document.getElementById(PANEL_ID)) {
+    const area = panel?.querySelector('.pm-manager-editor-text');
+    return area && area.dataset.pmBody === openVariant?.variantId ? area : null;
+}
+
 function readEditorText() {
-    const area = document.getElementById(PANEL_ID)?.querySelector('.pm-manager-editor-text');
+    const area = openEditorField();
     return area ? area.value : null;
 }
 
@@ -1563,7 +1603,16 @@ function variantEditor(section, variant, writable, reason) {
     area.rows = editorRows(area.value, document.getElementById(PANEL_ID)?.clientWidth || window.innerWidth);
     area.disabled = !writable;
     area.setAttribute('aria-label', STRINGS.manager.editorAria(variant.label ?? ''));
+    const avatar = targetAvatar;
     area.addEventListener('input', () => {
+        /* Another body was opened while this field kept its focus, and the draw that replaces the
+           field waits for the focus to leave (a tap on a button does not take it on iOS): what is
+           typed meanwhile is this body's draft, not typing in the one opened. */
+        if (openVariant?.variantId !== variant.id || targetAvatar !== avatar) {
+            if (area.value === stored) takeDraft(avatar, sectionId, variant.id);
+            else putDraft(avatar, sectionId, variant.id, area.value);
+            return;
+        }
         // The first keystroke marks the save button at once; the counts follow the debounce.
         if (!editorDirty) { editorDirty = true; refreshSizeLines(); }
         sizeLines.schedule();
@@ -1630,7 +1679,7 @@ function takeEditorFocus(panel) {
    the stored body; what was typed in it is carried over, as a full draw does. */
 function keepingEditorTyping(rebuild) {
     const panel = document.getElementById(PANEL_ID);
-    const typed = editorDirty ? fieldSnapshot(panel?.querySelector('.pm-manager-editor-text')) : null;
+    const typed = editorDirty ? fieldSnapshot(openEditorField(panel)) : null;
     const scrolls = boxScrolls(panel);
     const result = rebuild();
     if (typed) {
@@ -1666,13 +1715,19 @@ function variantRow(persona, section, variant, writable, reason) {
     row.append(head);
     if (!open) return registered(row);
 
-    const last = (persona.variants?.[section.id] ?? []).length <= 1;
+    const siblings = persona.variants?.[section.id] ?? [];
+    const last = siblings.length <= 1;
+    const place = siblings.indexOf(variant);
     const snapshots = historyCount(variant.id, persona);
     row.append(expansionOf([
         actionButton(STRINGS.manager.historyOpen(snapshots), () => openHistoryFor(variant.id), snapshots > 0,
             '', STRINGS.manager.historyEmpty),
         actionButton(STRINGS.common.rename, () => renameVariant(section.id, variant.id, variant.label ?? ''), writable, '', reason),
         actionButton(STRINGS.common.duplicate, () => duplicateVariant(section.id, variant.id), writable, '', reason),
+        actionButton(STRINGS.manager.moveUp, () => shiftVariant(section.id, variant.id, -1), writable && place > 0,
+            '', writable ? '' : reason),
+        actionButton(STRINGS.manager.moveDown, () => shiftVariant(section.id, variant.id, 1), writable && place < siblings.length - 1,
+            '', writable ? '' : reason),
     ], [
         // A section keeps at least one variant: disabled rather than failing after the tap.
         actionButton(STRINGS.common.remove, () => dropVariant(section.id, variant.id, variant.label ?? ''), writable && !last,
@@ -4406,6 +4461,7 @@ function historyDetail(persona, variantId, snapshotText, writable, reason) {
 
     box.append(actionsRow([
         actionButton(STRINGS.manager.historyRestore, () => restoreSnapshot(variantId, historyIndex), writable, '', reason),
+        actionButton(STRINGS.manager.historyAsChoice, () => snapshotToChoice(variantId, historyIndex), writable && !!found, '', reason),
     ]));
     box.append(noteOf(STRINGS.manager.historyRestoreNote));
     return box;
@@ -5335,7 +5391,7 @@ function drawManager() {
     const scrollTop = screen === lastScreen ? (oldScroll?.scrollTop ?? 0) : (scrollByScreen.get(screen) ?? 0);
     const scrolls = screen === lastScreen ? boxScrolls(panel) : new Map();
     lastScreen = screen;
-    const typed = editorDirty ? fieldSnapshot(panel.querySelector('.pm-manager-editor-text')) : null;
+    const typed = editorDirty ? fieldSnapshot(openEditorField(panel)) : null;
     // The revise edit box too, also parked in module state: the restore below only bridges
     // draws that both show the box.
     const reviseField = panel.querySelector('.pm-revise-input');

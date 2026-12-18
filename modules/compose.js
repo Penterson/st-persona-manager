@@ -4,16 +4,14 @@
 import { textSignature, liveVariant, linesOf, lineKey } from './store.js';
 import { sameText } from './classify.js';
 
-// The fingerprint compared against; a pre-schema-2 lastComposed copy is read until migrated.
+// The fingerprint compared against. A pre-schema-2 lastComposed copy is gone by here (store.js migrate).
 export function baselineSignature(persona) {
     if (typeof persona?.composedSig === 'string') return persona.composedSig;
-    if (typeof persona?.lastComposed === 'string') return textSignature(persona.lastComposed);
     return textSignature('');
 }
 
 export function markComposed(persona, text) {
     persona.composedSig = textSignature(text);
-    delete persona.lastComposed;
     // Any write, 가져오기 or 되돌리기 settles what an import left open.
     delete persona.absorbHoldSig;
 }

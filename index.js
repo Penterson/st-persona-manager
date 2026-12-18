@@ -12,7 +12,7 @@ import { mountManager, unmountManager } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced, pressedWithin } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
-import { renameCharacterLinks, registerVersionCommand, unregisterVersionCommand } from './modules/version-link.js';
+import { renameCharacterLinks, forgetCharacterLinks, registerVersionCommand, unregisterVersionCommand } from './modules/version-link.js';
 import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
 
 const listeners = [];
@@ -445,6 +445,10 @@ async function init() {
     on('CHARACTER_RENAMED', (before, after) => {
         const root = getState()?.root;
         if (root && !root.readOnly && renameCharacterLinks(root, before, after)) saveSettings();
+    });
+    on('CHARACTER_DELETED', deleted => {
+        const root = getState()?.root;
+        if (root && !root.readOnly && forgetCharacterLinks(root, deleted?.character?.avatar)) saveSettings();
     });
     on('MESSAGE_SENT', i => cycleMessageAvatar(i));
     on('USER_MESSAGE_RENDERED', i => { settleMessageAvatar(i); renderOne(i); });

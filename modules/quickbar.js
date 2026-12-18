@@ -371,7 +371,8 @@ export function openPanel() {
     blockDrawerClose(backdrop);
     blockDrawerClose(panel);
     // blockDrawerClose only stops propagation; this same-node listener still runs.
-    backdrop.addEventListener('click', () => closePanel());
+    // The second click of a double click on the icon lands here, where the panel leaves the icon uncovered.
+    backdrop.addEventListener('click', e => { if (!(e.detail > 1)) closePanel(); });
 
     openHost(HOST_ID, 'pm-quickbar-host', [backdrop, panel], closePanel);
     drawPanel();
@@ -853,9 +854,11 @@ export function versionActions({ guard, ask, commit: save, redraw }) {
             if (!s?.persona) return false;
             if (!versionApplicable(s.persona, id)) { notify('error', STRINGS.common.versionNotApplicable); return false; }
             // A repeat tap on the applied version does nothing, also while its picture uploads,
-            // unless an outside edit is pending: applying puts the version's text back.
+            // unless an outside edit is pending: applying puts the version's text back. A tap retries
+            // a picture that was not written; an automatic apply (held) does not, or a picture that
+            // cannot be written would repeat the write, the log line and the warning at every chat.
             if (!hasDiverged(freshContext(), s.avatar, s.persona) && versionAlreadyApplied(s.persona, id)
-                && pictureSettled(s.persona, id, pendingImageKey(s.avatar))) return false;
+                && (held || pictureSettled(s.persona, id, pendingImageKey(s.avatar)))) return false;
             const version = findVersion(s.persona, id);
             return applyVersionKeepingCombo(s.avatar, s.persona, version, () => save('version-apply', version.name ?? ''), held);
         },
@@ -1705,14 +1708,34 @@ function redrawGroup(name) {
     if (!entry || !entry.node.isConnected) return false;
     // Focus moves to the same control in the new group, or replaceWith would drop it.
     const focused = typeof document !== 'undefined' && entry.node.contains(document.activeElement) ? document.activeElement : null;
-    const at = focused ? focusablesIn(entry.node).indexOf(focused) : -1;
+    const at = focused ? focusPlace(entry.node, focused) : null;
     const fresh = entry.build();
     // A group with nothing left to show (itemPicksGroup) leaves the place to the full draw.
     if (!fresh) return false;
     entry.node.replaceWith(fresh);
     entry.node = fresh;
-    if (at !== -1) focusablesIn(fresh)[at]?.focus?.({ preventScroll: true });
+    if (at) focusAt(fresh, at)?.focus?.({ preventScroll: true });
     return true;
+}
+
+/* Where a control is in a group: its place among the group's controls, and for one on a version's
+   row, the version and its place among that version's controls of the same kind. Tools opening or
+   closing above move every later control's place, so a version's control is found by its version. */
+const versionOwner = node => node.closest?.('[data-pm-version]')?.dataset.pmVersion ?? '';
+
+function focusPlace(group, node) {
+    const all = focusablesIn(group);
+    const owner = versionOwner(node);
+    const kind = node.classList?.[0] ?? '';
+    const alike = all.filter(other => versionOwner(other) === owner && (other.classList?.[0] ?? '') === kind);
+    return { index: all.indexOf(node), owner, kind, nth: alike.indexOf(node) };
+}
+
+function focusAt(group, place) {
+    const all = focusablesIn(group);
+    if (!place.owner) return all[place.index];
+    const alike = all.filter(other => versionOwner(other) === place.owner && (other.classList?.[0] ?? '') === place.kind);
+    return alike[place.nth] ?? alike[0] ?? all[place.index];
 }
 
 function markSelection(avatarId) {
@@ -1747,6 +1770,8 @@ function foldHead(title, open, onToggle, summary) {
     if (!open && summary) head.append(el('span', 'pm-quickbar-foldsummary', summary));
     head.append(el('span', 'pm-quickbar-foldmark', open ? '−' : '+'));
     head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    // Its text changes with the fold (the summary), so a second tap is told by this name (dom.js isStrayTap).
+    head.dataset.pmTap = title;
     return makeRowActivatable(head, onToggle);
 }
 
@@ -1772,6 +1797,15 @@ function versionGroup(s, writable) {
         undo.classList.add('pm-quickbar-undo');
         box.append(undo);
     }
+    /* The version linked to the open chat's character, while another combination is on: a link held
+       back by an outside edit, one made in this chat, or a combination changed by hand since. */
+    const character = characterKey(freshContext());
+    const due = character ? linkedVersion(s.persona, character) : null;
+    if (due && !versionAlreadyApplied(s.persona, due.id)) {
+        const apply = rowOf(STRINGS.quick.linkApply(due.name ?? ''), writable ? () => applyVersion(due.id) : null);
+        apply.classList.add('pm-quickbar-linkrow');
+        box.append(apply);
+    }
     /* Folded: the versions on one line, a tap applying one, so the most used action needs no
        unfolding. The rows, with their tools and the save row, are the unfolded group. */
     if (!open) {
@@ -1790,7 +1824,6 @@ function versionGroup(s, writable) {
         return box;
     }
     if (!count) box.append(el('div', 'pm-quickbar-note', STRINGS.quick.noVersions));
-    const character = characterKey(freshContext());
     list.forEach((version, index) => {
         const open = versionToolsOpen(s, version.id);
         // Siblings: nested, a keypress on [⋯] would bubble into the row and apply the version.

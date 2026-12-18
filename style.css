@@ -314,7 +314,8 @@
     inset: -6px;
 }
 
-/* Selects and inputs have no ::before to reach with, so the box itself is 44px. */
+/* Selects and inputs have no ::before to reach with, so the box itself is the target. The height
+   here is replaced by --pm-ctl (Density and alignment, at the end). */
 .pm-manager-select {
     flex: 0 1 auto;
     max-width: 55%;
@@ -1586,7 +1587,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 
 /* The row that brings back the combination the last version apply replaced: an ink bar at its left
    edge. */
-.pm-row.pm-quickbar-undo {
+.pm-row.pm-quickbar-undo,
+.pm-row.pm-quickbar-linkrow {
     border-left: 4px solid currentColor;
     padding-left: 8px;
 }

@@ -203,6 +203,7 @@ export const STRINGS = deepFreeze({
         // A version linked to the character whose chat was opened, and /pm-version.
         linkApplied: name => `캐릭터에 연결된 버전 적용: ${name}`,
         linkHeld: name => `SillyTavern에서 고친 설명문이 있어 캐릭터에 연결된 버전 적용 보류: ${name}`,
+        linkApply: name => `현재 캐릭터에 연결된 버전 적용: ${name}`,
         linkHere: '현재 캐릭터 연결',
         unlinkHere: '현재 캐릭터 연결 해제',
         versionNotFound: name => `해당 이름의 버전 없음: ${name}`,
@@ -312,6 +313,7 @@ export const STRINGS = deepFreeze({
             'variant-add': '선택지 추가',
             'variant-rename': '선택지 이름 변경',
             'variant-duplicate': '선택지 복제',
+            'variant-move': '선택지 순서 변경',
             'variant-delete': '선택지 삭제',
             'variant-edit': '내용 편집',
             pick: '활성 선택지 변경',
@@ -780,6 +782,9 @@ export const STRINGS = deepFreeze({
         // A snapshot whose body is empty still needs a row the eye can land on.
         previewEmpty: '(빈 내용)',
         historyRestore: '해당 시점으로 되돌리기',
+        historyAsChoice: '새 선택지로 복원',
+        historyChoiceName: name => `${name} 이전 내용`,
+        historyAsChoiceDone: name => `새 선택지 추가: ${name}`,
         historyRestoreNote: '되돌리기 전 내용도 이력에 보관. 되돌리기 취소 가능',
         confirmRestore: '해당 시점으로 되돌리기 (현재 내용도 이력 보관)',
         snapshotGone: '삭제된 이력',

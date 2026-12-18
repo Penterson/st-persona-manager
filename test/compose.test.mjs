@@ -75,7 +75,6 @@ test('hasDiverged sees an outside edit and markComposed clears it', () => {
     assert.equal(hasDiverged(ctx, 'a.png', p), true);
     markComposed(p, 'edited outside');
     assert.equal(hasDiverged(ctx, 'a.png', p), false);
-    assert.equal(baselineSignature({ lastComposed: 'old' }), textSignature('old'));
     assert.equal(baselineSignature({}), textSignature(''));
 });
 

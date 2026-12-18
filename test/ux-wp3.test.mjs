@@ -32,13 +32,18 @@ test('isSaveShortcut: Ctrl+S and Cmd+S, either case', () => {
     assert.equal(isSaveShortcut({ key: 'S', metaKey: true }), true);
 });
 
-test('isSaveShortcut: not a bare s, another key, AltGr, or a key inside an IME composition', () => {
+test('isSaveShortcut: not a bare s, another key or AltGr', () => {
     assert.equal(isSaveShortcut({ key: 's' }), false);
     assert.equal(isSaveShortcut({ key: 'a', ctrlKey: true }), false);
     assert.equal(isSaveShortcut({ key: 's', ctrlKey: true, altKey: true }), false);
-    assert.equal(isSaveShortcut({ key: 's', ctrlKey: true, isComposing: true }), false);
-    assert.equal(isSaveShortcut({ key: 'Process', ctrlKey: true, keyCode: 229 }), false);
+    assert.equal(isSaveShortcut({ key: 'Process', ctrlKey: true, keyCode: 229, code: 'KeyA' }), false);
     assert.equal(isSaveShortcut(null), false);
+});
+
+test('isSaveShortcut: inside an IME composition too, told by the key code', () => {
+    assert.equal(isSaveShortcut({ key: 's', ctrlKey: true, isComposing: true }), true);
+    assert.equal(isSaveShortcut({ key: 'Process', ctrlKey: true, keyCode: 229, code: 'KeyS' }), true);
+    assert.equal(isSaveShortcut({ key: 'ㄴ', metaKey: true, isComposing: true, code: 'KeyS' }), true);
 });
 
 test('strings: the saved-body toast names the item and the choice', () => {

@@ -115,8 +115,9 @@ export function filterByLabel(entries, labels, activeLabelId) {
     return entries.filter(entry => members.includes(entry.avatar));
 }
 
-// For display, members SillyTavern no longer lists are left out. Stored labels keep them, so a
-// persona restored after an accidental deletion keeps its labels.
+// For display, members SillyTavern no longer lists are left out. Stored labels keep those deleted in
+// SillyTavern's own panel, so a persona restored after an accidental deletion keeps its labels; one
+// deleted here leaves them (quickbar.js forgetPersona).
 export function livingLabels(labels, personas) {
     const known = personas ?? {};
     return (labels ?? []).map(label => ({

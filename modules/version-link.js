@@ -64,6 +64,21 @@ export function renameCharacterLinks(root, before, after) {
     return moved;
 }
 
+// A deleted character's file name is free for the next character of that name. Answers how many links went.
+export function forgetCharacterLinks(root, key) {
+    let dropped = 0;
+    if (typeof key !== 'string' || !key) return dropped;
+    for (const persona of Object.values(root?.personas ?? {})) {
+        for (const version of isPlainObject(persona) && Array.isArray(persona.versions) ? persona.versions : []) {
+            const keys = linkedCharacters(version);
+            if (!keys.includes(key)) continue;
+            setLinks(version, keys.filter(entry => entry !== key));
+            dropped += 1;
+        }
+    }
+    return dropped;
+}
+
 // The version a typed name means: as written first, then whatever its case when only one fits.
 export function versionNamed(persona, name) {
     const wanted = String(name ?? '').trim();

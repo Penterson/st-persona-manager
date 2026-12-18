@@ -73,6 +73,22 @@ export function moveSection(persona, sectionId, delta) {
     return stepById(persona?.sections, sectionId, delta);
 }
 
+// A choice's place among its item's choices: the order of the lists and selects, never of the text.
+export function moveVariant(persona, sectionId, variantId, delta) {
+    return stepById(persona?.variants?.[sectionId], variantId, delta);
+}
+
+/* A snapshot kept as a choice of its own, after the one it was taken from: restoring it would
+   replace that choice's body. Answers the new choice, or null when the choice or the snapshot is gone. */
+export function snapshotAsVariant(persona, sectionId, variantId, entry, label, id, now) {
+    const list = persona?.variants?.[sectionId];
+    const source = Array.isArray(list) ? list.find(variant => variant?.id === variantId) : null;
+    if (!source || !entry || !(persona.history?.[variantId] ?? []).includes(entry)) return null;
+    const copy = { id, label, text: entry.text ?? '', updatedAt: now };
+    list.splice(list.indexOf(source) + 1, 0, copy);
+    return copy;
+}
+
 // Deletes a variant (never a section's last) with its unreachable history. Deleting the active
 // one moves the pick to the first remaining variant; version picks keep the dangling id.
 export function deleteVariant(persona, sectionId, variantId, now) {
@@ -294,7 +310,7 @@ let undoSlot = null;
 // finishes): left out of the comparison and kept as they are on a restore.
 const UNDO_LIVE_KEYS = Object.freeze(['log', 'avatarCycle', 'avatarBackup', 'assetFolderKey', 'avatarWritten']);
 // What SillyTavern was last given: kept on a restore, or the undo would read as an outside edit.
-const UNDO_BASELINE_KEYS = Object.freeze(['composedSig', 'lastComposed', 'absorbHoldSig']);
+const UNDO_BASELINE_KEYS = Object.freeze(['composedSig', 'absorbHoldSig']);
 
 // The record as compared: anything else changed since the delete makes the undo stale.
 export function undoShape(persona) {
@@ -1073,11 +1089,12 @@ export function editorRows(text, width) {
     return rowsFor(text, 12, width < NARROW_WIDTH ? 16 : 30);
 }
 
-// Ctrl+S or Cmd+S, outside an IME composition.
+/* Ctrl+S or Cmd+S. Inside an IME composition too, where the key reads 'Process' and only the code
+   says which key it was: left alone there, the browser's own save dialog opened over the unsaved
+   text. The field already holds the syllable being composed. */
 export function isSaveShortcut(e) {
-    if (!e || e.isComposing || e.keyCode === 229) return false;
-    if (!(e.ctrlKey || e.metaKey) || e.altKey) return false;
-    return String(e.key ?? '').toLowerCase() === 's';
+    if (!e || !(e.ctrlKey || e.metaKey) || e.altKey) return false;
+    return String(e.key ?? '').toLowerCase() === 's' || e.code === 'KeyS';
 }
 
 /* History tab */

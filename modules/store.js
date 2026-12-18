@@ -208,8 +208,8 @@ export function migrate(root) {
     return root;
 }
 
-// Offered by the settings drawer and the edit tab; 'own' exists only on personas adopted
-// with their own division.
+// Offered by the settings drawer and the edit tab; 'own' exists only on personas whose description
+// was divided by its own titles (on adoption, or later from the edit tab).
 export const HEADING_FORMATS = Object.freeze(['none', 'plain', 'markdown']);
 // In the order the choice is offered: the default first.
 export const ADOPT_MODES = Object.freeze(['whole', 'own', 'defaults']);

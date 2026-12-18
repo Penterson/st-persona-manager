@@ -4736,6 +4736,194 @@ async function release051(width, label) {
     await browser.close();
 }
 
+async function release052(width, label) {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width, height: 860 } });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+    const record = () => page.evaluate(alice => window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice], ALICE);
+    const active = async () => { const p = await record(); return p.versions.find(version => version.id === p.activeVersionId)?.name ?? null; };
+    const described = () => page.evaluate(alice => window.SillyTavern.getContext().powerUserSettings.persona_descriptions[alice].description, ALICE);
+    const change = (source, arg) => page.evaluate(async ([alice, body, value]) => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.getRoot().personas[alice];
+        new Function('p', 'value', body)(p, value);
+        state.saveAndComposeFor(alice, { force: true });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, [ALICE, source, arg]);
+    const openChat = async (id, wait = 600) => { await page.evaluate(wanted => window.__openChat(wanted), id); await page.waitForTimeout(wait); };
+
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.adoptFor(alice);
+        Object.assign(p, {
+            headingFormat: 'markdown',
+            sections: [{ id: 's1', name: '외모' }, { id: 's2', name: '성격' }],
+            variants: {
+                s1: [{ id: 'a1', label: '하나', text: '검은 머리', updatedAt: 1 }, { id: 'a2', label: '둘', text: '갈색 머리', updatedAt: 1 }, { id: 'a3', label: '셋', text: '은발', updatedAt: 1 }],
+                s2: [{ id: 'b1', label: '하나', text: '조용함', updatedAt: 1 }, { id: 'b2', label: '둘', text: '활발함', updatedAt: 1 }],
+            },
+            history: { a1: [{ at: 5, text: '예전 머리' }] },
+            activePicks: { s1: 'a1', s2: 'b1' }, activeVersionId: 'v1',
+            versions: [['v1', '평소', 'a1', 'b1'], ['v2', '변신', 'a2', 'b1'], ['v3', '외출', 'a2', 'b2']]
+                .map(([id, name, a, b]) => ({ id, name, picks: { s1: a, s2: b }, tags: [], assetSelection: null, avatarAsset: null })),
+        });
+        state.writeSetting('autoLocalName', false);
+        state.writeSetting('quickVersionOpen', true);
+        state.saveAndComposeFor(alice, { force: true });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+
+    /* Focus stays on the [⋯] pressed, though the tools closing above move every control's place. */
+    await openPanel(page);
+    const line = name => page.locator('.pm-quickbar-vrow', { hasText: name }).first();
+    await line('평소').locator('.pm-quickbar-vmore').click();
+    await page.waitForTimeout(200);
+    await line('외출').locator('.pm-quickbar-vmore').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(250);
+    const focus = await page.evaluate(() => ({
+        cls: document.activeElement?.className ?? '',
+        owner: document.activeElement?.closest('[data-pm-version]')?.dataset.pmVersion ?? null,
+        text: document.activeElement?.textContent ?? '',
+    }));
+    expect(`${label}: focus stays on the version's own [⋯] when another version's tools close above it`,
+        /pm-quickbar-vmore/.test(focus.cls) && focus.owner === 'v3', focus);
+    await line('외출').locator('.pm-quickbar-vmore').click();
+    await page.waitForTimeout(200);
+
+    /* A fold head tapped twice quickly is one control, whatever its summary says. */
+    const foldTap = () => page.evaluate(() => {
+        const head = [...document.querySelectorAll('.pm-quickbar-foldhead')].find(node => /버전/.test(node.querySelector('.pm-quickbar-headlabel')?.textContent ?? ''));
+        const box = head.getBoundingClientRect();
+        const event = new PointerEvent('click', { bubbles: true, cancelable: true, pointerType: 'touch', clientX: box.left + 20, clientY: box.top + box.height / 2 });
+        head.dispatchEvent(event);
+        return head.getAttribute('aria-expanded');
+    });
+    const before = await foldTap();
+    await page.waitForTimeout(120);
+    const middle = await foldTap();
+    await page.waitForTimeout(250);
+    const after = await page.evaluate(() => [...document.querySelectorAll('.pm-quickbar-foldhead')].find(node => /버전/.test(node.textContent)).getAttribute('aria-expanded'));
+    expect(`${label}: a second quick tap on a fold head counts`, before === 'true' && middle === 'false' && after === 'true', { before, middle, after });
+
+    /* The second click of a double click on the icon does not shut the panel it just opened. */
+    const doubled = await page.evaluate(() => {
+        const backdrop = document.querySelector('.pm-quickbar-host > :first-child');
+        backdrop.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+        return !!document.getElementById('pm-quickbar-panel');
+    });
+    expect(`${label}: the second click of a double click leaves the panel open`, doubled);
+
+    /* The open chat's linked version, when another is on, has a row of its own. */
+    await change("p.versions[1].characters = ['char.png'];");
+    await page.waitForTimeout(250);
+    const due = page.locator('.pm-quickbar-linkrow');
+    const offered = { count: await due.count(), text: await due.first().innerText().catch(() => '') };
+    await page.screenshot({ path: path.join(OUT, `${label}-052-linkrow.png`) });
+    await due.first().click();
+    await page.waitForTimeout(300);
+    expect(`${label}: the quick panel offers the open chat's linked version and puts it on`,
+        offered.count === 1 && /연결된 버전 적용: 변신/.test(offered.text) && await active() === '변신' && await due.count() === 0, { ...offered, active: await active() });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(250);
+
+    /* A linked version already on, whose picture is gone, is not written again at every chat. */
+    await change("p.versions[1].avatarAsset = '없는 그림.png';");
+    await openChat('Char - picture one');
+    const logged = (await record()).log.length;
+    await openChat('Char - picture two');
+    await openChat('Char - picture three');
+    expect(`${label}: a linked version already on is not applied again for a picture that cannot be written`,
+        (await record()).log.length === logged && await active() === '변신', { logged, now: (await record()).log.length });
+    await change("p.versions[1].avatarAsset = null;");
+
+    /* A deleted character's links go with it. */
+    await page.evaluate(async () => {
+        const ctx = window.SillyTavern.getContext();
+        await ctx.eventSource.emit(ctx.event_types.CHARACTER_DELETED, { id: 0, character: { avatar: 'char.png' } });
+    });
+    await page.waitForTimeout(200);
+    expect(`${label}: deleting a character takes its version links away`, (await record()).versions.every(version => !version.characters), (await record()).versions.map(version => version.characters ?? null));
+
+    /* Choices move within their item. */
+    const pmButton = text => page.locator('#pm-manager-panel .pm-manager-btn', { hasText: text }).first();
+    await openManager(page);
+    const item = name => page.locator('.pm-manager-section', { hasText: name }).first();
+    await item('외모').locator('.pm-manager-rowname').first().click();
+    await page.waitForTimeout(200);
+    const choice = name => item('외모').locator('.pm-manager-variantrow', { hasText: name }).first();
+    await choice('하나').locator('.pm-manager-more').click();
+    await page.waitForTimeout(200);
+    const ends = { up: await choice('하나').locator('.pm-manager-btn', { hasText: '위로 이동' }).isDisabled(), down: await choice('하나').locator('.pm-manager-btn', { hasText: '아래로 이동' }).isDisabled() };
+    const text = await described();
+    await choice('하나').locator('.pm-manager-btn', { hasText: '아래로 이동' }).click();
+    await page.waitForTimeout(300);
+    const moved = await record();
+    expect(`${label}: a choice moves down within its item, and the text and the pick stay`,
+        ends.up && !ends.down && JSON.stringify(moved.variants.s1.map(variant => variant.id)) === '["a2","a1","a3"]'
+        && moved.activePicks.s1 === 'a2' && await described() === text && moved.log.at(-1).kind === 'variant-move',
+        { ends, order: moved.variants.s1.map(variant => variant.id), pick: moved.activePicks.s1, kind: moved.log.at(-1).kind });
+    await page.screenshot({ path: path.join(OUT, `${label}-052-choicemove.png`) });
+
+    /* An item added while the search hides it shows all the same. */
+    await pmButton(/^검색$/).click();
+    await page.waitForTimeout(200);
+    await page.locator('#pm-manager-panel .pm-search-input').fill('성격');
+    await page.waitForTimeout(400);
+    await page.evaluate(() => window.__popupAnswers.push('말버릇'));
+    await pmButton('+ 항목 추가').click();
+    await page.waitForTimeout(400);
+    const shown = await page.locator('#pm-manager-panel [data-pm-section]').evaluateAll(nodes => nodes.map(node => node.querySelector('.pm-manager-name')?.textContent));
+    expect(`${label}: an item added during a search that does not match it is shown`, shown.includes('말버릇') && shown.length === 3, shown);
+
+    /* An untitled item prints its title once it is given a name. */
+    await change("p.sections[0].untitled = true;");
+    await page.waitForTimeout(250);
+    const bare = await described();
+    await item('외모').locator('.pm-manager-rowhead').first().locator('.pm-manager-more').click();
+    await page.waitForTimeout(200);
+    await page.evaluate(() => window.__popupAnswers.push('겉모습'));
+    await item('외모').locator(':scope > .pm-manager-expand .pm-manager-btn', { hasText: '이름 변경' }).click();
+    await page.waitForTimeout(300);
+    expect(`${label}: an untitled item renamed prints its title`, !/## 외모/.test(bare) && /^## 겉모습/.test(await described()) && !(await record()).sections[0].untitled, { bare, now: await described() });
+
+    /* Ctrl+S in the middle of a Hangul syllable saves, and the key does not reach the browser. */
+    await item('성격').locator('.pm-manager-btn', { hasText: '편집' }).first().click();
+    await page.waitForTimeout(300);
+    await page.locator('.pm-manager-editor-text').fill('조용함. 조합 중');
+    const prevented = await page.evaluate(() => {
+        const field = document.querySelector('.pm-manager-editor-text');
+        const event = new KeyboardEvent('keydown', { key: 'Process', code: 'KeyS', keyCode: 229, ctrlKey: true, isComposing: true, bubbles: true, cancelable: true });
+        field.dispatchEvent(event);
+        return event.defaultPrevented;
+    });
+    await page.waitForTimeout(300);
+    expect(`${label}: Ctrl+S during a composition saves the body`, prevented && (await record()).variants.s2[0].text === '조용함. 조합 중', { prevented, text: (await record()).variants.s2[0].text });
+
+    /* A snapshot kept as a choice of its own. */
+    await page.locator('.pm-manager-tab', { hasText: '이력' }).click();
+    await page.waitForTimeout(300);
+    await page.locator('#pm-manager-panel .pm-manager-pickrow select').selectOption('a1');
+    await page.waitForTimeout(300);
+    await page.locator('.pm-manager-historyrow').first().click();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: path.join(OUT, `${label}-052-history.png`) });
+    await pmButton('새 선택지로 복원').click();
+    await page.waitForTimeout(300);
+    const kept = await record();
+    expect(`${label}: a snapshot becomes a new choice after its own, whose body stays`,
+        JSON.stringify(kept.variants.s1.map(variant => variant.label)) === '["둘","하나","하나 이전 내용","셋"]'
+        && kept.variants.s1[2].text === '예전 머리' && kept.variants.s1[1].text === '검은 머리' && kept.history.a1.length === 1,
+        kept.variants.s1.map(variant => [variant.label, variant.text]));
+
+    expect(`${label}: 0.5.2 scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
@@ -4752,6 +4940,8 @@ try {
     await release050(1280, 'desktop');
     await release051(411, 'phone');
     await release051(1280, 'desktop');
+    await release052(411, 'phone');
+    await release052(1280, 'desktop');
 } finally {
     server.close();
 }

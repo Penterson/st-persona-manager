@@ -11,7 +11,7 @@
         PERSONA_UPDATED: 'persona_updated', PERSONA_RENAMED: 'persona_renamed', PERSONA_CREATED: 'persona_created',
         PERSONA_DELETED: 'persona_deleted', CHAT_CHANGED: 'chat_changed', USER_MESSAGE_RENDERED: 'user_message_rendered',
         CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated',
-        MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent', CHARACTER_RENAMED: 'character_renamed',
+        MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent', CHARACTER_RENAMED: 'character_renamed', CHARACTER_DELETED: 'characterDeleted',
     };
     const characters = [{
         name: 'Char', avatar: 'char.png', description: 'A friendly guide who lives by the park.',
