@@ -271,6 +271,8 @@ export function openHost(id, className, children, onCancel) {
 export function closeHost(id) {
     const host = document.getElementById(id);
     if (!host) return;
+    // Closed by a tap: a second tap of the same double tap would land on SillyTavern under the screen.
+    if (lastTap && typeof performance !== 'undefined' && performance.now() - lastTap.at < 250) lastTap.closed = true;
     try { if (typeof host.close === 'function') host.close(); } catch { /* already closed */ }
     host.remove();
 }
@@ -439,14 +441,27 @@ export function typingHold(scheduleDraw) {
         held: false,
         // Whether the draw must wait; arms one release on the field's blur.
         wait(panel) {
-            if (this.held) return true;
             const active = document.activeElement;
+            // iOS keeps the focus in a field when a button is tapped, which held every draw until the
+            // keyboard was put away: a button pressed in the panel leaves the field, as a mouse does.
+            if (active && panel.contains(active) && isTextEntry(active) && leftByPress(panel, active)) active.blur();
+            if (this.held) return true;
             if (!active || !panel.contains(active) || !isTextEntry(active)) return false;
             this.held = true;
             active.addEventListener('blur', () => afterGesture(() => { this.held = false; scheduleDraw(); }), { once: true });
             return true;
         },
     };
+}
+
+// A control other than a text field pressed in the panel a moment ago, while the field kept the focus.
+function leftByPress(panel, field) {
+    const target = lastPress?.target;
+    // Pressed after the field took the focus: a press that put the focus there (the search button
+    // whose draw focuses the field) is not one that left it.
+    if (!target || lastPress.seq < focusSeq || Date.now() - lastPress.at > 1500 || !panel.contains(target) || field.contains(target)) return false;
+    const control = target.closest?.(PRESSABLE);
+    return !!control && panel.contains(control) && !isTextEntry(control) && control.tagName !== 'LABEL';
 }
 
 // A field's text and selection, carried across a rebuild.
@@ -583,8 +598,16 @@ function flushPending() {
     }
 }
 
+// Order of presses and of a text field taking the focus (leftByPress).
+let eventSeq = 0;
+let focusSeq = 0;
+
+function onFocusIn(e) {
+    if (isTextEntry(e?.target)) focusSeq = ++eventSeq;
+}
+
 function onPointerDown(e) {
-    lastPress = { target: e?.target ?? null, at: Date.now() };
+    lastPress = { target: e?.target ?? null, at: Date.now(), seq: ++eventSeq };
     if (releaseTimer) clearTimeout(releaseTimer);
     releaseTimer = 0;
     press = {
@@ -633,6 +656,9 @@ function isStrayTap(e) {
     const owner = control?.closest('[data-pm-version]')?.dataset.pmVersion ?? '';
     const tap = { at: e.timeStamp, x: e.clientX, y: e.clientY, control, name: control ? `${controlName(control)} ${owner}` : '' };
     lastTap = tap;
+    // The tap before closed one of our screens: this one is its double tap, wherever it lands
+    // (a swipe arrow, a Quick Reply, the send button).
+    if (before?.closed && tap.at - before.at < DOUBLE_TAP_MS && Math.hypot(tap.x - before.x, tap.y - before.y) < DOUBLE_TAP_PX) return true;
     return !!before?.name && !!control?.closest('.pm-panel') && before.name !== tap.name
         && tap.at - before.at < DOUBLE_TAP_MS && Math.hypot(tap.x - before.x, tap.y - before.y) < DOUBLE_TAP_PX;
 }
@@ -672,6 +698,7 @@ export function installGestureTracking() {
     document.addEventListener('pointercancel', onPointerUp, true);
     document.addEventListener('click', onClick, true);
     document.addEventListener('change', onChange, true);
+    document.addEventListener('focusin', onFocusIn, true);
 }
 
 // Not installing the tracker itself: boot does (index.js), and a call arriving after teardown
@@ -711,6 +738,7 @@ export function resetGestureTracking() {
         document.removeEventListener('pointercancel', onPointerUp, true);
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('change', onChange, true);
+        document.removeEventListener('focusin', onFocusIn, true);
     }
     if (releaseTimer) clearTimeout(releaseTimer);
     if (limitTimer) clearTimeout(limitTimer);

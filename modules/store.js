@@ -57,6 +57,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
     autoLocalName: true,
     // Edits in SillyTavern's own persona box flow into the items (state.js autoAbsorbOutside).
     autoAbsorbOutside: true,
+    // The combination last made in a chat is kept in it and put back when it opens (quickbar.js applyLinkedVersion).
+    chatRemember: true,
     defaultHeadingFormat: 'none',
     // How adopt seeds a description (state.js seedDescription); by default whole, into one 전문 item.
     adoptSplitMode: 'whole',
@@ -102,6 +104,10 @@ export const isPlainObject = value => !!value && typeof value === 'object' && !A
 
 // The list, without entries that are no record: every reader asks each for its id or name.
 const records = list => (list.every(isPlainObject) ? list : list.filter(isPlainObject));
+// The same list when every entry passes, so a read of sound data allocates nothing.
+const keepIf = (list, ok) => (list.every(ok) ? list : list.filter(ok));
+const isItem = section => isPlainObject(section) && typeof section.id === 'string' && section.id !== '';
+const isSnapshot = entry => typeof entry?.text === 'string';
 
 const PERSONA_LISTS = Object.freeze(['sections', 'versions', 'tags', 'log']);
 const PERSONA_MAPS = Object.freeze(['variants', 'activePicks', 'history', 'names']);
@@ -119,8 +125,31 @@ function backfillContainers(root) {
         for (const key of PERSONA_LISTS) if (!Array.isArray(persona[key])) persona[key] = [];
         for (const key of PERSONA_MAPS) if (!isPlainObject(persona[key])) persona[key] = {};
         persona.versions = records(persona.versions);
-        for (const version of persona.versions) if (!Array.isArray(version.tags)) version.tags = [];
+        for (const version of persona.versions) {
+            if (!Array.isArray(version.tags)) version.tags = [];
+            if (!isPlainObject(version.picks)) version.picks = {};
+        }
+        repairItems(persona);
     }
+}
+
+/* Items, choices, snapshots and log lines every save reads by their fields: a hand-edited or
+   restored file with a null among them made every save throw. */
+function repairItems(persona) {
+    persona.sections = keepIf(persona.sections, isItem);
+    for (const [sectionId, list] of Object.entries(persona.variants)) {
+        const choices = Array.isArray(list) ? keepIf(list, isPlainObject) : [];
+        if (choices !== list) persona.variants[sectionId] = choices;
+        for (const choice of choices) {
+            if (typeof choice.text !== 'string') choice.text = choice.text == null ? '' : String(choice.text);
+        }
+    }
+    for (const [variantId, list] of Object.entries(persona.history)) {
+        const snapshots = Array.isArray(list) ? keepIf(list, isSnapshot) : [];
+        if (!snapshots.length) delete persona.history[variantId];
+        else if (snapshots !== list) persona.history[variantId] = snapshots;
+    }
+    persona.log = records(persona.log);
 }
 
 /* A root written by a newer build is shown, never rewritten: screens read a normalised copy,
@@ -423,6 +452,34 @@ export function pruneEmpty(root) {
         if (isEmptyPersona(p)) { delete root.personas[avatarId]; removed.push(avatarId); }
     }
     return removed;
+}
+
+/* Our records of personas SillyTavern no longer lists (deleted in its own persona panel), with what
+   points at them: their place in the recent list and in groups. Never with an empty or unread list,
+   which would read as every persona deleted. Answers the avatars removed. */
+export function pruneUnlisted(root, listed) {
+    const names = listed && typeof listed === 'object' ? Object.keys(listed) : [];
+    if (!names.length) return [];
+    const known = new Set(names);
+    const removed = Object.keys(root.personas ?? {}).filter(avatarId => !known.has(avatarId));
+    for (const avatarId of removed) {
+        delete root.personas[avatarId];
+        if (root.lastUsed) delete root.lastUsed[avatarId];
+    }
+    if (removed.length) {
+        const gone = new Set(removed);
+        for (const label of Array.isArray(root.labels) ? root.labels : []) {
+            if (Array.isArray(label.members)) label.members = label.members.filter(member => !gone.has(member));
+        }
+    }
+    return removed;
+}
+
+export function unlistedCount(root, listed) {
+    const names = listed && typeof listed === 'object' ? Object.keys(listed) : [];
+    if (!names.length) return 0;
+    const known = new Set(names);
+    return Object.keys(root?.personas ?? {}).filter(avatarId => !known.has(avatarId)).length;
 }
 
 export function usageBytes(root) {

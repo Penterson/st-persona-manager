@@ -3,6 +3,7 @@
    character, not what the persona says there. The stored shape is version.characters: the characters'
    avatar files, a group as group:<id>. Pure but for registerVersionCommand. */
 import { isPlainObject } from './store.js';
+import { CHAT_METADATA_KEY } from './avatar-cycle.js';
 
 const GROUP = 'group:';
 const isSet = id => id !== undefined && id !== null && id !== '';
@@ -79,6 +80,40 @@ export function forgetCharacterLinks(root, key) {
     return dropped;
 }
 
+/* The combination last made in a chat, per persona, in the chat's own metadata (as avatar-cycle.js
+   keeps the chat's picture): { picks, versionId }. null when none is kept or it is unreadable. */
+export function keptChatCombo(chatMetadata, avatar) {
+    const kept = chatMetadata?.[CHAT_METADATA_KEY]?.combo?.[avatar];
+    if (!isPlainObject(kept) || !isPlainObject(kept.picks)) return null;
+    const picks = Object.fromEntries(Object.entries(kept.picks).filter(([, id]) => typeof id === 'string' && id));
+    return { picks, versionId: typeof kept.versionId === 'string' && kept.versionId ? kept.versionId : null };
+}
+
+const samePicks = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key]);
+
+// Keeps it, creating the nested objects. Answers whether anything changed, so an unchanged
+// combination never rewrites the chat file.
+export function keepChatCombo(chatMetadata, avatar, combo) {
+    if (!isPlainObject(chatMetadata) || typeof avatar !== 'string' || !avatar) return false;
+    const next = {
+        picks: Object.fromEntries(Object.entries(combo?.picks ?? {}).filter(([, id]) => typeof id === 'string' && id)),
+        versionId: typeof combo?.versionId === 'string' && combo.versionId ? combo.versionId : null,
+    };
+    const before = keptChatCombo(chatMetadata, avatar);
+    if (before && before.versionId === next.versionId && samePicks(before.picks, next.picks)) return false;
+    const own = isPlainObject(chatMetadata[CHAT_METADATA_KEY]) ? chatMetadata[CHAT_METADATA_KEY] : (chatMetadata[CHAT_METADATA_KEY] = {});
+    const map = isPlainObject(own.combo) ? own.combo : (own.combo = {});
+    map[avatar] = next;
+    return true;
+}
+
+// The persona's default version: put on when a chat opens whose character has no version linked.
+export function defaultVersion(persona) {
+    const id = persona?.defaultVersionId;
+    if (typeof id !== 'string' || !id) return null;
+    return (Array.isArray(persona.versions) ? persona.versions : []).find(version => version?.id === id) ?? null;
+}
+
 // The version a typed name means: as written first, then whatever its case when only one fits.
 export function versionNamed(persona, name) {
     const wanted = String(name ?? '').trim();
@@ -111,4 +146,44 @@ export function registerVersionCommand(ctx, { run, names, help, argument }) {
 
 export function unregisterVersionCommand(ctx) {
     delete ctx.SlashCommandParser?.commands?.[COMMAND];
+    delete ctx.SlashCommandParser?.commands?.[CHOICE_COMMAND];
+}
+
+// What a typed name means among named things: as written first, then whatever its case when only one fits.
+export function namedAmong(list, name, nameOf) {
+    const wanted = String(name ?? '').trim();
+    if (!wanted) return null;
+    const exact = list.find(entry => String(nameOf(entry) ?? '').trim() === wanted);
+    if (exact) return exact;
+    const loose = list.filter(entry => String(nameOf(entry) ?? '').trim().toLowerCase() === wanted.toLowerCase());
+    return loose.length === 1 ? loose[0] : null;
+}
+
+const CHOICE_COMMAND = 'pm-choice';
+
+/* /pm-choice item=<item> <choice>: run(item, choice) sets one item's choice and answers the choice in
+   use; with no choice it only answers. items() and choices(item) list what completion offers. */
+export function registerChoiceCommand(ctx, { run, items, choices, help, itemArgument, choiceArgument }) {
+    const { SlashCommandParser, SlashCommand, SlashCommandArgument, SlashCommandNamedArgument, SlashCommandEnumValue } = ctx;
+    if (typeof SlashCommandParser?.addCommandObject !== 'function' || !SlashCommand?.fromProps
+        || !SlashCommandArgument?.fromProps || !SlashCommandNamedArgument?.fromProps) return false;
+    const values = list => (typeof SlashCommandEnumValue === 'function' ? list.map(name => new SlashCommandEnumValue(name)) : []);
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: CHOICE_COMMAND,
+        callback: (named, value) => run(String(named?.item ?? ''), String(value ?? '')),
+        returns: choiceArgument,
+        namedArgumentList: [SlashCommandNamedArgument.fromProps({
+            name: 'item',
+            description: itemArgument,
+            isRequired: true,
+            enumProvider: () => values(items()),
+        })],
+        unnamedArgumentList: [SlashCommandArgument.fromProps({
+            description: choiceArgument,
+            // The item typed before it, where the parser has read it already.
+            enumProvider: executor => values(choices(String(executor?.namedArgumentList?.find(arg => arg?.name === 'item')?.value ?? ''))),
+        })],
+        helpString: help,
+    }));
+    return true;
 }

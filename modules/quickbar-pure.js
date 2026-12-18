@@ -289,6 +289,12 @@ export function selectionSaved(persona) {
     return !!version && picksEqual(version.picks, persona.activePicks, livingSections(persona));
 }
 
+// The active version while the live picks have moved off it (describeSelection's "수정 있음"), else null.
+export function modifiedVersion(persona) {
+    const version = findVersion(persona, persona?.activeVersionId);
+    return version && !selectionSaved(persona) ? version : null;
+}
+
 /* The combination a version apply replaced, kept so one tap brings it back. Memory only, one
    entry, shared by both screens; only an unsaved combination is worth keeping, since a saved one
    has its own version row. The version's picture is not part of it. */
@@ -326,17 +332,35 @@ export function applyVersionKeepingCombo(avatar, persona, version, write, held =
     return true;
 }
 
+// Whether a kept combination ({ picks, versionId }) is the one on: same version, same picks over living items.
+export function comboIsOn(persona, combo) {
+    if (!persona || !combo) return false;
+    return (persona.activeVersionId ?? null) === (combo.versionId ?? null)
+        && picksEqual(persona.activePicks, combo.picks, livingSections(persona));
+}
+
+// Whether a kept combination's version still holds exactly its picks, so putting the version on
+// (with its picture) is putting the combination back.
+export function comboIsVersion(persona, combo) {
+    const version = findVersion(persona, combo?.versionId);
+    return !!version && picksEqual(version.picks, combo.picks, livingSections(persona));
+}
+
 /* Puts a remembered combination back, as applyVersionPicks puts a version on: true once write()
    accepts it, false (and the picks as they were) when it does not, 'gone' with nothing touched
    when a pick names a choice deleted since, or every item it names is gone. Picks of deleted
    items are carried as they are, as in versionApplicable. Used up either way, unless refused. */
-export function restoreCombo(persona, combo, write) {
+// Whether a kept combination can go back: it names a living item, and no choice deleted since.
+export function comboApplicable(persona, combo) {
     const living = new Set(livingSections(persona));
     const picks = Object.entries(combo?.picks ?? {}).filter(([sectionId]) => living.has(sectionId));
+    return picks.length > 0 && picks.every(([sectionId, variantId]) => pickApplicable(persona, sectionId, variantId));
+}
+
+export function restoreCombo(persona, combo, write) {
     // A version deleted since leaves the combination with no version to name.
     const version = { id: findVersion(persona, combo?.versionId) ? combo.versionId : null, picks: combo?.picks };
-    const result = picks.length && picks.every(([sectionId, variantId]) => pickApplicable(persona, sectionId, variantId))
-        ? applyVersionPicks(persona, version, write) : 'gone';
+    const result = comboApplicable(persona, combo) ? applyVersionPicks(persona, version, write) : 'gone';
     if (result && combo === lastCombo) lastCombo = null;
     return result;
 }

@@ -205,6 +205,7 @@ export function dropVersionFrom(persona, versionId) {
     if (index === -1) return null;
     const [removed] = versions.splice(index, 1);
     if (persona.activeVersionId === versionId) persona.activeVersionId = null;
+    if (persona.defaultVersionId === versionId) delete persona.defaultVersionId;
     return removed;
 }
 
@@ -452,27 +453,6 @@ export function serializeRoot(root) {
     return JSON.stringify(root ?? {}, null, 2);
 }
 
-/* Items, choices and snapshots a hand-edited file broke would throw in every composition (a null
-   item has no id, a number has no trim) or on the history tab, so an import drops entries that
-   hold nothing readable and turns a non-text body into text. The containers themselves are
-   migrate's (store.js backfillContainers). */
-function repairItems(persona) {
-    persona.sections = persona.sections.filter(section => isPlainObject(section) && typeof section.id === 'string' && section.id !== '');
-    for (const [sectionId, list] of Object.entries(persona.variants)) {
-        const choices = Array.isArray(list) ? list.filter(isPlainObject) : [];
-        for (const choice of choices) {
-            if (typeof choice.text !== 'string') choice.text = choice.text == null ? '' : String(choice.text);
-        }
-        persona.variants[sectionId] = choices;
-    }
-    for (const [variantId, list] of Object.entries(persona.history)) {
-        const snapshots = Array.isArray(list) ? list.filter(entry => typeof entry?.text === 'string') : [];
-        if (snapshots.length) persona.history[variantId] = snapshots;
-        else delete persona.history[variantId];
-    }
-    for (const version of persona.versions) if (!isPlainObject(version.picks)) version.picks = {};
-    persona.log = persona.log.filter(isPlainObject);
-}
 
 // The only gate before an imported file replaces everything stored. Writes nothing: returns
 // { ok: true, root } to install, or { ok: false, message } with the sentence to show.
@@ -509,9 +489,9 @@ export function parseImportedRoot(text) {
     // migrate backfills containers and defaults for older or hand-trimmed files, and holds every
     // setting to the values the drawer offers (store.js normalizeSettings): historyMaxBytes 0
     // would make the budget evict every snapshot, and a stray choice would show a blank select.
+    // migrate also repairs item shapes (store.js repairItems).
     const root = migrate(parsed);
     const personas = Object.values(root.personas);
-    for (const persona of personas) repairItems(persona);
     // Groups and versions are found by their id, so one without gets one.
     for (const entry of [...root.labels, ...personas.flatMap(persona => persona.versions)]) {
         if (typeof entry.id !== 'string' || !entry.id) entry.id = makeId();
@@ -873,6 +853,7 @@ export function duplicatePersona(source, makeIdFn) {
         delete next.avatarCrop;
         copy.versions.push(next);
         if (source.activeVersionId === version.id) copy.activeVersionId = next.id;
+        if (source.defaultVersionId === version.id) copy.defaultVersionId = next.id;
     }
     return copy;
 }

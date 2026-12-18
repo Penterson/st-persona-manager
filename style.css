@@ -3015,8 +3015,15 @@ input[type="range"].pm-framing-zoom {
     padding: 8px var(--pm-gutter) 2px;
 }
 
+/* The head padding above replaced the room kept for the +/− mark: kept here, and the mark on the
+   title's line at the 8px top padding. */
 .pm-quickbar-foldhead {
     min-height: var(--pm-ctl);
+    padding-right: 30px;
+}
+
+.pm-quickbar-foldmark {
+    top: 8px;
 }
 
 .pm-quickbar-note,

@@ -7,7 +7,10 @@ import {
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import { tokensOf } from './tokens.js';
-import { characterKey, characterName, linkedCharacters, linkedVersion, linkCharacter, unlinkCharacter, versionNamed } from './version-link.js';
+import {
+    characterKey, characterName, linkedCharacters, linkedVersion, linkCharacter, unlinkCharacter, versionNamed,
+    keptChatCombo, keepChatCombo, defaultVersion, namedAmong,
+} from './version-link.js';
 import { compose, planAbsorb, hasDiverged } from './compose.js';
 import { addLog } from './history.js';
 import { toggleMember, leaveGroups, SORT_KEYS } from './roster.js';
@@ -18,6 +21,7 @@ import {
     pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable, chatIsOpen, switchPlan, switchLanded,
     planPersonaDelete, namesForQuestion, CREATE_WAIT_TURNS, nextVersionName, keyShadowed,
     applyVersionKeepingCombo, peekCombo, clearCombo, restoreCombo, toastRepeated,
+    comboIsOn, comboIsVersion, comboApplicable, selectionSaved, rememberCombo, modifiedVersion,
 } from './quickbar-pure.js';
 import { STRINGS } from './strings.js';
 import {
@@ -919,6 +923,18 @@ export function versionActions({ guard, ask, commit: save, redraw }) {
             if (!on) notify('info', STRINGS.manager.linkRemoved(name));
             else notify('success', from && from !== version ? STRINGS.manager.linkMoved(name, from.name ?? '') : STRINGS.manager.linkAdded(name));
         },
+        // The version a chat opening puts on when its character has none linked (applyLinkedVersion).
+        setDefault(id, on) {
+            const s = guard();
+            if (!s?.persona) return;
+            const version = findVersion(s.persona, id);
+            if (!version) { gone(); return; }
+            const name = version.name ?? '';
+            if (on) s.persona.defaultVersionId = id;
+            else if (s.persona.defaultVersionId === id) delete s.persona.defaultVersionId;
+            const said = on ? STRINGS.manager.defaultVersionOn(name) : STRINGS.manager.defaultVersionOff(name);
+            if (save('version-default', said)) notify('success', said);
+        },
         // A version delete never writes the description, so no outside edit is copied by it, and its
         // undo is always offered.
         remove(id) {
@@ -991,7 +1007,8 @@ function noteOpenedChat(ctx) {
     return character;
 }
 
-// The version linked to the open chat's character goes on, once per opening and persona.
+/* What a chat opening puts on, once per opening and persona: the combination last made in that chat
+   (chatRemember), else the version linked to its character, else the persona's default version. */
 export function applyLinkedVersion() {
     const ctx = freshContext();
     const character = noteOpenedChat(ctx);
@@ -1001,13 +1018,77 @@ export function applyLinkedVersion() {
     // Seen without a record too: managed later in this chat, it is linked for the next opening.
     openedChat.seen.add(avatar);
     const s = inUseState();
-    const version = s && linkedVersion(s.persona, character);
-    if (!version) return;
+    if (!s) return;
+    const remembered = s.settings?.chatRemember ? keptChatCombo(ctx.chatMetadata, s.avatar) : null;
+    const linked = linkedVersion(s.persona, character);
+    const version = linked ?? defaultVersion(s.persona);
+    if (!remembered && !version) return;
     // An edit waiting in SillyTavern's box is taken in first, where the setting allows; one that cannot be
     // is the user's to settle.
     if (hasDiverged(ctx, s.avatar, s.persona) && autoAbsorbAnnounced()) document.dispatchEvent(new CustomEvent('pm:changed'));
-    if (hasDiverged(ctx, s.avatar, s.persona)) { notify('warning', STRINGS.quick.linkHeld(version.name ?? '')); return; }
-    if (applyUnseen(s.avatar, version.id, true)) notify('info', STRINGS.quick.linkApplied(version.name ?? ''));
+    openingWrite = true;
+    try {
+        if (remembered && restoreChatCombo(ctx, s, remembered)) return;
+        if (version) applyOpeningVersion(ctx, s, version, linked ? LINK_WORDS : DEFAULT_WORDS);
+    } finally {
+        openingWrite = false;
+    }
+}
+
+// Set while the opening pass writes: what it puts on is not the chat's own choice (rememberChatCombo).
+let openingWrite = false;
+
+const LINK_WORDS = { applied: name => STRINGS.quick.linkApplied(name), held: name => STRINGS.quick.linkHeld(name), stuck: name => STRINGS.quick.linkNotApplicable(name) };
+const DEFAULT_WORDS = { applied: name => STRINGS.quick.defaultApplied(name), held: name => STRINGS.quick.defaultHeld(name), stuck: name => STRINGS.quick.defaultNotApplicable(name) };
+
+function applyOpeningVersion(ctx, s, version, words) {
+    const name = version.name ?? '';
+    // On already: nothing is held back, and the banner speaks for the outside edit.
+    if (versionAlreadyApplied(s.persona, version.id)) return;
+    // A pick naming a deleted choice: said with the version's name, here rather than as apply's bare refusal.
+    if (!versionApplicable(s.persona, version.id)) { notify('warning', words.stuck(name)); return; }
+    if (hasDiverged(ctx, s.avatar, s.persona)) { notify('warning', words.held(name)); return; }
+    if (applyUnseen(s.avatar, version.id, true)) notify('info', words.applied(name));
+}
+
+/* The chat's kept combination put back. Answers false only when it cannot be (a choice it names was
+   deleted since): the link or default version is tried then. A combination that is its version's goes
+   on as the version, with its picture; another is put back as picks, its replaced one kept for 직전 구성 복원. */
+function restoreChatCombo(ctx, s, combo) {
+    if (comboIsOn(s.persona, combo)) return true;
+    const asVersion = comboIsVersion(s.persona, combo);
+    const label = describeSelection({ ...s.persona, activePicks: combo.picks, activeVersionId: combo.versionId });
+    if (asVersion ? !versionApplicable(s.persona, combo.versionId) : !comboApplicable(s.persona, combo)) return false;
+    if (hasDiverged(ctx, s.avatar, s.persona)) { notify('warning', STRINGS.quick.chatHeld(label)); return true; }
+    if (asVersion) {
+        if (applyUnseen(s.avatar, combo.versionId, true)) notify('info', STRINGS.quick.chatRestored(label));
+        return true;
+    }
+    const before = selectionSaved(s.persona) ? null : { ...s.persona };
+    const result = restoreCombo(s.persona, combo, () => commit('version-apply', label, { avatar: s.avatar }));
+    if (result === 'gone') return false;
+    if (result) {
+        if (before) rememberCombo(s.avatar, before);
+        notify('info', STRINGS.quick.chatRestored(label));
+    }
+    return true;
+}
+
+/* After every save (state.js onWritten): the combination on, kept in the open chat for the persona in
+   use. Only once the opening pass has looked at this chat for it, so the chat just opened never takes
+   the combination of the one before; and not for what that pass puts on itself, so a link or default
+   version changed later still reaches chats where nothing was chosen. */
+export function rememberChatCombo(avatar, persona) {
+    if (openingWrite || !persona || !openedChat) return;
+    const ctx = freshContext();
+    if (!ctx || !getState()?.settings?.chatRemember) return;
+    const character = characterKey(ctx);
+    if (!character || !sameChat({ id: ctx.chatId, integrity: ctx.chatMetadata?.integrity, character }) || !openedChat.seen.has(avatar)) return;
+    const live = activeNow();
+    if (live.ambiguous || live.avatar !== avatar) return;
+    if (keepChatCombo(ctx.chatMetadata, avatar, { picks: persona.activePicks ?? {}, versionId: persona.activeVersionId ?? null })) {
+        ctx.saveMetadataDebounced?.();
+    }
 }
 
 // /pm-version: puts the named version on; with no name, only answers. Answers the active version's name.
@@ -1027,6 +1108,33 @@ export function runVersionCommand(name) {
     openedChat?.seen.add(s.avatar);
     applyUnseen(s.avatar, version.id);
     return active();
+}
+
+/* /pm-choice: one item's choice by name, for the persona in use; with no choice, only answers. Answers
+   the item's choice in use, or '' for an item not found. */
+export function runChoiceCommand(itemName, choiceName) {
+    const persona = getState()?.persona;
+    const item = namedAmong(persona?.sections ?? [], itemName, section => section?.name);
+    const current = () => {
+        const p = getState()?.persona;
+        const id = p?.activePicks?.[item?.id];
+        return (p?.variants?.[item?.id] ?? []).find(variant => variant.id === id)?.label ?? '';
+    };
+    if (!item) {
+        if (persona) notify('error', STRINGS.quick.itemNotFound(String(itemName ?? '').trim()));
+        else notify('error', STRINGS.manager.notAdopted);
+        return '';
+    }
+    if (!String(choiceName ?? '').trim()) return current();
+    const s = inUseState();
+    if (!s) { notify('error', STRINGS.common.cannotSaveNow); return current(); }
+    const variant = namedAmong(s.persona.variants?.[item.id] ?? [], choiceName, choice => choice?.label);
+    if (!variant) { notify('error', STRINGS.quick.choiceNotFound(item.name ?? '', String(choiceName).trim())); return current(); }
+    // Chosen by name, it stays, as /pm-version's does (runVersionCommand).
+    noteOpenedChat(freshContext());
+    openedChat?.seen.add(s.avatar);
+    if (s.persona.activePicks?.[item.id] !== variant.id) setPick(s.persona, item.id, variant.id, detail => commit('pick', detail, { avatar: s.avatar }));
+    return current();
 }
 
 /* The per-version image write, shared by both screens; only the messages live in the
@@ -1261,6 +1369,9 @@ function markSwitching(avatar) {
         if (check) check.textContent = STRINGS.quick.switching;
     }
     panel.querySelector('[data-pm-roster-list]')?.classList.toggle('pm-disabled', avatar !== null);
+    // A version, choice or name tapped now would be written to the persona being left, or refused
+    // once SillyTavern has moved and the panel not yet.
+    for (const { node } of groupNodes.values()) node.classList.toggle('pm-disabled', avatar !== null);
     if (cleared) scheduleDraw();
 }
 
@@ -1797,11 +1908,14 @@ function versionGroup(s, writable) {
         undo.classList.add('pm-quickbar-undo');
         box.append(undo);
     }
+    // A choice changed off the version on: saved into that version in one tap (덮어쓰기, which asks).
+    const modified = modifiedVersion(s.persona);
+    if (modified) box.append(rowOf(STRINGS.common.saveToVersion(modified.name ?? ''), writable ? () => versions.overwrite(modified.id) : null));
     /* The version linked to the open chat's character, while another combination is on: a link held
        back by an outside edit, one made in this chat, or a combination changed by hand since. */
     const character = characterKey(freshContext());
     const due = character ? linkedVersion(s.persona, character) : null;
-    if (due && !versionAlreadyApplied(s.persona, due.id)) {
+    if (due && !versionAlreadyApplied(s.persona, due.id) && versionApplicable(s.persona, due.id)) {
         const apply = rowOf(STRINGS.quick.linkApply(due.name ?? ''), writable ? () => applyVersion(due.id) : null);
         apply.classList.add('pm-quickbar-linkrow');
         box.append(apply);
@@ -1832,6 +1946,7 @@ function versionGroup(s, writable) {
         const row = rowOf(version.name ?? '', writable ? () => { if (!rowTapTooSoon()) applyVersion(version.id); } : null);
         const linked = !!character && linkedCharacters(version).includes(character);
         if (linked) row.append(el('span', 'pm-quickbar-vlink', STRINGS.manager.linkHead));
+        else if (s.persona.defaultVersionId === version.id) row.append(el('span', 'pm-quickbar-vlink', STRINGS.manager.defaultVersionMark));
         row.append(checkMark(version.id === s.persona.activeVersionId));
         line.append(row);
         line.append(versionMoreButton(version, open, writable));
@@ -2483,12 +2598,13 @@ function tapSwitch(entry) {
 
 // version is rosterVersionLine's answer, null for a persona with no data here.
 function personaRow(ctx, entry, s, version) {
-    const onClick = selectMode
-        ? () => toggleSelected(entry.avatar)
-        : editMode
-            ? () => toggleEditRow(entry.avatar)
-            // Enabled even when ambiguous: switching is the way out and writes none of our data.
-            : () => tapSwitch(entry);
+    // The mode is read at the tap, as the tile reads it: a draw held by a focused field can leave the
+    // row drawn for the mode before. Enabled even when ambiguous: switching is the way out and writes none of our data.
+    const onClick = () => {
+        if (selectMode) toggleSelected(entry.avatar);
+        else if (editMode) toggleEditRow(entry.avatar);
+        else tapSwitch(entry);
+    };
     const row = el('div', 'pm-row pm-quickbar-row');
     markPickable(row, entry.avatar);
     // Every row carries the thumbnail: names cannot tell same-named personas apart.
@@ -2872,8 +2988,10 @@ function drawPanel() {
         groupNodes.clear();
         const middle = s.persona
             ? Object.entries({ version: versionGroup, picks: itemPicksGroup, names: namesGroup }).map(([name, build]) => () => {
-                const node = build(s, writable);
-                if (node) groupNodes.set(name, { node, build: () => build(...liveGroupArgs()) });
+                // Held while a switch is under way, as markSwitching holds the groups already drawn.
+                const held = node => { if (node && switchingAvatar !== null) node.classList.add('pm-disabled'); return node; };
+                const node = held(build(s, writable));
+                if (node) groupNodes.set(name, { node, build: () => held(build(...liveGroupArgs())) });
                 return node;
             })
             : [() => adoptGroup(s, writable)];

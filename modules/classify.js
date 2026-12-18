@@ -103,6 +103,8 @@ export function splitDescription(text, sectionNames, home = 0) {
     const preamble = [];
     const kinds = new Set();
     let current = null;
+    // The last part that is not an inline title, or null for the text above every title.
+    let outer = null;
     found.forEach((title, i) => {
         // </Name> after <Name>: the closing half of the title, not content.
         const close = /^<\/\s*([^<>]+?)\s*>$/.exec(lines[i].trim());
@@ -111,12 +113,17 @@ export function splitDescription(text, sectionNames, home = 0) {
         const contentLine = !title || (title.kind === 'markdown' && title.level !== top)
             || (named.length > 0 && current?.kind === 'markdown' && title.kind === 'inline');
         if (contentLine) {
+            /* A profile written one fact per line (이름: / 나이: / 성격: / 키:): an inline title owns
+               its own line and the lines that carry it on, not the next fact naming no item, which
+               goes back to the block the facts sit in. Under 성격 it would tell the height. */
+            if (!title && current?.kind === 'inline' && INLINE.test(lines[i])) current = outer;
             (current ? current.lines : preamble).push(lines[i]);
             return;
         }
         current = { title: title.title, index: title.index, kind: title.kind, raw: lines[i],
             lines: title.rest !== null ? [title.rest] : [] };
         parts.push(current);
+        if (current.kind !== 'inline') outer = current;
     });
     // An unmatched title with nothing under it stays as text of what came before;
     // as an empty new item, its line would be lost.

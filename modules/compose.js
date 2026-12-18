@@ -49,7 +49,9 @@ export function validTemplate(template) {
 
 const fill = (pattern, name) => String(pattern ?? '').split('{name}').join(name);
 
-// Items printed without a title line: an own-format preamble or the whole-text item.
+/* Items printed without a title line: an own-format preamble or the whole-text item. Bare only
+   while no filled item is printed above (joinBlocks): under another item's title its text would
+   read as that item's, and the edit made in SillyTavern's box could not be divided. */
 export function untitledIds(persona) {
     return new Set((persona?.sections ?? []).filter(section => section?.untitled === true).map(section => section.id));
 }
@@ -70,7 +72,8 @@ function closingLine(format, name, template) {
 }
 
 // The one join rule for every renderer and the write. An empty body contributes nothing,
-// heading included; an untitled part (text before the first own-format title) prints alone.
+// heading included; an untitled part (text before the first own-format title) prints alone,
+// when it is printed first.
 function joinBlocks(persona, parts) {
     const format = persona?.headingFormat;
     const template = persona?.headingTemplate;
@@ -79,8 +82,9 @@ function joinBlocks(persona, parts) {
         const body = (part?.text ?? '').trim();
         if (!body) continue;
         const name = part?.name ?? '';
-        const head = part?.untitled ? '' : headingLine(format, name, template);
-        const close = part?.untitled ? '' : closingLine(format, name, template);
+        const bare = part?.untitled && !out.length;
+        const head = bare ? '' : headingLine(format, name, template);
+        const close = bare ? '' : closingLine(format, name, template);
         out.push([head, body, close].filter(Boolean).join('\n'));
     }
     return out.join('\n\n');
@@ -125,10 +129,11 @@ export function compose(persona) {
    full-text screen's joined view both come through divide(). */
 
 /* An item as the division sees it. head and close are the lines printed around the body ('' for
-   none); filled says the body is printed at all. */
-function divisible(persona, section, text) {
+   none); filled says the body is printed at all. below: a filled item comes before it, so an
+   untitled one has its title too (joinBlocks). */
+function divisible(persona, section, text, below = false) {
     const name = section?.name ?? '';
-    const untitled = section?.untitled === true;
+    const untitled = section?.untitled === true && !below;
     const body = String(text ?? '');
     return {
         sectionId: section?.id,
@@ -316,7 +321,7 @@ export function planAbsorb(persona, text) {
     const items = [];
     for (const section of persona?.sections ?? []) {
         const variant = liveVariant(persona, section);
-        if (variant) items.push(divisible(persona, section, variant.text));
+        if (variant) items.push(divisible(persona, section, variant.text, items.some(item => item.filled)));
     }
     if (!items.length) return { ok: false, reason: 'noItem' };
     const writesOf = (list, texts) => ({
@@ -377,18 +382,32 @@ export function saysTheSame(persona, text) {
 /* Whether the full-text screen's joined view can be divided back: every block after the first
    needs a title line to be found by. */
 export function fullTextSplittable(persona, blocks) {
-    const untitled = untitledIds(persona);
+    const bare = bareIds(persona, blocks);
     return (blocks ?? []).every((block, index) => index === 0
-        || (!untitled.has(block?.sectionId) && !!headingLine(persona?.headingFormat, block?.sectionName ?? '', persona?.headingTemplate)));
+        || (!bare.has(block?.sectionId) && !!headingLine(persona?.headingFormat, block?.sectionName ?? '', persona?.headingTemplate)));
+}
+
+/* The blocks printed without a title line by joinBlocks' rule: untitled, with no filled block above.
+   texts: working copies index-aligned with blocks (missing = the block's own text). */
+export function bareIds(persona, blocks, texts) {
+    const untitled = untitledIds(persona);
+    const out = new Set();
+    let printed = false;
+    (blocks ?? []).forEach((block, index) => {
+        if (!printed && untitled.has(block?.sectionId)) out.add(block.sectionId);
+        const text = typeof texts?.[index] === 'string' ? texts[index] : block?.text;
+        if (String(text ?? '').trim()) printed = true;
+    });
+    return out;
 }
 
 /* The joined view, edited, divided back into its blocks (buildReplaceBlocks', empty bodies
    included). current holds the working texts the view was joined from. Untouched blocks keep their
    text. Answers { ok: true, texts } or { ok: false, reason, name } (divide). */
 export function splitFullText(persona, blocks, text, current) {
-    const untitled = untitledIds(persona);
+    const bare = bareIds(persona, blocks, current);
     const items = (blocks ?? []).map((block, index) => divisible(persona,
-        { id: block?.sectionId, name: block?.sectionName, untitled: untitled.has(block?.sectionId) },
+        { id: block?.sectionId, name: block?.sectionName, untitled: bare.has(block?.sectionId) },
         typeof current?.[index] === 'string' ? current[index] : block?.text));
     // Everything cleared, titles included: every item is emptied.
     if (!String(text ?? '').trim()) return { ok: true, texts: items.map(() => '') };

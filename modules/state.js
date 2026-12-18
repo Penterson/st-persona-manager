@@ -238,7 +238,7 @@ export function adopt() {
    description alone. Exported as a question only, since a frozen Set still answers .add(). */
 const KEEP_KINDS = new Set([
     'version-create', 'version-rename', 'version-duplicate', 'version-overwrite',
-    'version-repick', 'version-move', 'version-delete', 'version-link',
+    'version-repick', 'version-move', 'version-delete', 'version-link', 'version-default',
     'variant-add', 'variant-rename', 'variant-duplicate', 'variant-move',
     'tag-add', 'tag-remove', 'asset-select', 'image-bind', 'image-crop', 'avatar-cycle',
 ]);
@@ -287,12 +287,22 @@ function keepOutsideText(ctx, avatarId, persona) {
     return { section: section.name ?? '', label };
 }
 
+/* Told of every save of a record, kept text or written (quickbar.js rememberChatCombo): every write
+   path comes through writeOrKeep. One listener, set at boot. */
+let written = null;
+export function onWritten(fn) { written = typeof fn === 'function' ? fn : null; }
+
+function tellWritten(avatarId, persona) {
+    try { written?.(avatarId, persona); } catch (e) { console.error(`[${MODULE_NAME}] after save`, e); }
+}
+
 // The shared tail of both saves: keep SillyTavern's text when the write would change
 // nothing or clobber a pending outside edit, otherwise write it (copying any outside edit).
 function writeOrKeep(ctx, avatarId, persona, activeAvatar, { write, outside, force }) {
     if (leaveOutsideEdit(ctx, avatarId, persona, outside, force) || !mustWrite(ctx, avatarId, persona, write)) {
         const kept = keepDescription(ctx, persona);
         refreshWith(ctx);
+        tellWritten(avatarId, persona);
         return kept;
     }
     const keptOutside = outside === 'keep' && hasDiverged(ctx, avatarId, persona)
@@ -304,6 +314,7 @@ function writeOrKeep(ctx, avatarId, persona, activeAvatar, { write, outside, for
         ctx.saveSettingsDebounced();
     }
     refreshWith(ctx);
+    tellWritten(avatarId, persona);
     return keptOutside ? { ...result, keptOutside } : result;
 }
 

@@ -1,7 +1,7 @@
 // The settings screen: an inline drawer among the other extensions' settings, toggled by its own
 // handler (see buildPanel). Handlers look everything up when they run.
 import {
-    MODULE_NAME, makeId, pruneEmpty, HEADING_FORMATS, TILE_SHAPES, ADOPT_MODES, carryServerFacts, clampSetting, SETTING_RANGES,
+    MODULE_NAME, makeId, pruneEmpty, pruneUnlisted, unlistedCount, HEADING_FORMATS, TILE_SHAPES, ADOPT_MODES, carryServerFacts, clampSetting, SETTING_RANGES,
 } from './store.js';
 import { holdImportedAbsorb } from './compose.js';
 import { getRoot, getState, readUsageBytes, refresh, refreshAssets, autoAbsorbAnnounced, writeSetting } from './state.js';
@@ -201,6 +201,24 @@ function doPrune() {
     save();
     refreshSettings();
     notify('info', removed.length ? STRINGS.settings.pruneDone(removed.length) : STRINGS.settings.pruneNothing);
+}
+
+// Records of personas deleted in SillyTavern's own panel: counted, confirmed, removed.
+async function doPruneUnlisted() {
+    const listed = () => freshContext()?.powerUserSettings?.personas;
+    const root = getRoot();
+    if (!root || root.readOnly) { notify('error', STRINGS.settings.pruneReadOnly); return; }
+    if (!Object.keys(listed() ?? {}).length) { notify('error', STRINGS.settings.pruneUnlistedUnread); return; }
+    const count = unlistedCount(root, listed());
+    if (!count) { notify('info', STRINGS.settings.pruneUnlistedNothing); return; }
+    if (!(await askConfirm(STRINGS.settings.confirmPruneUnlisted(count)))) return;
+    const after = getRoot();
+    if (!after || after.readOnly) { notify('error', STRINGS.settings.pruneReadOnly); return; }
+    const removed = pruneUnlisted(after, listed());
+    refresh();
+    save();
+    refreshSettings();
+    notify('info', removed.length ? STRINGS.settings.pruneUnlistedDone(removed.length) : STRINGS.settings.pruneUnlistedNothing);
 }
 
 // Confirms, then runs clear(persona, now) on every record (it answers how many entries it dropped),
@@ -558,6 +576,7 @@ function buildPanel() {
 
     content.append(sectionHead(sections.text));
     content.append(toggleField('autoAbsorbOutside', STRINGS.settings.autoAbsorbOutside, STRINGS.settings.autoAbsorbOutsideHint));
+    content.append(toggleField('chatRemember', STRINGS.settings.chatRemember, STRINGS.settings.chatRememberHint));
     content.append(toggleField('autoLocalName', STRINGS.settings.autoLocalName, STRINGS.settings.autoLocalNameHint));
     content.append(selectField('adoptSplitMode', named(ADOPT_MODES, STRINGS.settings.adoptModeNames),
         STRINGS.settings.splitOnAdopt, STRINGS.settings.splitOnAdoptHint));
@@ -591,6 +610,7 @@ function buildPanel() {
     const clean = actionsBlock(STRINGS.settings.dataCleanCaption);
     clean.box.classList.add('pm-manager-danger');
     clean.buttons.append(buttonOf(STRINGS.settings.pruneEmpty, () => doPrune(), true));
+    clean.buttons.append(buttonOf(STRINGS.settings.pruneUnlisted, () => doPruneUnlisted(), true));
     clean.buttons.append(buttonOf(STRINGS.settings.clearHistory, () => doClearHistory(), true));
     clean.buttons.append(buttonOf(STRINGS.settings.clearLogs, () => doClearLogs(), true));
     for (const btn of clean.buttons.children) btn.classList.add('pm-manager-danger');

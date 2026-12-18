@@ -48,6 +48,60 @@ const CLUSTERS = Object.freeze({
     ㄳ: 'ㄱㅅ', ㄵ: 'ㄴㅈ', ㄶ: 'ㄴㅎ', ㄺ: 'ㄹㄱ', ㄻ: 'ㄹㅁ', ㄼ: 'ㄹㅂ', ㄽ: 'ㄹㅅ', ㄾ: 'ㄹㅌ', ㄿ: 'ㄹㅍ', ㅀ: 'ㄹㅎ', ㅄ: 'ㅂㅅ',
 });
 
+/* What a query's last syllable may still become: the IME shows 간 between 가 and 가나, as the final
+   consonant moves on with the next vowel. [final index] -> [the final it keeps, the initial it gives];
+   a cluster gives its second half (닭 then ㅏ is 달가), a double final moves whole. */
+const JONG_SPLIT = Object.freeze({
+    1: [0, 'ㄱ'], 2: [0, 'ㄲ'], 3: [1, 'ㅅ'], 4: [0, 'ㄴ'], 5: [4, 'ㅈ'], 6: [4, 'ㅎ'], 7: [0, 'ㄷ'], 8: [0, 'ㄹ'],
+    9: [8, 'ㄱ'], 10: [8, 'ㅁ'], 11: [8, 'ㅂ'], 12: [8, 'ㅅ'], 13: [8, 'ㅌ'], 14: [8, 'ㅍ'], 15: [8, 'ㅎ'], 16: [0, 'ㅁ'],
+    17: [0, 'ㅂ'], 18: [17, 'ㅅ'], 19: [0, 'ㅅ'], 20: [0, 'ㅆ'], 21: [0, 'ㅇ'], 22: [0, 'ㅈ'], 23: [0, 'ㅊ'], 24: [0, 'ㅋ'],
+    25: [0, 'ㅌ'], 26: [0, 'ㅍ'], 27: [0, 'ㅎ'],
+});
+const SYL_RE = /[가-힣]/;
+
+/* A query matched place by place, as a list of slots: { eq } a character as typed, { cho } an initial
+   against a syllable's initial, { open } a syllable still taking its final (any text syllable with the
+   same initial and vowel). Used when the query mixes syllables and initials (김ㅊ), or ends on a
+   syllable the IME may still change: 추 on its way to 출, 간 on its way to 가나 (read as 가 then ㄴ).
+   null for a query of initials only or of no hangul. */
+function mixedPattern(qn) {
+    if (!qn || !SYL_RE.test(qn)) return null;
+    // Code units, as the text is indexed.
+    const slots = [];
+    for (const ch of qn.split('')) {
+        if (CLUSTERS[ch]) for (const part of CLUSTERS[ch]) slots.push({ cho: part });
+        else if (JAMO_RE.test(ch)) slots.push({ cho: ch });
+        else slots.push({ eq: ch });
+    }
+    let mixed = JAMO_RE.test(qn);
+    const last = qn.charCodeAt(qn.length - 1);
+    if (last >= SYL_FIRST && last <= SYL_LAST) {
+        const jong = (last - SYL_FIRST) % 28;
+        const split = JONG_SPLIT[jong];
+        slots.pop();
+        if (split) slots.push({ eq: String.fromCharCode(last - jong + split[0]) }, { cho: split[1] });
+        else slots.push({ open: last });
+        mixed = true;
+    }
+    return mixed ? slots : null;
+}
+
+function fits(slot, have) {
+    if (slot.eq !== undefined) return have === slot.eq;
+    if (slot.cho !== undefined) return toChosung(have ?? '') === slot.cho;
+    const code = have?.charCodeAt(0) ?? 0;
+    return code >= SYL_FIRST && code <= SYL_LAST && code - ((code - SYL_FIRST) % 28) === slot.open;
+}
+
+// Where the slots first fit the text, or -1.
+function mixedIndex(t, slots) {
+    outer: for (let i = 0; i + slots.length <= t.length; i++) {
+        for (let k = 0; k < slots.length; k++) if (!fits(slots[k], t[i + k])) continue outer;
+        return i;
+    }
+    return -1;
+}
+
 function isSubsequence(text, q) {
     let i = 0;
     for (let j = 0; j < text.length && i < q.length; j++) if (text[j] === q[i]) i++;
@@ -120,7 +174,7 @@ let lastQuery = null;
 function prepQuery(term) {
     if (!lastQuery || lastQuery.raw !== term) {
         const qn = normalize(term);
-        lastQuery = { raw: term, qn, qc: toChosung(qn).replace(/[ㄳㄵㄶㄺ-ㅀㅄ]/g, ch => CLUSTERS[ch]) };
+        lastQuery = { raw: term, qn, qc: toChosung(qn).replace(/[ㄳㄵㄶㄺ-ㅀㅄ]/g, ch => CLUSTERS[ch]), mixed: mixedPattern(qn) };
     }
     return lastQuery;
 }
@@ -128,7 +182,9 @@ function prepQuery(term) {
 // Match grades, 10 apart; rankOf multiplies by 1000 and adds at most 900 of
 // bonus, so a bonus can never flip a grade.
 const S_HEAD = 100;      // the text starts with the query
+const S_MIX_HEAD = 95;   // ...place by place, syllables as typed and initials as initials (mixedPattern)
 const S_IN = 90;         // the query sits inside the text as is
+const S_MIX_IN = 85;     // ...inside the text, place by place
 const S_CHO_HEAD = 80;   // the chosung form starts with the query
 const S_CHO_IN = 70;     // the query sits inside the chosung form
 const S_CHO_GAP = 60;    // chosung matches sparsely
@@ -143,6 +199,11 @@ export function scoreOf(text, term) {
     if (!qn) return 0;
     if (t.startsWith(qn)) return S_HEAD;
     if (t.includes(qn)) return S_IN;
+    if (q.mixed) {
+        const at = mixedIndex(t, q.mixed);
+        if (at === 0) return S_MIX_HEAD;
+        if (at > 0) return S_MIX_IN;
+    }
     if (JAMO_RE.test(qn)) {
         const tc = chosungOf(p);
         const qc = q.qc;
@@ -171,6 +232,7 @@ export function rankOf(text, term) {
     const qn = q.qn;
     const cover = Math.min(1, qn.length / Math.max(1, t.length));
     let at = t.indexOf(qn);
+    if (at < 0 && q.mixed) at = mixedIndex(t, q.mixed);
     if (at < 0 && JAMO_RE.test(qn)) at = chosungOf(p).indexOf(q.qc);
     if (at < 0 && (base === S_CHO_GAP || base === S_GAP)) {
         at = base === S_CHO_GAP ? chosungOf(p).indexOf(q.qc[0]) : t.indexOf(qn[0]);
@@ -219,6 +281,10 @@ export function matchRanges(text, term) {
     if (!q.qn) return [];
     let at = p.t.indexOf(q.qn);
     if (at >= 0) return spanOf(p, at, q.qn.length);
+    if (q.mixed) {
+        at = mixedIndex(p.t, q.mixed);
+        if (at >= 0) return spanOf(p, at, q.mixed.length);
+    }
     const useCho = JAMO_RE.test(q.qn);
     if (useCho) {
         at = chosungOf(p).indexOf(q.qc);
@@ -243,6 +309,7 @@ export function textContains(text, term) {
     const q = prepQuery(term);
     if (!q.qn) return false;
     if (p.t.includes(q.qn)) return true;
+    if (q.mixed && mixedIndex(p.t, q.mixed) >= 0) return true;
     return JAMO_RE.test(q.qn) && chosungOf(p).includes(q.qc);
 }
 

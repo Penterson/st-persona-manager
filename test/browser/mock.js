@@ -209,6 +209,7 @@
         SlashCommandParser: { commands: slashCommands, addCommandObject(command) { slashCommands[command.name] = command; } },
         SlashCommand: { fromProps: props => ({ ...props }) },
         SlashCommandArgument: { fromProps: props => ({ ...props }) },
+        SlashCommandNamedArgument: { fromProps: props => ({ ...props }) },
         // Read as SillyTavern reads it (st-command.js): parsed with the flags given, else loosely
         // (the usual user default), then every argument substituted as the macro setting says.
         async executeSlashCommandsWithOptions(text, options = {}) {

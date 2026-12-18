@@ -1,18 +1,23 @@
 // Entry point. Wires events and exposes a destroy hook.
 import { MODULE_NAME } from './modules/store.js';
-import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced } from './modules/state.js';
+import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced, onWritten } from './modules/state.js';
 import { freshContext, saveSettings } from './modules/ctx.js';
 import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
     listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath, assetClass,
 } from './modules/assets.js';
-import { mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, runVersionCommand } from './modules/quickbar.js';
+import {
+    mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, runVersionCommand, rememberChatCombo,
+    runChoiceCommand,
+} from './modules/quickbar.js';
 import { STRINGS } from './modules/strings.js';
 import { mountManager, unmountManager } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced, pressedWithin } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
-import { renameCharacterLinks, forgetCharacterLinks, registerVersionCommand, unregisterVersionCommand } from './modules/version-link.js';
+import {
+    renameCharacterLinks, forgetCharacterLinks, registerVersionCommand, unregisterVersionCommand, registerChoiceCommand, namedAmong,
+} from './modules/version-link.js';
 import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
 
 const listeners = [];
@@ -347,6 +352,8 @@ function stopChatObserver() {
 }
 
 async function init() {
+    // Every save of the persona in use is kept in the open chat (chatRemember).
+    onWritten(rememberChatCombo);
     if (!freshContext()) { console.warn(`[${MODULE_NAME}] getContext unavailable, extension disabled`); return; }
 
     refresh();
@@ -369,6 +376,18 @@ async function init() {
             names: () => (getState()?.persona?.versions ?? []).map(version => version.name ?? ''),
             help: STRINGS.quick.versionCommandHelp,
             argument: STRINGS.quick.versionCommandName,
+        }));
+        safely('command', () => registerChoiceCommand(early, {
+            run: runChoiceCommand,
+            items: () => (getState()?.persona?.sections ?? []).map(section => section.name ?? ''),
+            choices: item => {
+                const persona = getState()?.persona;
+                const section = namedAmong(persona?.sections ?? [], item, entry => entry?.name);
+                return (persona?.variants?.[section?.id] ?? []).map(variant => variant.label ?? '');
+            },
+            help: STRINGS.quick.choiceCommandHelp,
+            itemArgument: STRINGS.quick.choiceCommandItem,
+            choiceArgument: STRINGS.quick.choiceCommandChoice,
         }));
     }
 
@@ -511,6 +530,7 @@ function destroy() {
     emptyFolders.clear();
     greetingSync.cancel();
     linkSync.cancel();
+    onWritten(null);
     stopEditorWatch();
     mendGreeting = false;
     greetingHeld = false;
