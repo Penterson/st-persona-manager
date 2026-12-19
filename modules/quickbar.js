@@ -22,6 +22,7 @@ import {
     planPersonaDelete, namesForQuestion, CREATE_WAIT_TURNS, nextVersionName, keyShadowed,
     applyVersionKeepingCombo, peekCombo, clearCombo, restoreCombo, toastRepeated,
     comboIsOn, comboIsVersion, comboApplicable, selectionSaved, rememberCombo, modifiedVersion,
+    QUICK_GROUP_KEYS, QUICK_FOOT_KEYS, quickShown,
 } from './quickbar-pure.js';
 import { STRINGS } from './strings.js';
 import {
@@ -356,6 +357,18 @@ function resetPanelState() {
     expandedAvatar = null;
     rosterToolsOpen = false;
     lastMissing = null;
+}
+
+// The persona list's modes, selection and search, ended while the list is switched off.
+function leaveRosterModes() {
+    editMode = false;
+    selectMode = false;
+    selectedAvatars = [];
+    expandedAvatar = null;
+    rosterToolsOpen = false;
+    focusRosterSearch = false;
+    rosterVisible = [];
+    if (roster.open) Object.assign(roster, listUi());
 }
 
 export function openPanel() {
@@ -2883,7 +2896,7 @@ function rosterGroup(ctx, s, writable) {
     const bulkSlot = selectMode ? el('div') : null;
     if (bulkSlot) box.append(bulkSlot);
 
-    const chips = chipsRow(view, writable);
+    const chips = quickShown(s.settings, QUICK_GROUP_KEYS.chips) ? chipsRow(view, writable) : null;
     if (chips) box.append(chips);
 
     // Outside the repainted list; full draws restore its value.
@@ -2916,12 +2929,12 @@ function rosterGroup(ctx, s, writable) {
    the edit tab. */
 function footer(s) {
     const box = el('div', 'pm-quickbar-footer');
+    const shown = key => quickShown(s.settings, QUICK_FOOT_KEYS[key]);
+    const tab = key => [STRINGS.manager.tabs[key], STRINGS.quick.footerAria(STRINGS.manager.tabs[key]), '', () => requestManager(key)];
+    // Each but [관리자] can be switched off in the drawer (빠른 패널 구성).
     const cells = [
-        ...(s.persona ? [[STRINGS.quick.footerEdit, STRINGS.quick.openFullTextAria, 'pm-quickbar-fulltext', () => requestManager('compose', { full: true })]] : []),
-        [STRINGS.manager.tabs.versions, STRINGS.quick.footerAria(STRINGS.manager.tabs.versions), '', () => requestManager('versions')],
-        [STRINGS.manager.tabs.history, STRINGS.quick.footerAria(STRINGS.manager.tabs.history), '', () => requestManager('history')],
-        [STRINGS.manager.tabs.assets, STRINGS.quick.footerAria(STRINGS.manager.tabs.assets), '', () => requestManager('assets')],
-        [STRINGS.manager.tabs.labels, STRINGS.quick.footerAria(STRINGS.manager.tabs.labels), '', () => requestManager('labels')],
+        ...(s.persona && shown('edit') ? [[STRINGS.quick.footerEdit, STRINGS.quick.openFullTextAria, 'pm-quickbar-fulltext', () => requestManager('compose', { full: true })]] : []),
+        ...['versions', 'history', 'assets', 'labels'].filter(shown).map(tab),
         [STRINGS.quick.openManager, STRINGS.quick.openManagerAria, 'pm-quickbar-manage', () => requestManager('compose')],
     ];
     for (const [label, aria, extra, open] of cells) {
@@ -2986,8 +2999,12 @@ function drawPanel() {
         // Each group is built on its own, so one malformed record cannot blank the whole panel.
         // An unmanaged persona has one step, 관리 시작, where the version and name groups go.
         groupNodes.clear();
+        // Groups switched off in the drawer (빠른 패널 구성) are not built; 관리 시작 always is.
+        const shown = name => quickShown(s.settings, QUICK_GROUP_KEYS[name]);
+        // A hidden list leaves no mode, selection or search running out of sight.
+        if (!shown('roster')) leaveRosterModes();
         const middle = s.persona
-            ? Object.entries({ version: versionGroup, picks: itemPicksGroup, names: namesGroup }).map(([name, build]) => () => {
+            ? Object.entries({ version: versionGroup, picks: itemPicksGroup, names: namesGroup }).filter(([name]) => shown(name)).map(([name, build]) => () => {
                 // Held while a switch is under way, as markSwitching holds the groups already drawn.
                 const held = node => { if (node && switchingAvatar !== null) node.classList.add('pm-disabled'); return node; };
                 const node = held(build(s, writable));
@@ -2995,7 +3012,13 @@ function drawPanel() {
                 return node;
             })
             : [() => adoptGroup(s, writable)];
-        for (const build of [() => currentGroup(ctx, s), ...middle, () => rosterGroup(ctx, s, writable), () => footer(s)]) {
+        const builds = [
+            ...(shown('current') ? [() => currentGroup(ctx, s)] : []),
+            ...middle,
+            ...(shown('roster') ? [() => rosterGroup(ctx, s, writable)] : []),
+            () => footer(s),
+        ];
+        for (const build of builds) {
             try {
                 const node = build();
                 // A group with nothing to show (no item has a second choice) is left out.

@@ -12,6 +12,7 @@ import { notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager } 
 import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button, applyGround } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
 import { serializeRoot, parseImportedRoot, clearUndo } from './manager-pure.js';
+import { QUICK_GROUP_KEYS, QUICK_FOOT_KEYS } from './quickbar-pure.js';
 import { STRINGS } from './strings.js';
 
 // index.js also removes this id on teardown, so the two must agree on it.
@@ -174,6 +175,22 @@ function actionsBlock(caption) {
     const buttons = el('div', 'pm-manager-actions pm-settings-buttons');
     box.append(el('div', 'pm-settings-caption', caption), buttons);
     return { box, buttons };
+}
+
+/* The quick panel's parts, one switch each, under two captions: the groups, then the bottom
+   row's buttons. Two to a line, so eleven switches take six lines. */
+function quickPartsBlock() {
+    const box = el('div', 'pm-settings-quickparts');
+    const grid = (caption, keys) => {
+        box.append(el('div', 'pm-settings-caption', caption));
+        const cells = el('div', 'pm-settings-checkgrid');
+        for (const key of Object.values(keys)) cells.append(toggleField(key, STRINGS.settings.quickParts.names[key], ''));
+        box.append(cells);
+    };
+    grid(STRINGS.settings.quickParts.groupsCaption, QUICK_GROUP_KEYS);
+    grid(STRINGS.settings.quickParts.footCaption, QUICK_FOOT_KEYS);
+    box.append(el('div', 'pm-settings-hint', STRINGS.settings.quickParts.hint));
+    return box;
 }
 
 // The import button and its hidden file input, kept in the tree so syncFields disables it too.
@@ -555,6 +572,9 @@ function buildPanel() {
         ['bordered', STRINGS.settings.assetStyleBordered],
         ['polaroid', STRINGS.settings.assetStylePolaroid],
     ], STRINGS.settings.assetStyle, STRINGS.settings.assetStyleHint));
+
+    content.append(sectionHead(sections.quick));
+    content.append(quickPartsBlock());
 
     // Columns and rows act as one setting: either at 0 falls back to the page size.
     content.append(sectionHead(sections.list));

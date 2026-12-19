@@ -1377,6 +1377,22 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     color: inherit;
 }
 
+/* 빠른 패널 구성: two switches to a line, each still a 44px label. */
+.pm-settings-quickparts {
+    padding: 6px 0 8px;
+}
+
+.pm-settings-checkgrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+    margin-bottom: 8px;
+}
+
+.pm-settings-checkgrid > .pm-settings-row {
+    padding: 0;
+}
+
 /* [관리자 열기], first in the drawer. */
 .pm-settings-open {
     padding: 8px 0 10px;

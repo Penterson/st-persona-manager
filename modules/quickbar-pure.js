@@ -376,9 +376,33 @@ export function nextVersionName(persona) {
     return STRINGS.quick.versionBadge(n);
 }
 
+/* The quick panel's parts a user can hide, by the setting that shows each, in drawing order:
+   the groups, then the buttons of the bottom row. 관리 시작 (an unmanaged persona's one step) and
+   [관리자] have no switch, so the panel always keeps a way on. */
+export const QUICK_GROUP_KEYS = Object.freeze({
+    current: 'quickShowCurrent',
+    version: 'quickShowVersion',
+    picks: 'quickShowPicks',
+    names: 'quickShowNames',
+    roster: 'quickShowRoster',
+    chips: 'quickShowGroupChips',
+});
+export const QUICK_FOOT_KEYS = Object.freeze({
+    edit: 'quickFootEdit',
+    versions: 'quickFootVersions',
+    history: 'quickFootHistory',
+    assets: 'quickFootAssets',
+    labels: 'quickFootLabels',
+});
+
+// Shown unless switched off: a setting missing from older data keeps its part.
+export const quickShown = (settings, key) => settings?.[key] !== false;
+
 // The chip row and persona list. personas is ST's avatar -> name map; root is only read, so
 // this never creates an entry. A missing or memberless active label falls back to showing
-// all; the caller persists that, since only it knows whether writing is allowed.
+// all; the caller persists that, since only it knows whether writing is allowed. With the chip
+// row hidden (QUICK_GROUP_KEYS.chips), nothing could show or clear the filter, so the list
+// shows everyone; the stored filter is kept for when the row comes back.
 export function buildRosterView({ personas, descriptions } = {}, root, collator) {
     const stPersonas = personas ?? {};
     const settings = root?.settings ?? {};
@@ -391,7 +415,8 @@ export function buildRosterView({ personas, descriptions } = {}, root, collator)
         if (!active || !active.members.length) activeLabelId = null;
     }
 
-    const filtered = filterByLabel(allEntries, chips, activeLabelId);
+    const filtering = quickShown(settings, QUICK_GROUP_KEYS.chips) ? activeLabelId : null;
+    const filtered = filterByLabel(allEntries, chips, filtering);
     const entries = sortEntries(filtered, settings.sortBy, {
         personas: root?.personas,
         lastUsed: root?.lastUsed,

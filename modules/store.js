@@ -74,6 +74,19 @@ export const DEFAULT_SETTINGS = Object.freeze({
     quickNamesOpen: false,
     // The quick panel's item selects, open until the user folds them.
     quickPicksOpen: true,
+    // The quick panel's parts, each hidden from the drawer (quickbar-pure.js QUICK_GROUP_KEYS,
+    // QUICK_FOOT_KEYS). 관리 시작 and [관리자] have no switch: they always show.
+    quickShowCurrent: true,
+    quickShowVersion: true,
+    quickShowPicks: true,
+    quickShowNames: true,
+    quickShowRoster: true,
+    quickShowGroupChips: true,
+    quickFootEdit: true,
+    quickFootVersions: true,
+    quickFootHistory: true,
+    quickFootAssets: true,
+    quickFootLabels: true,
     // The manager's picker view; migrate seeds it from rosterViewMode.
     pickerViewMode: 'list',
     // The manager's picker order, its own setting like its view.

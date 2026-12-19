@@ -2435,7 +2435,7 @@ async function tour(width, label, light) {
     await page.evaluate(() => document.getElementById('persona-manager_settings')?.scrollIntoView());
     await shot('18-settings');
     expect(`${label} settings drawer opens`, await page.evaluate(() => document.getElementById('persona-manager_settings_content')?.style.display === 'block'));
-    expect(`${label} settings has section captions`, await page.locator('.pm-settings-section').count() === 6);
+    expect(`${label} settings has section captions`, await page.locator('.pm-settings-section').count() === 7);
     // [관리자 열기] leads the drawer; the data buttons sit in three captioned rows, the deletes
     // that cannot be taken back in the last one, apart from the rest.
     const dataRows = await page.evaluate(() => {
@@ -5194,6 +5194,139 @@ async function release053(width, label) {
     await browser.close();
 }
 
+/* 0.5.4: the quick panel's parts, each switched on or off in the drawer's 빠른 패널 구성. */
+async function release054(width, label) {
+    const browser = await chromium.launch(LAUNCH);
+    const page = await browser.newPage({ viewport: { width, height: 860 } });
+    const errors = [];
+    page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
+    page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+    await page.goto(`http://127.0.0.1:${PORT}/host.html`);
+    await page.waitForTimeout(500);
+
+    await page.evaluate(async alice => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.adoptFor(alice);
+        Object.assign(p, {
+            sections: [{ id: 's1', name: '외모' }, { id: 's2', name: '성격' }],
+            variants: {
+                s1: [{ id: 'a1', label: '하나', text: '검은 머리', updatedAt: 1 }, { id: 'a2', label: '둘', text: '갈색 머리', updatedAt: 1 }],
+                s2: [{ id: 'b1', label: '하나', text: '조용함', updatedAt: 1 }, { id: 'b2', label: '둘', text: '활발함', updatedAt: 1 }],
+            },
+            activePicks: { s1: 'a1', s2: 'b1' }, activeVersionId: 'v1',
+            versions: [['v1', '평소', 'a1', 'b1'], ['v2', '외출', 'a2', 'b2']]
+                .map(([id, name, a, b]) => ({ id, name, picks: { s1: a, s2: b }, tags: [], assetSelection: null, avatarAsset: null })),
+        });
+        const root = state.getRoot();
+        root.labels = [{ id: 'l', name: '모임', members: [alice] }];
+        state.writeSetting('activeLabelId', 'l');
+        state.writeSetting('autoLocalName', false);
+        state.saveAndComposeFor(alice, { force: true });
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+
+    // The current card's head is plain text; the folds and the list carry a label span.
+    const heads = () => page.evaluate(() => [...document.querySelectorAll('#pm-quickbar-panel .pm-quickbar-head')].map(head => (head.querySelector('.pm-quickbar-headlabel') ?? head).textContent.trim()));
+    const foot = () => page.locator('#pm-quickbar-panel .pm-quickbar-footer .pm-quickbar-btn').allInnerTexts();
+    const listed = () => page.evaluate(() => [...new Set([...document.querySelectorAll('#pm-quickbar-panel [data-pm-roster-list] [data-pm-avatar]')].map(node => node.dataset.pmAvatar))]);
+    const closePanel = async () => { await page.keyboard.press('Escape'); await page.waitForTimeout(200); };
+    const drawer = page.locator('#persona-manager_settings');
+    const toggleDrawer = async () => { await drawer.locator('.pm-settings-header').click(); await page.waitForTimeout(200); };
+    const box = key => drawer.locator(`input[data-pm-key="${key}"]`);
+
+    /* Everything shows as before until a switch is turned off. */
+    await openPanel(page, { tools: false });
+    const before = { heads: await heads(), foot: await foot(), chips: await page.locator('#pm-quickbar-panel .pm-quickbar-chips:not(.pm-quickbar-vchips)').count(), listed: await listed() };
+    expect(`${label}: with every switch on the panel draws all its groups and six bottom buttons`,
+        ['현재', '버전', '항목 선택지', '언어별 이름', '페르소나'].every(head => before.heads.includes(head))
+            && before.foot.length === 6 && before.chips === 1 && before.listed.length === 1, before);
+    await closePanel();
+
+    /* The drawer has one switch per part, two to a line, all on. */
+    await toggleDrawer();
+    const section = drawer.locator('.pm-settings-section', { hasText: '빠른 패널 구성' });
+    const boxes = drawer.locator('.pm-settings-quickparts input[type="checkbox"]');
+    const states = await boxes.evaluateAll(nodes => nodes.map(node => node.checked));
+    const cells = await drawer.locator('.pm-settings-quickparts .pm-settings-checkgrid').first().locator('.pm-settings-row').evaluateAll(nodes => nodes.slice(0, 2).map(node => node.getBoundingClientRect()).map(r => ({ top: Math.round(r.top), left: Math.round(r.left) })));
+    const tall = await drawer.locator('.pm-settings-quickparts .pm-settings-label').evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height >= 44));
+    expect(`${label}: the drawer has 빠른 패널 구성 with eleven switches, all on`, await section.count() === 1 && states.length === 11 && states.every(Boolean), states);
+    expect(`${label}: the switches sit two to a line, each a 44px label`, cells.length === 2 && cells[0].top === cells[1].top && cells[0].left < cells[1].left && tall, cells);
+    await section.scrollIntoViewIfNeeded();
+    await drawer.locator('.pm-settings-quickparts').screenshot({ path: path.join(OUT, `${label}-054-drawer.png`) });
+
+    /* Off: the versions, the names, the group chips, and two bottom buttons. */
+    for (const key of ['quickShowVersion', 'quickShowNames', 'quickShowGroupChips', 'quickFootHistory', 'quickFootAssets']) {
+        await box(key).click();
+        await page.waitForTimeout(80);
+    }
+    const stored = await page.evaluate(() => {
+        const settings = window.SillyTavern.getContext().extensionSettings['persona-manager'].settings;
+        return { version: settings.quickShowVersion, names: settings.quickShowNames, chips: settings.quickShowGroupChips, history: settings.quickFootHistory, assets: settings.quickFootAssets, picks: settings.quickShowPicks, label: settings.activeLabelId };
+    });
+    expect(`${label}: a switch turned off is stored, the others stay on`,
+        !stored.version && !stored.names && !stored.chips && !stored.history && !stored.assets && stored.picks, stored);
+    await toggleDrawer();
+
+    await openPanel(page, { tools: false });
+    const after = { heads: await heads(), foot: await foot(), chips: await page.locator('#pm-quickbar-panel .pm-quickbar-chips:not(.pm-quickbar-vchips)').count(), vchips: await page.locator('#pm-quickbar-panel .pm-quickbar-vchips').count(), listed: await listed() };
+    expect(`${label}: hidden groups are not drawn and the rest are`,
+        !after.heads.includes('버전') && !after.heads.includes('언어별 이름') && after.vchips === 0
+            && ['현재', '항목 선택지', '페르소나'].every(head => after.heads.includes(head)), after.heads);
+    expect(`${label}: the bottom row drops the buttons switched off and keeps [관리자]`,
+        JSON.stringify(after.foot) === JSON.stringify(['편집', '버전', '그룹', '관리자']), after.foot);
+    expect(`${label}: without the chip row the list shows everyone, and the stored group filter is kept`,
+        after.chips === 0 && after.listed.length === 3 && stored.label === 'l', { chips: after.chips, listed: after.listed, label: stored.label });
+    const footBox = await page.locator('#pm-quickbar-panel .pm-quickbar-footer').boundingBox();
+    const footCells = await page.locator('#pm-quickbar-panel .pm-quickbar-footer .pm-quickbar-btn').evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().width)));
+    expect(`${label}: the remaining bottom buttons share the row's width`,
+        footBox && Math.abs(footCells.reduce((sum, w) => sum + w, 0) - footBox.width) <= 4 && Math.max(...footCells) - Math.min(...footCells) <= 2, { footCells, width: footBox?.width });
+    await page.screenshot({ path: path.join(OUT, `${label}-054-panel.png`) });
+
+    /* The list switched off while it is in select mode leaves nothing picked out of sight. */
+    await page.locator('.pm-quickbar-rostermore').click();
+    await page.waitForTimeout(100);
+    await page.locator('#pm-quickbar-panel .pm-quickbar-btn', { hasText: /^선택$/ }).first().click();
+    await page.waitForTimeout(150);
+    const selecting = await page.locator('#pm-quickbar-panel .pm-quickbar-bulkrow').count();
+    const setQuick = (key, value) => page.evaluate(async ([k, v]) => {
+        const state = await import('/ext/modules/state.js');
+        state.writeSetting(k, v);
+    }, [key, value]);
+    await setQuick('quickShowRoster', false);
+    await page.waitForTimeout(250);
+    const hidden = { list: await page.locator('#pm-quickbar-panel [data-pm-roster-list]').count(), heads: await heads() };
+    await setQuick('quickShowRoster', true);
+    await page.waitForTimeout(250);
+    const returned = { list: await page.locator('#pm-quickbar-panel [data-pm-roster-list]').count(), bulk: await page.locator('#pm-quickbar-panel .pm-quickbar-bulkrow').count() };
+    expect(`${label}: the list switched off goes at once, and back on it is out of select mode`,
+        selecting > 0 && hidden.list === 0 && !hidden.heads.includes('페르소나') && returned.list === 1 && returned.bulk === 0, { selecting, hidden, returned });
+
+    /* The current card off too; the panel keeps the item selects and [관리자]. */
+    await setQuick('quickShowCurrent', false);
+    await page.waitForTimeout(250);
+    const bare = { current: await page.locator('#pm-quickbar-panel .pm-quickbar-current').count(), picks: await page.locator('#pm-quickbar-panel select[data-pm-pick-section]').count() };
+    expect(`${label}: the current card switched off is gone, the item selects stay`, bare.current === 0 && bare.picks === 2, bare);
+    await closePanel();
+
+    /* Back on from the drawer; its boxes follow the stored values. */
+    await page.evaluate(async () => {
+        const state = await import('/ext/modules/state.js');
+        const { QUICK_GROUP_KEYS, QUICK_FOOT_KEYS } = await import('/ext/modules/quickbar-pure.js');
+        for (const key of [...Object.values(QUICK_GROUP_KEYS), ...Object.values(QUICK_FOOT_KEYS)]) state.writeSetting(key, true);
+    });
+    await toggleDrawer();
+    const synced = await boxes.evaluateAll(nodes => nodes.map(node => node.checked));
+    await toggleDrawer();
+    await openPanel(page, { tools: false });
+    const restored = { heads: await heads(), foot: await foot(), listed: await listed() };
+    expect(`${label}: every switch back on restores the panel, the group filter included`,
+        synced.every(Boolean) && restored.foot.length === 6 && restored.heads.includes('버전') && restored.listed.length === 1, { synced, restored });
+    await closePanel();
+
+    expect(`${label}: 0.5.4 scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
 await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve));
 try {
     await tour(411, 'phone', false);
@@ -5214,6 +5347,8 @@ try {
     await release052(1280, 'desktop');
     await release053(411, 'phone');
     await release053(1280, 'desktop');
+    await release054(411, 'phone');
+    await release054(1280, 'desktop');
 } finally {
     server.close();
 }

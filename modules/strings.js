@@ -910,6 +910,7 @@ export const STRINGS = deepFreeze({
         bandWord: '설정',
         sections: {
             display: '표시',
+            quick: '빠른 패널 구성',
             list: '페르소나 목록',
             history: '이력 보관',
             text: '설명문',
@@ -925,6 +926,25 @@ export const STRINGS = deepFreeze({
         showItemPreviewHint: '끄면 편집 탭 항목마다 있는 본문 한 줄 미리보기 숨김',
         showQuickBar: '입력창 아이콘 표시',
         showQuickBarHint: '끄면 입력창의 페르소나 아이콘과 빠른 전환 패널 숨김. 저장한 내용은 그대로 유지',
+        // The drawer's 빠른 패널 구성 switches, by setting key, named as the panel names each part.
+        quickParts: {
+            groupsCaption: '구역',
+            footCaption: '하단 단추',
+            names: {
+                quickShowCurrent: '현재 페르소나',
+                quickShowVersion: '버전',
+                quickShowPicks: '항목 선택지',
+                quickShowNames: '언어별 이름',
+                quickShowRoster: '페르소나 목록',
+                quickShowGroupChips: '그룹 칩',
+                quickFootEdit: '편집',
+                quickFootVersions: '버전',
+                quickFootHistory: '이력',
+                quickFootAssets: '에셋',
+                quickFootLabels: '그룹',
+            },
+            hint: '끈 구역과 단추는 빠른 패널에서 숨김. 관리 시작 구역과 [관리자] 단추는 항상 표시. 그룹 칩을 끄면 고른 그룹과 상관없이 전체 페르소나 표시',
+        },
         rosterShowVersionCount: '목록에 버전 개수 표시',
         rosterShowVersionCountHint: '페르소나 목록의 이름 옆에 "버전 3"처럼 개수 표시. 관리자 데이터가 없는 페르소나는 제외',
         rosterShowVersionNames: '목록에 버전 이름 표시',
