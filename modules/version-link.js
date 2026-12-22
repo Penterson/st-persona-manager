@@ -1,7 +1,7 @@
 /* Versions put on from outside the two screens: one linked to a character goes on when that character's
    chat opens, and /pm-version puts one on by name. SillyTavern locks a persona to a chat or a
    character, not what the persona says there. The stored shape is version.characters: the characters'
-   avatar files, a group as group:<id>. Pure but for registerVersionCommand. */
+   avatar files, a group as group:<id>. Pure but for the commands' registration. */
 import { isPlainObject } from './store.js';
 import { CHAT_METADATA_KEY } from './avatar-cycle.js';
 
@@ -112,16 +112,6 @@ export function defaultVersion(persona) {
     const id = persona?.defaultVersionId;
     if (typeof id !== 'string' || !id) return null;
     return (Array.isArray(persona.versions) ? persona.versions : []).find(version => version?.id === id) ?? null;
-}
-
-// The version a typed name means: as written first, then whatever its case when only one fits.
-export function versionNamed(persona, name) {
-    const wanted = String(name ?? '').trim();
-    const versions = persona?.versions ?? [];
-    const exact = versions.find(version => String(version.name ?? '').trim() === wanted);
-    if (exact) return exact;
-    const loose = versions.filter(version => String(version.name ?? '').trim().toLowerCase() === wanted.toLowerCase());
-    return loose.length === 1 ? loose[0] : null;
 }
 
 const COMMAND = 'pm-version';

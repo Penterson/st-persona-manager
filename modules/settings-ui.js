@@ -8,7 +8,9 @@ import { getRoot, getState, readUsageBytes, refresh, refreshAssets, autoAbsorbAn
 import { freshContext, saveSettings, getPrecisePath, avatarBlockReport } from './ctx.js';
 import { addLog, expireOldHistory, enforceGlobalBudget, trimPerVariant } from './history.js';
 import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets, resetBackupSession } from './assets.js';
-import { notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager } from './quickbar.js';
+import {
+    notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager, downloadFile, fileStamp, readPickedFile, forgetSession,
+} from './quickbar.js';
 import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button, applyGround } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
 import { serializeRoot, parseImportedRoot, clearUndo } from './manager-pure.js';
@@ -19,8 +21,6 @@ import { STRINGS } from './strings.js';
 const PANEL_ID = `${MODULE_NAME}_settings`;
 const CONTENT_ID = `${PANEL_ID}_content`;
 const HOST_ID = 'extensions_settings2';
-// How long a downloaded file's object URL is kept after the click (downloadJson).
-const DOWNLOAD_URL_LIFE_MS = 10_000;
 
 let mounted = false;
 const cleanups = [];
@@ -178,7 +178,7 @@ function actionsBlock(caption) {
 }
 
 /* The quick panel's parts, one switch each, under two captions: the groups, then the bottom
-   row's buttons. Two to a line, so eleven switches take six lines. */
+   row's buttons, two to a line. */
 function quickPartsBlock() {
     const box = el('div', 'pm-settings-quickparts');
     const grid = (caption, keys) => {
@@ -213,6 +213,7 @@ function doPrune() {
     const root = getRoot();
     if (!root || root.readOnly) { notify('error', STRINGS.settings.pruneReadOnly); return; }
     const removed = pruneEmpty(root);
+    removed.forEach(forgetSession);
     // The shared cache is rebuilt before save() redraws, or the panel shows the deleted personas.
     refresh();
     save();
@@ -232,6 +233,7 @@ async function doPruneUnlisted() {
     const after = getRoot();
     if (!after || after.readOnly) { notify('error', STRINGS.settings.pruneReadOnly); return; }
     const removed = pruneUnlisted(after, listed());
+    removed.forEach(forgetSession);
     refresh();
     save();
     refreshSettings();
@@ -285,34 +287,6 @@ function openManagerScreen() {
 }
 
 /* Export and import */
-
-// Downloads text as a file through a temporary anchor.
-function downloadJson(filename, text) {
-    if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') {
-        notify('error', STRINGS.settings.noDownload);
-        return false;
-    }
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    const link = el('a');
-    link.href = url;
-    link.download = filename;
-    // Blocked, or ST reads this synthetic click as a tap outside and closes its drawer.
-    blockDrawerClose(link);
-    (panel() ?? document.body).append(link);
-    link.click();
-    link.remove();
-    // Revoked well after the click: Chromium starts the download asynchronously, and Firefox and
-    // Safari can drop a download whose address is revoked within moments.
-    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* already gone */ } }, DOWNLOAD_URL_LIFE_MS);
-    return true;
-}
-
-function stamp() {
-    // Local date, the day the user thinks they made it on.
-    const d = new Date();
-    const pad = n => String(n).padStart(2, '0');
-    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
-}
 
 // Export for SillyTavern's regex extension. A static regex cannot follow the active persona, so
 // it is pinned to one folder, with one script per file ({{pimg::folder/name}} or the bare name).
@@ -369,7 +343,7 @@ async function doExportRegex() {
     const files = withoutBackups([...paths].map(([label, path]) => ({ label, path })));
     if (!files.length) { notify('warning', STRINGS.settings.regexNoFiles(key)); return; }
     const scripts = regexScripts(key, files, (getRoot() ?? root).settings.assetStyle, freshContext()?.uuidv4);
-    if (!downloadJson(`persona-manager-regex-${key}.json`, JSON.stringify(scripts, null, 2))) return;
+    if (!downloadFile(`persona-manager-regex-${key}.json`, JSON.stringify(scripts, null, 2))) return;
     notify('info', STRINGS.settings.regexExported(key, scripts.length));
 }
 
@@ -378,21 +352,15 @@ function doExportSettings() {
     if (!root) { notify('error', STRINGS.settings.noRoot); return; }
     // A read-only root is a normalised copy, so the backup is the stored object itself.
     const stored = root.readOnly ? freshContext()?.extensionSettings?.[MODULE_NAME] : null;
-    if (!downloadJson(`persona-manager-${stamp()}.json`, serializeRoot(stored ?? root))) return;
+    if (!downloadFile(`persona-manager-${fileStamp()}.json`, serializeRoot(stored ?? root))) return;
     notify('info', STRINGS.settings.settingsExported);
 }
 
 async function doImportSettings(file) {
     const root = getRoot();
     if (!root || root.readOnly) { notify('error', STRINGS.settings.importReadOnly); return; }
-    if (typeof file?.text !== 'function') { notify('error', STRINGS.settings.noFileRead); return; }
-    let text;
-    try {
-        text = await file.text();
-    } catch (e) {
-        notify('error', STRINGS.settings.importReadFailed(String(e?.message ?? e)));
-        return;
-    }
+    const text = await readPickedFile(file);
+    if (text === null) return;
     // Validated before asking, so a confirmation never ends in a refusal.
     const parsed = parseImportedRoot(text);
     if (!parsed.ok) { notify('error', parsed.message); return; }

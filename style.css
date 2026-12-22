@@ -478,6 +478,20 @@
     display: none;
 }
 
+/* SillyTavern's persona locks: one line of switches, wrapping where a long name needs it. */
+.pm-quickbar-locks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 6px;
+    padding: 8px 12px;
+}
+
+.pm-quickbar-lockslabel {
+    font-size: 0.85em;
+    color: var(--pm-muted);
+}
+
 /* Items with more than one choice, two to a line: the item's name, then its select. */
 .pm-quickbar-picks {
     display: grid;
@@ -562,6 +576,8 @@
 /* Selection comes back on for typing (the panel turns it off elsewhere). */
 .pm-quickbar-newlabel-input {
     flex: 1 1 auto;
+    /* A text input's own least width would push the button beside it off the panel. */
+    min-width: 0;
     box-sizing: border-box;
     min-height: 44px;
     color: var(--pm-ink);
@@ -757,10 +773,6 @@
     padding-bottom: 8px;
 }
 
-.pm-manager-tabbody {
-    padding: 4px 0 8px;
-}
-
 /* Rows, not cards: a full-width rule between rows keeps a long list dense. */
 .pm-manager-section,
 .pm-manager-version {
@@ -884,13 +896,6 @@
     padding: 4px 0 8px;
 }
 
-/* Pick rows drawn straight into a tab body get the section rows' gutter. */
-.pm-manager-tabbody > .pm-manager-pickrow,
-.pm-manager-picker > .pm-manager-pickrow {
-    padding-left: 16px;
-    padding-right: 14px;
-}
-
 /* A fixed label column, so stacked controls start at the same x and read as a form. */
 .pm-manager-pickrow > .pm-manager-picklabel,
 .pm-manager-valuerow > .pm-manager-picklabel {
@@ -912,13 +917,6 @@
 .pm-manager-variantrow {
     padding: 2px 0 2px 8px;
     border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
-}
-
-/* The body editor inside its item's row, and the full description (one body per box in prompt
-   order), which takes the tab's place. */
-.pm-manager-editorscreen,
-.pm-full {
-    padding: 6px 12px 0;
 }
 
 /* Ink text with an accent rule beside it, as accent text can fall under 3:1. */
@@ -1541,13 +1539,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     color: var(--pm-muted);
 }
 
-/* Quick panel rows: 44px (the density section's figure) with a 32px avatar, so more personas fit a phone screen. The manager's
-   persona list keeps the 40px picture. */
-.pm-quickbar-panel .pm-quickbar-row {
-    min-height: 48px;
-    padding-block: 4px;
-}
-
 .pm-quickbar-panel .pm-quickbar-rowimg {
     width: 32px;
     height: 32px;
@@ -1837,17 +1828,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     line-height: 1.2;
     text-align: center;
     color: var(--pm-muted);
-}
-
-/* Rows drawn straight into a tab body, the picker or a list wrapper get the 12px gutter; the
-   upload row and history detail pad themselves. */
-.pm-manager-tabbody > .pm-manager-actions,
-.pm-manager-picker > .pm-manager-actions,
-.pm-manager-picker > [data-pm-picker-select] > .pm-manager-actions,
-.pm-manager-tabbody > div:not(.pm-manager-upload):not(.pm-manager-historydetail):not(.pm-manager-actionswrap) > .pm-manager-actions,
-.pm-manager-tabbody > .pm-manager-actionswrap,
-.pm-manager-tabbody > div:not(.pm-manager-upload):not(.pm-manager-historydetail) > .pm-manager-actionswrap {
-    padding: 6px 12px;
 }
 
 .pm-quickbar-tile-active .pm-quickbar-tilelabel {
@@ -3021,6 +3001,8 @@ input[type="range"].pm-framing-zoom {
     padding: 6px var(--pm-gutter);
 }
 
+/* With a 32px avatar, so more personas fit a phone screen. The manager's persona list keeps the 40px
+   picture. */
 .pm-quickbar-panel .pm-quickbar-row {
     min-height: 44px;
     padding-block: 4px;
@@ -3087,6 +3069,7 @@ input[type="range"].pm-framing-zoom {
     padding: 2px 0;
 }
 
+/* Pick rows drawn straight into a tab body get the section rows' gutter. */
 .pm-manager-tabbody > .pm-manager-pickrow,
 .pm-manager-picker > .pm-manager-pickrow {
     padding-left: var(--pm-gutter);
@@ -3128,6 +3111,8 @@ input[type="range"].pm-framing-zoom {
     white-space: nowrap;
 }
 
+/* The body editor inside its item's row, and the full description (one body per box in prompt
+   order), which takes the tab's place. */
 .pm-manager-editorscreen,
 .pm-full {
     padding: 4px var(--pm-gutter) 0;
@@ -3162,6 +3147,8 @@ input[type="range"].pm-framing-zoom {
     padding: 4px var(--pm-gutter);
 }
 
+/* Rows drawn straight into a tab body, the picker or a list wrapper; the upload row and history detail
+   pad themselves. */
 .pm-manager-tabbody > .pm-manager-actions,
 .pm-manager-picker > .pm-manager-actions,
 .pm-manager-picker > [data-pm-picker-select] > .pm-manager-actions,

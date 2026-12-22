@@ -1,16 +1,17 @@
 // The quick panel: one icon in #leftSendForm and a panel opened over the page. DOM code only; the
 // pure half is quickbar-pure.js.
-import { MODULE_NAME, getPersona, findVersion, TILE_SHAPES, VIEW_MODES, makeId, ADOPT_MODES, textSignature } from './store.js';
+import { MODULE_NAME, getPersona, findVersion, TILE_SHAPES, VIEW_MODES, makeId, ADOPT_MODES, textSignature, retireFolderKey } from './store.js';
 import {
-    getState, saveAndCompose, adopt, setAdoptMode, getPreciseApi, getRoot, adoptFor, refresh, KEEP_DESCRIPTION_KINDS, applyAbsorb, logFor,
+    getState, saveAndCompose, adopt, setAdoptMode, getPreciseApi, showInSillyTavern, getRoot, adoptFor, refresh, KEEP_DESCRIPTION_KINDS, applyAbsorb, logFor,
     writeSetting, autoAbsorbRefused, autoAbsorbAnnounced, activeNow,
 } from './state.js';
 import { freshContext, saveSettings } from './ctx.js';
 import { tokensOf } from './tokens.js';
 import {
-    characterKey, characterName, linkedCharacters, linkedVersion, linkCharacter, unlinkCharacter, versionNamed,
+    characterKey, characterName, linkedCharacters, linkedVersion, linkCharacter, unlinkCharacter,
     keptChatCombo, keepChatCombo, defaultVersion, namedAmong,
 } from './version-link.js';
+import { LOCK_TYPES, lockStates, reopenPersona, inGroupChat } from './persona-lock.js';
 import { compose, planAbsorb, hasDiverged } from './compose.js';
 import { addLog } from './history.js';
 import { toggleMember, leaveGroups, SORT_KEYS } from './roster.js';
@@ -21,7 +22,7 @@ import {
     pickAutoName, autoNameMayApply, nameCollides, conversationLanguage, rosterWritable, chatIsOpen, switchPlan, switchLanded,
     planPersonaDelete, namesForQuestion, CREATE_WAIT_TURNS, nextVersionName, keyShadowed,
     applyVersionKeepingCombo, peekCombo, clearCombo, restoreCombo, toastRepeated,
-    comboIsOn, comboIsVersion, comboApplicable, selectionSaved, rememberCombo, modifiedVersion,
+    comboIsOn, comboIsVersion, comboApplicable, completeCombo, selectionSaved, rememberCombo, modifiedVersion,
     QUICK_GROUP_KEYS, QUICK_FOOT_KEYS, quickShown,
 } from './quickbar-pure.js';
 import { STRINGS } from './strings.js';
@@ -125,6 +126,51 @@ export async function copyAndSay(text) {
     if (ok) notify('success', STRINGS.common.copyDone([...value].length));
     else notify('error', STRINGS.common.copyFailed);
     return ok;
+}
+
+/* Files in and out, shared by the settings drawer and the manager. */
+
+// How long a downloaded file's object URL is kept after the click.
+const DOWNLOAD_URL_LIFE_MS = 10_000;
+
+// Downloads JSON text as a file through a temporary anchor; false, and said, where that cannot work.
+export function downloadFile(filename, text) {
+    if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') {
+        notify('error', STRINGS.common.noDownload);
+        return false;
+    }
+    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    const link = el('a');
+    link.href = url;
+    link.download = filename;
+    // Blocked, or SillyTavern reads this synthetic click as a tap outside and closes its drawer.
+    blockDrawerClose(link);
+    // Inside our dialog while one is up: the page under it is inert.
+    (ourOpenHost() ?? document.body).append(link);
+    link.click();
+    link.remove();
+    // Revoked well after the click: Chromium starts the download asynchronously, and Firefox and
+    // Safari can drop a download whose address is revoked within moments.
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* already gone */ } }, DOWNLOAD_URL_LIFE_MS);
+    return true;
+}
+
+// The date in a file name: local, the day the user thinks they made it on.
+export function fileStamp() {
+    const d = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+}
+
+// A picked file's text, or null once the reason is said.
+export async function readPickedFile(file) {
+    if (typeof file?.text !== 'function') { notify('error', STRINGS.common.noFileRead); return null; }
+    try {
+        return await file.text();
+    } catch (e) {
+        notify('error', STRINGS.common.fileReadFailed(String(e?.message ?? e)));
+        return null;
+    }
 }
 
 /* SillyTavern's toast container hangs off body, which our top-layer dialogs make inert. It is
@@ -877,7 +923,8 @@ export function versionActions({ guard, ask, commit: save, redraw }) {
             if (!hasDiverged(freshContext(), s.avatar, s.persona) && versionAlreadyApplied(s.persona, id)
                 && (held || pictureSettled(s.persona, id, pendingImageKey(s.avatar)))) return false;
             const version = findVersion(s.persona, id);
-            return applyVersionKeepingCombo(s.avatar, s.persona, version, () => save('version-apply', version.name ?? ''), held);
+            const put = () => applyVersionKeepingCombo(s.avatar, s.persona, version, () => save('version-apply', version.name ?? ''), held);
+            return held ? put() : asOwnChoice(s.avatar, put);
         },
         // The unsaved combination the last apply replaced, put back. Written as a version apply,
         // forced, so an outside edit waiting is kept as a choice the same way. The picture stays.
@@ -1000,38 +1047,96 @@ function applyUnseen(avatar, versionId, held) {
 }
 
 /* The chat last seen open, and the personas already looked up in it: a version picked by hand there
-   stays. SillyTavern announces the same chat again on every reload. Its integrity number outlives a
-   rename of the chat or the character, but an old chat not saved since gets a new one each time, so
-   the name is asked too. */
+   stays. SillyTavern announces the same chat again on every reload. opened: per persona, the combination
+   on once the opening pass was through, which is no choice made in the chat. */
 let openedChat = null;
 
-function sameChat(chat) {
+// The number SillyTavern gives a chat's own data, with what tells it from its parent's; null without one.
+function chatNumber(ctx) {
+    const { integrity, main_chat: parent } = ctx.chatMetadata ?? {};
+    return integrity ? JSON.stringify([integrity, parent ?? null, !!inGroupChat(ctx)]) : null;
+}
+
+/* By name and character. The number is no proof: two branches of one chat (before SillyTavern 1.20.1) and
+   an imported copy carry the same. It counts only with chatRemember off, where a chat renamed keeps nothing
+   to open on, and followChatRename may come late or, in older builds, not at all. */
+function isOpenedChat(ctx, character) {
     if (!openedChat) return false;
-    if (chat.integrity && chat.integrity === openedChat.integrity) return true;
-    return chat.id === openedChat.id && chat.character === openedChat.character;
+    if (openedChat.id === ctx.chatId && openedChat.character === character) return true;
+    return !getState()?.settings?.chatRemember && !!openedChat.number && openedChat.number === chatNumber(ctx);
 }
 
 // Brings openedChat up to the chat open now; answers its character, or null on the home screen.
 function noteOpenedChat(ctx) {
     const character = characterKey(ctx);
     if (!character) { openedChat = null; return null; }
-    const chat = { id: ctx.chatId, integrity: ctx.chatMetadata?.integrity, character };
-    openedChat = { ...chat, seen: sameChat(chat) ? openedChat.seen : new Set() };
+    const { seen, opened } = isOpenedChat(ctx, character) ? openedChat : { seen: new Set(), opened: new Map() };
+    openedChat = { id: ctx.chatId, character, number: chatNumber(ctx), seen, opened };
     return character;
+}
+
+// SillyTavern gave the open chat (key 'id') or its character (key 'character') another name: no new opening.
+// It loads the chat again for that, without what was put in its data in the second before.
+export function followChatRename(key, before, after) {
+    if (openedChat?.[key] === before) openedChat[key] = after;
+}
+
+/* A version or a choice the user puts on is the chat's own, also in the moment before the opening pass
+   looks at the chat (index.js linkSync waits after the event that opened it), which then leaves it.
+   put() answers whether it is on; when not, the pass still has its turn. */
+export function asOwnChoice(avatar, put) {
+    const inUse = activeNow().avatar === avatar;
+    if (inUse) noteOpenedChat(freshContext());
+    const seen = inUse ? openedChat?.seen : null;
+    const first = !!seen && !seen.has(avatar);
+    seen?.add(avatar);
+    const on = put();
+    if (first && !on) seen.delete(avatar);
+    return on;
 }
 
 /* What a chat opening puts on, once per opening and persona: the combination last made in that chat
    (chatRemember), else the version linked to its character, else the persona's default version. */
 export function applyLinkedVersion() {
     const ctx = freshContext();
+    // SillyTavern names the chat before its file arrives, and the number comes with the file. The event
+    // that follows asks again.
+    if (characterKey(ctx) && !ctx.chat?.length && !ctx.chatMetadata?.integrity) return;
     const character = noteOpenedChat(ctx);
     if (!character) return;
     const { avatar, ambiguous } = activeNow();
-    if (!avatar || ambiguous || getState()?.avatar !== avatar || openedChat.seen.has(avatar)) return;
+    if (!avatar || ambiguous || getState()?.avatar !== avatar) return;
+    if (openedChat.seen.has(avatar)) {
+        // Chosen while the chat's file was still on its way (asOwnChoice): the file took the place of the
+        // data the choice was kept in.
+        if (!openedChat.opened.has(avatar)) rememberChatCombo(avatar, getPersona(getRoot(), avatar));
+        return;
+    }
     // Seen without a record too: managed later in this chat, it is linked for the next opening.
     openedChat.seen.add(avatar);
     const s = inUseState();
-    if (!s) return;
+    asNoChoice(avatar, () => { if (s) openChatOn(ctx, s, character); });
+}
+
+// Runs put(), whose combination is not the chat's own choice (rememberChatCombo) but what it opened on.
+let choosing = true;
+function asNoChoice(avatar, put) {
+    choosing = false;
+    try {
+        return put();
+    } finally {
+        choosing = true;
+        openedChat?.opened.set(avatar, comboOf(getPersona(getRoot(), avatar)));
+    }
+}
+
+// The same for a delete, a record replaced and their way back, which choose nothing: where nothing was
+// chosen in the chat, that stays so.
+export const asBefore = (avatar, put) => (openedChat?.opened.has(avatar) ? asNoChoice(avatar, put) : put());
+
+const comboOf = persona => ({ picks: { ...persona?.activePicks }, versionId: persona?.activeVersionId ?? null });
+
+function openChatOn(ctx, s, character) {
     const remembered = s.settings?.chatRemember ? keptChatCombo(ctx.chatMetadata, s.avatar) : null;
     const linked = linkedVersion(s.persona, character);
     const version = linked ?? defaultVersion(s.persona);
@@ -1039,17 +1144,9 @@ export function applyLinkedVersion() {
     // An edit waiting in SillyTavern's box is taken in first, where the setting allows; one that cannot be
     // is the user's to settle.
     if (hasDiverged(ctx, s.avatar, s.persona) && autoAbsorbAnnounced()) document.dispatchEvent(new CustomEvent('pm:changed'));
-    openingWrite = true;
-    try {
-        if (remembered && restoreChatCombo(ctx, s, remembered)) return;
-        if (version) applyOpeningVersion(ctx, s, version, linked ? LINK_WORDS : DEFAULT_WORDS);
-    } finally {
-        openingWrite = false;
-    }
+    if (remembered && restoreChatCombo(ctx, s, remembered)) return;
+    if (version) applyOpeningVersion(ctx, s, version, linked ? LINK_WORDS : DEFAULT_WORDS);
 }
-
-// Set while the opening pass writes: what it puts on is not the chat's own choice (rememberChatCombo).
-let openingWrite = false;
 
 const LINK_WORDS = { applied: name => STRINGS.quick.linkApplied(name), held: name => STRINGS.quick.linkHeld(name), stuck: name => STRINGS.quick.linkNotApplicable(name) };
 const DEFAULT_WORDS = { applied: name => STRINGS.quick.defaultApplied(name), held: name => STRINGS.quick.defaultHeld(name), stuck: name => STRINGS.quick.defaultNotApplicable(name) };
@@ -1066,9 +1163,12 @@ function applyOpeningVersion(ctx, s, version, words) {
 
 /* The chat's kept combination put back. Answers false only when it cannot be (a choice it names was
    deleted since): the link or default version is tried then. A combination that is its version's goes
-   on as the version, with its picture; another is put back as picks, its replaced one kept for 직전 구성 복원. */
-function restoreChatCombo(ctx, s, combo) {
-    if (comboIsOn(s.persona, combo)) return true;
+   on as the version; another is put back as picks, its replaced one kept for 직전 구성 복원. */
+function restoreChatCombo(ctx, s, kept) {
+    const combo = completeCombo(s.persona, kept);
+    if (!combo) return false;
+    // Kept without a version, only the picks count: they make the same text under any version's name.
+    if (comboIsOn(s.persona, { ...combo, versionId: combo.versionId ?? s.persona.activeVersionId })) return true;
     const asVersion = comboIsVersion(s.persona, combo);
     const label = describeSelection({ ...s.persona, activePicks: combo.picks, activeVersionId: combo.versionId });
     if (asVersion ? !versionApplicable(s.persona, combo.versionId) : !comboApplicable(s.persona, combo)) return false;
@@ -1083,23 +1183,32 @@ function restoreChatCombo(ctx, s, combo) {
     if (result) {
         if (before) rememberCombo(s.avatar, before);
         notify('info', STRINGS.quick.chatRestored(label));
+        // The picture stays with the version while its choices are changed, so it comes back too.
+        if (combo.versionId) void runBoundImageFromPanel(s.avatar, combo.versionId);
     }
     return true;
 }
 
 /* After every save (state.js onWritten): the combination on, kept in the open chat for the persona in
    use. Only once the opening pass has looked at this chat for it, so the chat just opened never takes
-   the combination of the one before; and not for what that pass puts on itself, so a link or default
+   the combination of the one before; and only from the first choice made there on, so a link or default
    version changed later still reaches chats where nothing was chosen. */
 export function rememberChatCombo(avatar, persona) {
-    if (openingWrite || !persona || !openedChat) return;
+    if (!choosing || !persona || !openedChat) return;
     const ctx = freshContext();
-    if (!ctx || !getState()?.settings?.chatRemember) return;
+    if (!ctx) return;
     const character = characterKey(ctx);
-    if (!character || !sameChat({ id: ctx.chatId, integrity: ctx.chatMetadata?.integrity, character }) || !openedChat.seen.has(avatar)) return;
+    if (!character || !isOpenedChat(ctx, character) || !openedChat.seen.has(avatar)) return;
     const live = activeNow();
     if (live.ambiguous || live.avatar !== avatar) return;
-    if (keepChatCombo(ctx.chatMetadata, avatar, { picks: persona.activePicks ?? {}, versionId: persona.activeVersionId ?? null })) {
+    if (openedChat.opened.has(avatar)) {
+        // An item added or a version deleted since is no choice either: noted as part of what the chat opened on.
+        const still = completeCombo(persona, openedChat.opened.get(avatar)) ?? comboOf(persona);
+        if (comboIsOn(persona, still)) { openedChat.opened.set(avatar, still); return; }
+        openedChat.opened.delete(avatar);
+    }
+    if (!getState()?.settings?.chatRemember) return;
+    if (keepChatCombo(ctx.chatMetadata, avatar, comboOf(persona))) {
         ctx.saveMetadataDebounced?.();
     }
 }
@@ -1113,13 +1222,9 @@ export function runVersionCommand(name) {
     if (!name.trim()) return active();
     const s = inUseState();
     if (!s) { notify('error', getState()?.persona ? STRINGS.common.cannotSaveNow : STRINGS.manager.notAdopted); return active(); }
-    const version = versionNamed(s.persona, name);
+    const version = namedAmong(s.persona.versions ?? [], name, entry => entry?.name);
     if (!version) { notify('error', STRINGS.quick.versionNotFound(name.trim())); return active(); }
-    // A version asked for by name stays, also when the link has yet to look at this chat: it waits a
-    // moment after the event that opened it or switched the persona (index.js linkSync).
-    noteOpenedChat(freshContext());
-    openedChat?.seen.add(s.avatar);
-    applyUnseen(s.avatar, version.id);
+    askedByName(s, () => { applyUnseen(s.avatar, version.id); return s.persona.activeVersionId === version.id; });
     return active();
 }
 
@@ -1143,11 +1248,19 @@ export function runChoiceCommand(itemName, choiceName) {
     if (!s) { notify('error', STRINGS.common.cannotSaveNow); return current(); }
     const variant = namedAmong(s.persona.variants?.[item.id] ?? [], choiceName, choice => choice?.label);
     if (!variant) { notify('error', STRINGS.quick.choiceNotFound(item.name ?? '', String(choiceName).trim())); return current(); }
-    // Chosen by name, it stays, as /pm-version's does (runVersionCommand).
-    noteOpenedChat(freshContext());
-    openedChat?.seen.add(s.avatar);
-    if (s.persona.activePicks?.[item.id] !== variant.id) setPick(s.persona, item.id, variant.id, detail => commit('pick', detail, { avatar: s.avatar }));
+    askedByName(s, () => {
+        if (s.persona.activePicks?.[item.id] !== variant.id) setPick(s.persona, item.id, variant.id, detail => commit('pick', detail, { avatar: s.avatar }));
+        return s.persona.activePicks?.[item.id] === variant.id;
+    });
     return current();
+}
+
+// What a command names is the chat's own choice, also when it was on already and nothing is written.
+// putOn answers whether it is on.
+function askedByName(s, putOn) {
+    if (!asOwnChoice(s.avatar, putOn)) return;
+    openedChat?.opened.delete(s.avatar);
+    rememberChatCombo(s.avatar, s.persona);
 }
 
 /* The per-version image write, shared by both screens; only the messages live in the
@@ -1461,7 +1574,7 @@ async function runSwitch(avatar, name, { closeFirst, quiet, announce }, current)
         return false;
     }
 
-    // The mode argument's allowed values are unknown, so the first attempt omits it.
+    // Without a mode the command looks for the persona, and takes the name as a bare one where it finds none.
     await run(`/${command} ${commandArg(wanted)}`);
     if (await landed()) return finish();
     if (!current()) return false;
@@ -1535,6 +1648,7 @@ function putNameBack(avatar, name, previous) {
     const back = freshContext()?.powerUserSettings?.personas;
     if (back && back[avatar] === name) back[avatar] = previous;
     saveSettings();
+    showInSillyTavern(freshContext(), avatar, activeNow().avatar);
 }
 
 async function applyPersonaNameNow(avatar, name, { toChat = true, quiet = false } = {}) {
@@ -1574,8 +1688,13 @@ async function applyPersonaNameNow(avatar, name, { toChat = true, quiet = false 
     // List scope, or the fallback when /persona-update did nothing: write the map.
     map[avatar] = name;
     saveSettings();
+    const after = freshContext();
+    showInSillyTavern(after, avatar, activeNow().avatar);
     // The list scope stops here: re-selecting would switch the user to this persona.
-    if (!toChat) return { ok: true, reason: 'listed' };
+    if (!toChat) {
+        after.eventSource.emit(after.event_types.PERSONA_RENAMED, { avatarId: avatar, oldName: previous, newName: name });
+        return { ok: true, reason: 'listed' };
+    }
     // No switch for a persona the user has left.
     if (!inUse(avatar)) return { ok: true, reason: 'listed' };
     const landed = await switchPersona(avatar, name, { quiet, announce: false });
@@ -1584,8 +1703,8 @@ async function applyPersonaNameNow(avatar, name, { toChat = true, quiet = false 
     return { ok: false, reason: 'switch-failed' };
 }
 
-/* Automatic per-language name (pickAutoName). Debounced: a rendered message, a settings save and
-   a persona update arrive together, and this ends in a persona switch. */
+/* Automatic per-language name (pickAutoName). Debounced: a chat opening brings
+   several messages and a persona switch at once, and this ends in a persona switch of its own. */
 const autoNameTimer = debounced(() => runAutoName(), 1500);
 // Bumped by cancelAutoName. A run holding an older number has been called off.
 let autoNameGen = 0;
@@ -1623,6 +1742,8 @@ async function runAutoName() {
     const ctx = freshContext();
     // The chat may have been closed during the debounce.
     if (!chatIsOpen(ctx)) return;
+    // A message sent meanwhile: no rename in the middle of its reply.
+    if (ctx.isGenerating?.()) { autoNameTimer.schedule(); return; }
     // Before the chat is read: the language vote walks every message and card.
     if (!autoNameMayApply(s.persona, ctx?.powerUserSettings?.personas?.[s.avatar])) return;
     const lang = conversationLanguage(ctx);
@@ -1776,6 +1897,65 @@ function currentGroup(ctx, s) {
         if (missing.length) box.append(el('div', 'pm-quickbar-note', STRINGS.common.emptyItems(missing.length)));
     }
     return box;
+}
+
+/* SillyTavern's persona locks for the persona in use. A switch alone lasts until the chat is opened
+   again, and with another persona locked there it is taken back without a word, so the group says so.
+   Not drawn on a build without the command. The locks are SillyTavern's, so an unmanaged persona and
+   read-only data keep them. */
+const LOCK_COMMANDS = Object.freeze(['persona-lock']);
+let lockRunning = false;
+
+// The panel's word for a lock: a character lock made in a group chat is the group's.
+const lockKey = (ctx, type) => (type === 'character' && inGroupChat(ctx) ? 'group' : type);
+
+function locksGroup(ctx, s) {
+    // With the name doubled and no surer source, which persona this is stays unknown.
+    const states = s.ambiguous ? null : lockStates(ctx, s.avatar);
+    if (!states || !pickPersonaCommand(ctx?.SlashCommandParser?.commands, LOCK_COMMANDS)) return null;
+    const box = el('div', 'pm-quickbar-group');
+    const line = el('div', 'pm-quickbar-locks');
+    line.setAttribute('role', 'group');
+    line.setAttribute('aria-label', STRINGS.quick.locksAria);
+    line.append(el('span', 'pm-quickbar-lockslabel', STRINGS.quick.headLocks));
+    for (const type of LOCK_TYPES) {
+        const on = states[type] === true;
+        const key = lockKey(ctx, type);
+        const chip = chipButton(STRINGS.quick.lockNames[key], on, () => { void setLock(type, !on); }, states[type] !== null && !lockRunning);
+        chip.dataset.pmLock = type;
+        chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+        chip.title = states[type] === null ? STRINGS.quick.lockNeedsChat : STRINGS.quick.lockTitles[key];
+        line.append(chip);
+    }
+    box.append(line);
+    const next = reopenPersona(ctx);
+    if (next && next.avatar !== s.avatar) {
+        box.append(el('div', 'pm-quickbar-note', STRINGS.quick.lockReopens(
+            personaNames(ctx)[next.avatar] ?? next.avatar, STRINGS.quick.lockReasons[lockKey(ctx, next.type)])));
+    }
+    return box;
+}
+
+// The command works on the persona in use, so a tap on a screen drawn for another one is dropped.
+// SillyTavern says a change itself; only a failure is said here.
+async function setLock(type, on) {
+    if (lockRunning) return;
+    const avatar = panelAvatar;
+    if (activeNow().avatar !== avatar) { notify('error', STRINGS.common.personaChanged); closePanel(); return; }
+    const command = pickPersonaCommand(freshContext()?.SlashCommandParser?.commands, LOCK_COMMANDS);
+    if (!command) return;
+    lockRunning = true;
+    scheduleDraw();
+    const landed = () => lockStates(freshContext(), avatar)?.[type] === on;
+    try {
+        await runCommand(`/${command} type=${type} ${on ? 'on' : 'off'}`);
+    } catch (e) {
+        console.warn(`[${MODULE_NAME}] ${command} failed`, e);
+    } finally {
+        lockRunning = false;
+    }
+    if (!landed()) notify('error', STRINGS.quick.lockFailed);
+    document.dispatchEvent(new CustomEvent('pm:changed'));
 }
 
 /* A folding group whose open state is a stored preference; the override lets a read-only root
@@ -2006,7 +2186,7 @@ function pickFromPanel(sectionId, variantId) {
     // A native picker left open across a redraw can answer for a persona no longer shown.
     if (!pickApplicable(s.persona, sectionId, variantId)) { scheduleDraw(); return; }
     if (s.persona.activePicks?.[sectionId] === variantId) return;
-    if (!setPick(s.persona, sectionId, variantId, detail => commit('pick', detail))) scheduleDraw();
+    if (!asOwnChoice(s.avatar, () => setPick(s.persona, sectionId, variantId, detail => commit('pick', detail)))) scheduleDraw();
 }
 
 /* Version tools: [⋯] opens a row's tools in place, one row at a time, on the persona it was
@@ -2076,17 +2256,33 @@ function undoDeleteFromPanel() {
     scheduleDraw();
 }
 
-// The [삭제 취소] of both screens: the record goes back to what it was before the delete, unless
-// anything else changed it since. write(kind, detail, options) is the screen's commit.
+// What the banner over a way back says, by what the way back is from (manager-pure.js armUndo).
+export function undoWords({ kind, label }) {
+    return kind === 'replace' ? {
+        banner: STRINGS.manager.replacedBanner(label),
+        button: STRINGS.manager.replacedButton,
+        done: STRINGS.manager.replacedDone,
+        stale: STRINGS.manager.replacedStale,
+    } : {
+        banner: STRINGS.manager.undoBanner(label),
+        button: STRINGS.manager.undoButton,
+        done: STRINGS.manager.undoDone,
+        stale: STRINGS.manager.undoStale,
+    };
+}
+
+// The way back of both screens: the record goes back to what it was before the delete, or before a copy
+// or a file took its place, unless anything else changed it since. write(kind, detail, options) is
+// the screen's commit.
 export function takeBackDelete(avatar, persona, write) {
     const entry = peekUndo(avatar);
     if (!entry) return;
     clearUndo(avatar);
-    if (!applyUndo(entry, persona)) { notify('warning', STRINGS.manager.undoStale); return; }
+    const words = undoWords(entry);
+    if (!applyUndo(entry, persona)) { notify('warning', words.stale); return; }
     // A version delete never changed the description, so its undo does not claim to either.
-    if (write('undo-delete', entry.label, entry.kind === 'version' ? { write: false } : {})) {
-        notify('success', STRINGS.manager.undoDone);
-    }
+    const put = () => write(entry.kind === 'replace' ? 'undo-replace' : 'undo-delete', entry.label, entry.kind === 'version' ? { write: false } : {});
+    if (asBefore(avatar, put)) notify('success', words.done);
 }
 
 /* Per-language names. No scope choice, unlike the manager: this panel shows the persona being
@@ -2350,11 +2546,15 @@ export async function deletePersonas(picked, { onStart } = {}) {
     }
 }
 
-// Our record of a persona, with what this session keeps about it: the ways back into the record,
-// which a later 관리 시작 would offer again, and the mark that its picture is backed up, which
-// would leave the next picture written over it without a backup.
+// Our record of a persona, with what this session keeps about it.
 function dropRecord(root, avatar) {
     delete root.personas[avatar];
+    forgetSession(avatar);
+}
+
+// The ways back into a record that is gone, which a later 관리 시작 would offer again, and the mark that
+// its picture is backed up, which would leave the next picture written over it without a backup.
+export function forgetSession(avatar) {
     clearUndo(avatar);
     clearCombo(avatar);
     resetBackupSession(avatar);
@@ -2364,11 +2564,7 @@ function dropRecord(root, avatar) {
 function forgetPersona(avatar) {
     const root = getRoot();
     if (!root || root.readOnly) return;
-    const record = root.personas?.[avatar];
-    if (record?.assetFolderKey) {
-        const retired = Array.isArray(root.retiredFolderKeys) ? root.retiredFolderKeys : [];
-        if (!retired.includes(record.assetFolderKey)) root.retiredFolderKeys = [...retired, record.assetFolderKey];
-    }
+    retireFolderKey(root, root.personas?.[avatar]);
     delete root.lastUsed[avatar];
     dropRecord(root, avatar);
     leaveGroups(root.labels, [avatar]);
@@ -3014,6 +3210,7 @@ function drawPanel() {
             : [() => adoptGroup(s, writable)];
         const builds = [
             ...(shown('current') ? [() => currentGroup(ctx, s)] : []),
+            ...(shown('locks') ? [() => locksGroup(ctx, s)] : []),
             ...middle,
             ...(shown('roster') ? [() => rosterGroup(ctx, s, writable)] : []),
             () => footer(s),

@@ -7,7 +7,7 @@ import {
     listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath, assetClass,
 } from './modules/assets.js';
 import {
-    mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, runVersionCommand, rememberChatCombo,
+    mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, followChatRename, runVersionCommand, rememberChatCombo,
     runChoiceCommand,
 } from './modules/quickbar.js';
 import { STRINGS } from './modules/strings.js';
@@ -18,6 +18,7 @@ import { syncGreetingInContext } from './modules/greeting.js';
 import {
     renameCharacterLinks, forgetCharacterLinks, registerVersionCommand, unregisterVersionCommand, registerChoiceCommand, namedAmong,
 } from './modules/version-link.js';
+import { lockSignature } from './modules/persona-lock.js';
 import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
 
 const listeners = [];
@@ -331,6 +332,22 @@ const linkSync = debounced(() => applyLinkedVersion(), 250);
 // The chat took a name no persona event tells of (quickbar.js runSwitch).
 const onChatName = () => greetingSync.schedule();
 
+/* A persona picture changed by SillyTavern itself: which picture the avatar file holds is no longer
+   known, so the next version writes its own again. */
+function forgetWrittenPicture(avatar) {
+    const root = getState()?.root;
+    const persona = root && !root.readOnly && avatar ? root.personas?.[avatar] : null;
+    if (!persona?.avatarWritten) return;
+    persona.avatarWritten = null;
+    saveSettings();
+}
+
+// Its own picture control sends no event of the change (personas.js changeUserAvatar).
+const onPicturePicked = event => {
+    if (event.target?.id !== 'avatar_upload_file' || !event.target.files?.length) return;
+    forgetWrittenPicture(document.getElementById('avatar_upload_overwrite')?.value);
+};
+
 /* SillyTavern's persona box saves and emits PERSONA_UPDATED on every keystroke
    (onPersonaDescriptionInput), so an edit there is taken in after a pause, not per key. */
 const absorb = debounced(() => {
@@ -401,7 +418,7 @@ async function init() {
         const pu = ctx?.powerUserSettings ?? {};
         const s = getState();
         const view = [s?.avatar ?? null, s?.source ?? null, !!s?.ambiguous, !!s?.readOnly,
-            s?.persona ?? null, s?.root ?? null, ctx?.name1, pu.persona_description, pu.default_persona];
+            s?.persona ?? null, s?.root ?? null, ctx?.name1, pu.persona_description, lockSignature(ctx, s?.avatar)];
         const descriptors = pu.persona_descriptions ?? {};
         for (const [avatar, name] of Object.entries(pu.personas ?? {})) {
             const d = descriptors[avatar];
@@ -419,6 +436,8 @@ async function init() {
         const avatar = getState()?.avatar ?? null;
         if (avatar !== lastAvatar) {
             lastAvatar = avatar;
+            // The persona switched to inside an open chat has its own name in the chat's language.
+            scheduleAutoName();
             // Repaint first: the listing is a slow round trip nothing on pm:changed reads.
             document.dispatchEvent(new CustomEvent('pm:changed'));
             const listing = refreshAssets().then(() => {
@@ -449,8 +468,14 @@ async function init() {
     on('SETTINGS_UPDATED', () => onPersona('settings'));
     on('PERSONA_UPDATED', onPersona, EVENT_HOLD_MS);
     on('PERSONA_RENAMED', onPersona, EVENT_HOLD_MS);
-    on('PERSONA_CREATED', onPersona, EVENT_HOLD_MS);
+    on('PERSONA_CREATED', async created => {
+        // A character turned into a persona again overwrites the picture of the one it made before.
+        forgetWrittenPicture(created?.avatarId);
+        await onPersona();
+    }, EVENT_HOLD_MS);
     on('PERSONA_DELETED', onPersona, EVENT_HOLD_MS);
+    // Newer builds only. Without it the next SETTINGS_UPDATED shows a character or default lock.
+    if (early?.event_types?.PERSONA_LOCK_CHANGED) on('PERSONA_LOCK_CHANGED', () => onPersona('settings'));
     on('CHAT_CHANGED', async () => {
         // Outside any render loop, so failed listings (cached as empty) are retried here.
         folders.clear();
@@ -464,7 +489,12 @@ async function init() {
     on('CHARACTER_RENAMED', (before, after) => {
         const root = getState()?.root;
         if (root && !root.readOnly && renameCharacterLinks(root, before, after)) saveSettings();
+        followChatRename('character', before, after);
     });
+    // Newer builds only. It comes once the renamed chat is loaded again, with file names.
+    if (early?.event_types?.CHAT_RENAMED) {
+        on('CHAT_RENAMED', renamed => followChatRename('id', String(renamed?.oldFileName ?? '').replace(/\.jsonl$/, ''), freshContext()?.chatId));
+    }
     on('CHARACTER_DELETED', deleted => {
         const root = getState()?.root;
         if (root && !root.readOnly && forgetCharacterLinks(root, deleted?.character?.avatar)) saveSettings();
@@ -483,6 +513,7 @@ async function init() {
     });
     document.addEventListener('pm:assets-changed', onAssetsChanged);
     document.addEventListener('pm:chat-name', onChatName);
+    document.addEventListener('change', onPicturePicked, true);
     document.addEventListener('pm:changed', restyleImages);
 
     await initPrecise();
@@ -514,6 +545,7 @@ function destroy() {
     stopChatObserver();
     document.removeEventListener('pm:assets-changed', onAssetsChanged);
     document.removeEventListener('pm:chat-name', onChatName);
+    document.removeEventListener('change', onPicturePicked, true);
     document.removeEventListener('pm:changed', restyleImages);
     unmountQuickbar();
     unmountManager();

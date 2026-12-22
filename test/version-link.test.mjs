@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     characterKey, characterName, linkedCharacters, linkedVersion, linkCharacter, unlinkCharacter, renameCharacterLinks,
-    versionNamed, registerVersionCommand, unregisterVersionCommand,
+    namedAmong, registerVersionCommand, unregisterVersionCommand,
 } from '../modules/version-link.js';
 import { duplicatePersona, duplicateVersionIn } from '../modules/manager-pure.js';
 
@@ -61,6 +61,7 @@ test('a duplicated version is not linked; a duplicated persona keeps links of it
 
 test('a typed name: exact first, then any case when only one fits', () => {
     const p = persona();
+    const versionNamed = (of, name) => namedAmong(of.versions, name, version => version.name);
     assert.equal(versionNamed(p, ' Night ').id, 'v2');
     assert.equal(versionNamed(p, 'day').id, 'v1');
     p.versions.push({ id: 'v3', name: 'DAY' });

@@ -77,6 +77,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // The quick panel's parts, each hidden from the drawer (quickbar-pure.js QUICK_GROUP_KEYS,
     // QUICK_FOOT_KEYS). 관리 시작 and [관리자] have no switch: they always show.
     quickShowCurrent: true,
+    quickShowLocks: true,
     quickShowVersion: true,
     quickShowPicks: true,
     quickShowNames: true,
@@ -374,32 +375,24 @@ export function getPersona(root, avatarId) {
 }
 
 /* What an imported file cannot know about the server, taken from the live root for personas in
-   both: the avatar backup's record and the picture folder's key. A persona the file leaves out
-   gets nothing. The folders retired since (assets.js resolveFolderKey) join the file's, as their
-   pictures are still on the server: a later persona of the same file name would get them back.
-   Answers how many records were filled. */
+   both: the avatar backup's record, the picture folder's key and which picture the avatar file holds.
+   The last is never the file's: a version whose picture it names as written would not be written
+   again. A persona the file leaves out gets nothing. The folders retired since (assets.js
+   resolveFolderKey) join the file's, as their pictures are still on the server: a later persona of
+   the same file name would get them back. */
 export function carryServerFacts(imported, live) {
     const retired = [imported?.retiredFolderKeys, live?.retiredFolderKeys]
         .flatMap(list => (Array.isArray(list) ? list : []))
         .filter(key => typeof key === 'string');
     if (imported && typeof imported === 'object' && retired.length) imported.retiredFolderKeys = [...new Set(retired)];
-    let carried = 0;
     for (const [avatarId, persona] of Object.entries(imported?.personas ?? {})) {
         if (!persona || typeof persona !== 'object') continue;
         const kept = Object.hasOwn(live?.personas ?? {}, avatarId) ? live.personas[avatarId] : null;
+        persona.avatarWritten = typeof kept?.avatarWritten === 'string' ? kept.avatarWritten : null;
         if (!kept || typeof kept !== 'object') continue;
-        let filled = false;
-        if (!persona.avatarBackup && kept.avatarBackup) {
-            persona.avatarBackup = structuredClone(kept.avatarBackup);
-            filled = true;
-        }
-        if (!persona.assetFolderKey && kept.assetFolderKey) {
-            persona.assetFolderKey = kept.assetFolderKey;
-            filled = true;
-        }
-        if (filled) carried += 1;
+        if (!persona.avatarBackup && kept.avatarBackup) persona.avatarBackup = structuredClone(kept.avatarBackup);
+        if (!persona.assetFolderKey && kept.assetFolderKey) persona.assetFolderKey = kept.assetFolderKey;
     }
-    return carried;
 }
 
 export function findVersion(persona, versionId) {
@@ -459,6 +452,15 @@ export function isEmptyPersona(p) {
     return true;
 }
 
+// A record's picture folder keeps its pictures on the server when the record goes, so a later persona of
+// the same file name is given another (assets.js resolveFolderKey).
+export function retireFolderKey(root, record) {
+    const key = record?.assetFolderKey;
+    if (typeof key !== 'string' || !key) return;
+    const retired = Array.isArray(root.retiredFolderKeys) ? root.retiredFolderKeys : [];
+    if (!retired.includes(key)) root.retiredFolderKeys = [...retired, key];
+}
+
 export function pruneEmpty(root) {
     const removed = [];
     for (const [avatarId, p] of Object.entries(root.personas ?? {})) {
@@ -476,6 +478,7 @@ export function pruneUnlisted(root, listed) {
     const known = new Set(names);
     const removed = Object.keys(root.personas ?? {}).filter(avatarId => !known.has(avatarId));
     for (const avatarId of removed) {
+        retireFolderKey(root, root.personas[avatarId]);
         delete root.personas[avatarId];
         if (root.lastUsed) delete root.lastUsed[avatarId];
     }

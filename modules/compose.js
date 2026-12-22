@@ -52,7 +52,7 @@ const fill = (pattern, name) => String(pattern ?? '').split('{name}').join(name)
 /* Items printed without a title line: an own-format preamble or the whole-text item. Bare only
    while no filled item is printed above (joinBlocks): under another item's title its text would
    read as that item's, and the edit made in SillyTavern's box could not be divided. */
-export function untitledIds(persona) {
+function untitledIds(persona) {
     return new Set((persona?.sections ?? []).filter(section => section?.untitled === true).map(section => section.id));
 }
 
@@ -380,9 +380,9 @@ export function saysTheSame(persona, text) {
 }
 
 /* Whether the full-text screen's joined view can be divided back: every block after the first
-   needs a title line to be found by. */
-export function fullTextSplittable(persona, blocks) {
-    const bare = bareIds(persona, blocks);
+   needs a title line to be found by. texts as in bareIds. */
+export function fullTextSplittable(persona, blocks, texts) {
+    const bare = bareIds(persona, blocks, texts);
     return (blocks ?? []).every((block, index) => index === 0
         || (!bare.has(block?.sectionId) && !!headingLine(persona?.headingFormat, block?.sectionName ?? '', persona?.headingTemplate)));
 }
@@ -401,14 +401,18 @@ export function bareIds(persona, blocks, texts) {
     return out;
 }
 
+/* The text the joined view is typed in. An untitled item below others has its title here whatever is
+   filled above it: those bodies are emptied and typed back in the same box, and the item stays its
+   own only by that line. The prompt still leaves it out (joinBlocks). */
+export function joinedText(persona, blocks, texts) {
+    return joinBlocks(persona, joinedParts(persona, blocks, texts, 1));
+}
+
 /* The joined view, edited, divided back into its blocks (buildReplaceBlocks', empty bodies
    included). current holds the working texts the view was joined from. Untouched blocks keep their
    text. Answers { ok: true, texts } or { ok: false, reason, name } (divide). */
 export function splitFullText(persona, blocks, text, current) {
-    const bare = bareIds(persona, blocks, current);
-    const items = (blocks ?? []).map((block, index) => divisible(persona,
-        { id: block?.sectionId, name: block?.sectionName, untitled: bare.has(block?.sectionId) },
-        typeof current?.[index] === 'string' ? current[index] : block?.text));
+    const items = joinedParts(persona, blocks, current, 1).map(part => divisible(persona, part, part.text));
     // Everything cleared, titles included: every item is emptied.
     if (!String(text ?? '').trim()) return { ok: true, texts: items.map(() => '') };
     const { ok, texts, reason, name } = divide(items, text);
@@ -431,13 +435,18 @@ export function composePicked(persona, picks) {
 // Composition over an editing screen's unsaved working copies: blocks from
 // buildReplaceBlocks, texts index-aligned (missing = stored text).
 export function composeFrom(persona, blocks, texts) {
+    return joinBlocks(persona, joinedParts(persona, blocks, texts));
+}
+
+// bareWithin: how many of the first blocks may be without a title.
+function joinedParts(persona, blocks, texts, bareWithin = Infinity) {
     const untitled = untitledIds(persona);
-    const parts = (blocks ?? []).map((block, index) => ({
+    return (blocks ?? []).map((block, index) => ({
+        id: block?.sectionId,
         name: block?.sectionName ?? '',
         text: typeof texts?.[index] === 'string' ? texts[index] : (block?.text ?? ''),
-        untitled: untitled.has(block?.sectionId),
+        untitled: index < bareWithin && untitled.has(block?.sectionId),
     }));
-    return joinBlocks(persona, parts);
 }
 
 function ensureDescriptor(pu, avatarId, activeAvatar) {
@@ -469,9 +478,6 @@ export function writeDescription(ctx, avatarId, persona, activeAvatar) {
 
     ctx.saveSettingsDebounced();
     ctx.eventSource.emit(ctx.event_types.PERSONA_UPDATED, avatarId);
-
-    const box = typeof document !== 'undefined' ? document.getElementById('persona_description') : null;
-    if (box && avatarId === activeAvatar) box.value = result.text;
 
     return result;
 }

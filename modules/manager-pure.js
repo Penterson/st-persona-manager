@@ -40,19 +40,15 @@ export function removeSection(persona, sectionId, now) {
 
 /* Removes several sections at once, each as removeSection does. Removing every one first
    adds an empty section (picked in every version), since a persona keeps at least one.
-   Returns { gone: [removeSection results], added: name | null }. */
+   Returns the removeSection results. */
 export function removeSections(persona, sectionIds, makeIdFn, now) {
     const wanted = new Set(sectionIds ?? []);
     const targets = (persona?.sections ?? []).filter(section => wanted.has(section.id)).map(section => section.id);
-    if (!targets.length) return { gone: [], added: null };
-    let added = null;
-    if (targets.length === persona.sections.length) {
-        added = STRINGS.manager.emptyItemName;
-        const { sectionId, variantId } = appendSection(persona, { name: added }, makeIdFn, '', now);
+    if (targets.length && targets.length === persona.sections.length) {
+        const { sectionId, variantId } = appendSection(persona, { name: STRINGS.manager.emptyItemName }, makeIdFn, '', now);
         pickInEveryVersion(persona, sectionId, variantId);
     }
-    const gone = targets.map(id => removeSection(persona, id, now)).filter(Boolean);
-    return { gone, added };
+    return targets.map(id => removeSection(persona, id, now)).filter(Boolean);
 }
 
 // Moves the entry with this id by delta places. Returns whether it moved: a step past
@@ -224,6 +220,25 @@ export function setPick(persona, sectionId, variantId, write) {
     return false;
 }
 
+/* An item left out of the prompt is one whose live choice has no text: it composes to nothing, title
+   included. A choice like any other, so versions, /pm-choice and the quick panel carry it. */
+export function isLeftOut(persona, sectionId) {
+    const live = liveVariant(persona, { id: sectionId });
+    return !!live && isBlank(live.text);
+}
+
+// The choice that leaves the item out: its first blank one, else a new one named label. Answers
+// { id, created }, or null for an item that is gone. The pick itself is the caller's.
+export function blankChoice(persona, sectionId, label, makeIdFn, now) {
+    const variants = persona?.variants?.[sectionId];
+    if (!Array.isArray(variants)) return null;
+    const blank = variants.find(variant => isBlank(variant.text));
+    if (blank) return { id: blank.id, created: false };
+    const id = makeId(makeIdFn);
+    variants.push({ id, label, text: '', updatedAt: now });
+    return { id, created: true };
+}
+
 // Points the live picks at the version's and asks write() to store them. A refused write puts the
 // previous picks back, or the version would show as applied over the old prompt and go out with the
 // next save. Answers whether the write was accepted.
@@ -274,12 +289,8 @@ export function draftKey(avatarId, sectionId, variantId) {
     return JSON.stringify([avatarId ?? null, sectionId ?? null, variantId ?? null]);
 }
 
-// null or undefined text clears the slot.
 export function putDraft(avatarId, sectionId, variantId, text) {
-    const key = draftKey(avatarId, sectionId, variantId);
-    if (text === undefined || text === null) { drafts.delete(key); return false; }
-    drafts.set(key, String(text));
-    return true;
+    drafts.set(draftKey(avatarId, sectionId, variantId), text);
 }
 
 // Reads without consuming, for the draw path: the next redraw must still find it.
@@ -288,13 +299,9 @@ export function peekDraft(avatarId, sectionId, variantId) {
     return drafts.has(key) ? drafts.get(key) : null;
 }
 
-// Reads and clears, once the text is stored, so an already saved edit is never restored.
-export function takeDraft(avatarId, sectionId, variantId) {
-    const key = draftKey(avatarId, sectionId, variantId);
-    if (!drafts.has(key)) return null;
-    const text = drafts.get(key);
-    drafts.delete(key);
-    return text;
+// Once the text is stored, so an already saved edit is never restored.
+export function dropDraft(avatarId, sectionId, variantId) {
+    drafts.delete(draftKey(avatarId, sectionId, variantId));
 }
 
 export function clearDrafts() { drafts.clear(); }
@@ -352,6 +359,14 @@ export function peekUndo(avatar, persona) {
     return persona === undefined || undoShape(persona) === undoSlot.after ? undoSlot : null;
 }
 
+// change() is one of ours, made behind the save's back like UNDO_LIVE_KEYS: a way back good before it stays good.
+export function keepingUndo(avatar, persona, change) {
+    const good = peekUndo(avatar, persona);
+    const result = change();
+    if (good) good.after = undoShape(persona);
+    return result;
+}
+
 // No argument empties the slot whoever it belongs to.
 export function clearUndo(avatar) {
     if (avatar === undefined || undoSlot?.avatar === avatar) undoSlot = null;
@@ -404,17 +419,15 @@ export function previewText(text, max = PREVIEW_CHARS) {
 }
 
 // Variants grouped by section, snapshots newest first, each keeping its storage index (what
-// history.js restore() takes). previewFor limits the costly previews: omit it for all, pass a
-// variantId for that variant's only, or null for counts alone.
+// history.js restore() takes). previewFor names the variant whose snapshots are listed, as their
+// previews are costly; null for counts alone.
 export function historyView(persona, previewFor) {
     const history = persona?.history ?? {};
-    const everything = previewFor === undefined;
     const groups = [];
     for (const section of persona?.sections ?? []) {
         const variants = (persona?.variants?.[section.id] ?? []).map(variant => {
             const list = history[variant.id] ?? [];
-            const wanted = everything || previewFor === variant.id;
-            const snapshots = wanted ? list.map((entry, index) => ({
+            const snapshots = previewFor === variant.id ? list.map((entry, index) => ({
                 index,
                 at: entry?.at ?? 0,
                 preview: previewText(entry?.text),
@@ -453,17 +466,25 @@ export function serializeRoot(root) {
     return JSON.stringify(root ?? {}, null, 2);
 }
 
+function parseJson(text) {
+    try {
+        return { ok: true, value: JSON.parse(String(text ?? '')) };
+    } catch (e) {
+        return { ok: false, message: STRINGS.settings.importNotJson(String(e?.message ?? e)) };
+    }
+}
 
 // The only gate before an imported file replaces everything stored. Writes nothing: returns
 // { ok: true, root } to install, or { ok: false, message } with the sentence to show.
 export function parseImportedRoot(text) {
-    let parsed;
-    try {
-        parsed = JSON.parse(String(text ?? ''));
-    } catch (e) {
-        return { ok: false, message: STRINGS.settings.importNotJson(String(e?.message ?? e)) };
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const read = parseJson(text);
+    return read.ok ? checkRoot(read.value) : read;
+}
+
+function checkRoot(parsed) {
+    /* Without personas it is some other JSON (a character card, a chat, one persona's file), which
+       migrate would fill up to an empty root: the import would then delete every record. */
+    if (!isPlainObject(parsed) || !Object.hasOwn(parsed, 'personas')) {
         return { ok: false, message: STRINGS.settings.importNotShape };
     }
     // An array container would take named keys in memory and lose them all on save.
@@ -497,6 +518,46 @@ export function parseImportedRoot(text) {
         if (typeof entry.id !== 'string' || !entry.id) entry.id = makeId();
     }
     return { ok: true, root };
+}
+
+/* One persona as a file */
+
+const PERSONA_FILE = 'persona-manager-persona';
+// The persona every SillyTavern comes with: its file name says nothing of whose it is.
+const EVERYONES_AVATAR = 'user-default.png';
+// Left out of the file: old texts and the change log, which are the owner's alone, and what
+// describes this server's picture folder and SillyTavern's last write.
+const PERSONA_FILE_SKIPS = new Set(['history', 'log', 'assetFolderKey', 'avatarBackup', 'avatarWritten', 'avatarCycle', 'composedSig', 'absorbHoldSig']);
+
+export function serializePersona(persona, avatar, name) {
+    const record = Object.fromEntries(Object.entries(persona ?? {}).filter(([key]) => !PERSONA_FILE_SKIPS.has(key)));
+    return serializeRoot({ format: PERSONA_FILE, schemaVersion: SCHEMA_VERSION, name, avatar, persona: record });
+}
+
+/* What a file holds for the persona avatar: a file serializePersona wrote, or that persona's record
+   in a full settings export. live is the persona's record now, or null. Answers { ok: true, record, name,
+   own }, own for a record that came from this same persona, or { ok: false, message }. */
+export function parsePersonaFile(text, avatar, live) {
+    const read = parseJson(text);
+    if (!read.ok) return read;
+    const file = read.value;
+    const single = isPlainObject(file) && file.format === PERSONA_FILE;
+    if (!single && !isPlainObject(file?.personas)) return { ok: false, message: STRINGS.manager.personaFileNotShape };
+    if (!single && !Object.hasOwn(file.personas, avatar)) return { ok: false, message: STRINGS.manager.personaFileNotListed };
+    const checked = checkRoot({ schemaVersion: file.schemaVersion, personas: { [avatar]: single ? file.persona : file.personas[avatar] } });
+    if (!checked.ok) return checked;
+    const record = checked.root.personas[avatar];
+    if (!record.sections.length) return { ok: false, message: STRINGS.manager.personaFileNoItems };
+    const items = new Set((live?.sections ?? []).map(section => section?.id));
+    const own = !single || (file.avatar === avatar
+        && (avatar !== EVERYONES_AVATAR || record.sections.some(section => items.has(section.id))));
+    return { ok: true, record, name: single ? String(file.name ?? '') : '', own };
+}
+
+/* Puts a read file in the persona's place. Its own record comes back as it was, ids and the pictures
+   bound to its versions included; another persona's is copied as copyPersonaOnto copies one. */
+export function importPersonaOnto(root, destAvatar, { record, own }, makeIdFn, now, detail) {
+    return putRecord(root, destAvatar, own ? record : duplicatePersona(record, makeIdFn), 'persona-import', detail, now);
 }
 
 /* Revise into a new version */
@@ -584,23 +645,30 @@ export function copyPersonaOnto(root, sourceAvatar, destAvatar, makeIdFn, now, d
     if (!sourceAvatar || !destAvatar || sourceAvatar === destAvatar) return null;
     const source = root.personas[sourceAvatar];
     if (!source) return null;
-    const copy = duplicatePersona(source, makeIdFn);
+    return putRecord(root, destAvatar, duplicatePersona(source, makeIdFn), 'persona-copy', detail, now);
+}
+
+// The shared end of a copy and a file import: copy becomes destAvatar's record, and is answered.
+function putRecord(root, destAvatar, copy, kind, detail, now) {
     if (!copy) return null;
     // The destination keeps what describes its own pictures (folder, avatar backup, written
     // asset, message avatars from that folder): the copy replaces the text, not the images.
     const dest = root.personas[destAvatar];
+    // Never the file's: a picture it names as written would not be written again (store.js carryServerFacts).
+    copy.avatarWritten = typeof dest?.avatarWritten === 'string' ? dest.avatarWritten : null;
     if (dest && typeof dest === 'object') {
         if (dest.assetFolderKey) copy.assetFolderKey = dest.assetFolderKey;
         if (dest.avatarBackup) copy.avatarBackup = dest.avatarBackup;
-        if (typeof dest.avatarWritten === 'string') copy.avatarWritten = dest.avatarWritten;
+        delete copy.avatarCycle;
         if (dest.avatarCycle && typeof dest.avatarCycle === 'object') copy.avatarCycle = structuredClone(dest.avatarCycle);
     }
     // And its per-language names: copied, auto naming would rename it to the source's name, which
     // the source could never take back (names are unique).
     copy.names = dest && typeof dest === 'object' && dest.names && typeof dest.names === 'object'
         ? { ...dest.names } : {};
-    // Logged on the copy: nothing happened to the source.
-    addLog(copy, 'persona-copy', detail ?? '', now);
+    // Its change log goes on, with this as the next line: nothing happened to the source.
+    copy.log = Array.isArray(dest?.log) ? [...dest.log] : [];
+    addLog(copy, kind, detail ?? '', now);
     root.personas[destAvatar] = copy;
     return copy;
 }
@@ -793,10 +861,10 @@ export function setLocalName(persona, lang, name) {
     return true;
 }
 
-// The name to show for a language, falling back to the one SillyTavern knows.
-export function localName(persona, lang, fallback) {
+// The name registered for a language, or ''.
+export function localName(persona, lang) {
     const stored = persona?.names?.[lang];
-    return (typeof stored === 'string' && stored.trim()) ? stored : (fallback ?? '');
+    return (typeof stored === 'string' && stored.trim()) ? stored : '';
 }
 
 // Size of a text in characters (code points: .length would count an emoji as two) and bytes. Its

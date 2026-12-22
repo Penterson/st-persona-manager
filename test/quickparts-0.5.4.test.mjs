@@ -10,7 +10,7 @@ import { STRINGS } from '../modules/strings.js';
 const ALL_KEYS = [...Object.values(QUICK_GROUP_KEYS), ...Object.values(QUICK_FOOT_KEYS)];
 
 test('every part has a setting that starts on, a name in the drawer, and refuses a non-boolean', () => {
-    assert.equal(ALL_KEYS.length, 11);
+    assert.equal(ALL_KEYS.length, 12);
     assert.equal(new Set(ALL_KEYS).size, ALL_KEYS.length, 'no two parts share a setting');
     for (const key of ALL_KEYS) {
         assert.equal(DEFAULT_SETTINGS[key], true, `${key} starts on, so nothing changes on update`);

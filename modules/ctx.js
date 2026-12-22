@@ -80,13 +80,14 @@ export async function loadPreciseApi() {
     return null;
 }
 
-/* The import-free route: the tile SillyTavern marks current in #user_avatar_block. The marker
-   class is unverified, so a marker counts only when it matches exactly one tile. */
+/* The import-free route: the tile SillyTavern marks current in #user_avatar_block. The class has
+   changed between versions, so a marker counts only when it matches exactly one persona. */
 const SELECTED_MARKERS = Object.freeze([
     '.selected', '.is-selected', '.active', '[data-selected="true"]', '[aria-selected="true"]',
 ]);
 
-// SillyTavern's persona tiles, or null when the list is not on the page.
+// SillyTavern's persona tiles, or null when the list is not on the page. A tile and the picture in it
+// both carry the persona's file name.
 function avatarTiles(doc) {
     const block = doc?.getElementById?.('user_avatar_block');
     if (!block?.querySelectorAll) return null;
@@ -102,11 +103,34 @@ export function selectedAvatarFromDom(doc) {
             // The mark can sit on the tile itself or on something wrapping it.
             hits = items.filter(node => node.matches?.(marker) || node.closest?.(marker));
         } catch { continue; }
-        if (hits.length !== 1) continue;
-        const id = hits[0].getAttribute?.('data-avatar-id');
-        if (typeof id === 'string' && id) return id;
+        const ids = new Set(hits.map(avatarIdOf));
+        const [id] = ids;
+        if (ids.size === 1 && id) return id;
     }
     return null;
+}
+
+const avatarIdOf = node => node.getAttribute?.('data-avatar-id') ?? '';
+
+/* SillyTavern redraws its persona screen for changes made there and on a switch, so a change of ours is
+   shown on it here: for the persona in use the description box and the controls under it (api: its
+   personas.js, see loadPreciseApi), and the persona's own tile in the list. */
+export function paintPersonaScreen(doc, ctx, avatarId, { active, api }) {
+    const pu = ctx?.powerUserSettings;
+    if (!pu || !doc) return;
+    if (active) {
+        const box = doc.getElementById?.('persona_description');
+        if (box) box.value = pu.persona_description ?? '';
+        if (typeof api?.setPersonaDescription === 'function') api.setPersonaDescription();
+    }
+    const tile = avatarTiles(doc)?.find(node => avatarIdOf(node) === avatarId && node.querySelector?.('.ch_name'));
+    if (!tile) return;
+    tile.querySelector('.ch_name').textContent = pu.personas?.[avatarId] ?? '';
+    const text = pu.persona_descriptions?.[avatarId]?.description ?? '';
+    const line = tile.querySelector('.ch_description');
+    if (!line) return;
+    line.textContent = text || (doc.getElementById('user_avatar_block').getAttribute('no_desc_text') ?? '');
+    line.classList.toggle('text_muted', !text);
 }
 
 /* Settings diagnostics (phones have no console): the tiles' class names show which marker
@@ -119,5 +143,5 @@ export function avatarBlockReport(doc) {
         const name = String(node.className ?? '').trim();
         if (name && !classes.includes(name)) classes.push(name);
     }
-    return { found: true, count: items.length, classes };
+    return { found: true, count: new Set(items.map(avatarIdOf)).size, classes };
 }

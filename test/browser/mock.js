@@ -12,6 +12,7 @@
         PERSONA_DELETED: 'persona_deleted', CHAT_CHANGED: 'chat_changed', USER_MESSAGE_RENDERED: 'user_message_rendered',
         CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated',
         MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent', CHARACTER_RENAMED: 'character_renamed', CHARACTER_DELETED: 'characterDeleted',
+        PERSONA_LOCK_CHANGED: 'persona_lock_changed', CHAT_RENAMED: 'chat_renamed',
     };
     const characters = [{
         name: 'Char', avatar: 'char.png', description: 'A friendly guide who lives by the park.',
@@ -44,7 +45,7 @@
     ];
     let name1 = 'Alice';
     const macros = {};
-    const slashCommands = window.__slashCommands = { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {} };
+    const slashCommands = window.__slashCommands = { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {}, 'persona-lock': {} };
     const popupAnswers = window.__popupAnswers = [];
     const saveCalls = window.__saveCalls = [];
     const slash = window.__slash = [];
@@ -123,6 +124,26 @@
             if (inUse) name1 = name;
             return;
         }
+        if (command === 'persona-lock') {
+            // lockPersonaCallback for on and off: the persona in use, announced after the change.
+            // window.__lockFail: a build whose command does nothing.
+            const avatar = activeAvatar();
+            const type = args.type ?? 'chat';
+            const on = value === 'on';
+            if (window.__lockFail || !avatar) return;
+            if (type === 'chat') { if (on) chatMetadata.persona = avatar; else delete chatMetadata.persona; }
+            if (type === 'default') { if (on) powerUserSettings.default_persona = avatar; else delete powerUserSettings.default_persona; }
+            if (type === 'character') {
+                const same = entry => entry.type === 'character' && entry.id === 'char.png';
+                // One persona to a character, SillyTavern's own default.
+                for (const [key, descriptor] of Object.entries(powerUserSettings.persona_descriptions)) {
+                    if (on || key === avatar) descriptor.connections = (descriptor.connections ?? []).filter(entry => !same(entry));
+                }
+                if (on) (powerUserSettings.persona_descriptions[avatar].connections ??= []).push({ type: 'character', id: 'char.png' });
+            }
+            await eventSource.emit(event_types.PERSONA_LOCK_CHANGED, { type });
+            return;
+        }
         if (command === 'persona-duplicate') {
             // On request only, as the tour's lock checks need a duplicate that makes nothing.
             // duplicatePersona copies the persona persona= names, else the one in use, under the
@@ -179,7 +200,7 @@
     };
     // The home screen on request (window.__homeScreen): no character, the neutral assistant's name.
     const ctxOf = () => ({
-        eventSource, event_types, powerUserSettings, extensionSettings, chat, name1,
+        eventSource, event_types, isGenerating: () => !!window.__generating, powerUserSettings, extensionSettings, chat, name1,
         name2: window.__homeScreen ? 'Assistant' : 'Char',
         characters, characterId: window.__homeScreen ? undefined : 0, chatId: window.__chatId ?? 'Char - 2026-12-06',
         chatMetadata,

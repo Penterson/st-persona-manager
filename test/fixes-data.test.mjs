@@ -266,20 +266,21 @@ test('a two-character query has no typo tier', () => {
 test('an import keeps the avatar backup record and folder key of personas in both roots', () => {
     const backup = { label: 'pm-backup-1', at: 1 };
     const live = { personas: {
-        'a.png': { avatarBackup: backup, assetFolderKey: 'persona_hash' },
+        'a.png': { avatarBackup: backup, assetFolderKey: 'persona_hash', avatarWritten: 'now' },
         'b.png': { avatarBackup: { label: 'pm-backup-2', at: 2 }, assetFolderKey: 'live_b' },
         'c.png': { avatarBackup: { label: 'pm-backup-3', at: 3 }, assetFolderKey: null },
     } };
     const imported = { personas: {
-        'a.png': { avatarBackup: null, assetFolderKey: null },
-        'b.png': { avatarBackup: { label: 'pm-backup-0', at: 0 }, assetFolderKey: 'file_b' },
-        'new.png': { avatarBackup: null, assetFolderKey: null },
+        'a.png': { avatarBackup: null, assetFolderKey: null, avatarWritten: 'then' },
+        'b.png': { avatarBackup: { label: 'pm-backup-0', at: 0 }, assetFolderKey: 'file_b', avatarWritten: 'then' },
+        'new.png': { avatarBackup: null, assetFolderKey: null, avatarWritten: 'then' },
     } };
-    assert.equal(carryServerFacts(imported, live), 1);
-    assert.deepEqual(imported.personas['a.png'], { avatarBackup: backup, assetFolderKey: 'persona_hash' });
+    carryServerFacts(imported, live);
+    // Which picture is on the avatar is never the file's to say.
+    assert.deepEqual(imported.personas['a.png'], { avatarBackup: backup, assetFolderKey: 'persona_hash', avatarWritten: 'now' });
     assert.notEqual(imported.personas['a.png'].avatarBackup, backup);
     // The file's own values win, and a persona it leaves out is not brought back.
-    assert.deepEqual(imported.personas['b.png'], { avatarBackup: { label: 'pm-backup-0', at: 0 }, assetFolderKey: 'file_b' });
-    assert.deepEqual(imported.personas['new.png'], { avatarBackup: null, assetFolderKey: null });
+    assert.deepEqual(imported.personas['b.png'], { avatarBackup: { label: 'pm-backup-0', at: 0 }, assetFolderKey: 'file_b', avatarWritten: null });
+    assert.deepEqual(imported.personas['new.png'], { avatarBackup: null, assetFolderKey: null, avatarWritten: null });
     assert.equal(Object.hasOwn(imported.personas, 'c.png'), false);
 });
