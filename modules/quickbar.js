@@ -1130,6 +1130,10 @@ function asNoChoice(avatar, put) {
     }
 }
 
+// The same for a delete, a record replaced and their way back, which choose nothing: where nothing was
+// chosen in the chat, that stays so.
+export const asBefore = (avatar, put) => (openedChat?.opened.has(avatar) ? asNoChoice(avatar, put) : put());
+
 const comboOf = persona => ({ picks: { ...persona?.activePicks }, versionId: persona?.activeVersionId ?? null });
 
 function openChatOn(ctx, s, character) {
@@ -1192,7 +1196,7 @@ function restoreChatCombo(ctx, s, kept) {
 export function rememberChatCombo(avatar, persona) {
     if (!choosing || !persona || !openedChat) return;
     const ctx = freshContext();
-    if (!ctx || !getState()?.settings?.chatRemember) return;
+    if (!ctx) return;
     const character = characterKey(ctx);
     if (!character || !isOpenedChat(ctx, character) || !openedChat.seen.has(avatar)) return;
     const live = activeNow();
@@ -1203,6 +1207,7 @@ export function rememberChatCombo(avatar, persona) {
         if (comboIsOn(persona, still)) { openedChat.opened.set(avatar, still); return; }
         openedChat.opened.delete(avatar);
     }
+    if (!getState()?.settings?.chatRemember) return;
     if (keepChatCombo(ctx.chatMetadata, avatar, comboOf(persona))) {
         ctx.saveMetadataDebounced?.();
     }
@@ -2277,8 +2282,7 @@ export function takeBackDelete(avatar, persona, write) {
     if (!applyUndo(entry, persona)) { notify('warning', words.stale); return; }
     // A version delete never changed the description, so its undo does not claim to either.
     const put = () => write(entry.kind === 'replace' ? 'undo-replace' : 'undo-delete', entry.label, entry.kind === 'version' ? { write: false } : {});
-    // In a chat where nothing was chosen, what comes back is no choice either.
-    if (openedChat?.opened.has(avatar) ? asNoChoice(avatar, put) : put()) notify('success', words.done);
+    if (asBefore(avatar, put)) notify('success', words.done);
 }
 
 /* Per-language names. No scope choice, unlike the manager: this panel shows the persona being

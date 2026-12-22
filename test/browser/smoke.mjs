@@ -5757,6 +5757,45 @@ async function release060Chats(width, label) {
             opened === '외출' && gone === null && await active() === '외출' && await kept() === null, { opened, gone, now: await active(), kept: await kept() });
     }
 
+    /* Nor does a choice in use deleted in the manager and brought back, which moves the pick on the way. */
+    await openChat('Char - f7');
+    await openManager(page);
+    const gone = page.locator('.pm-manager-variantrow', { hasText: '둘' }).last();
+    if (!(await gone.count())) await page.locator('.pm-manager-section', { hasText: '성격' }).locator('.pm-manager-rowname').first().click();
+    await gone.locator('.pm-manager-more').click();
+    await page.waitForTimeout(100);
+    await gone.locator('.pm-manager-btn', { hasText: /^삭제$/ }).click();
+    await page.waitForTimeout(250);
+    const moved = { picks: (await record()).activePicks, kept: await kept() };
+    await page.locator('.pm-manager-undo .pm-manager-btn', { hasText: '삭제 취소' }).click();
+    await page.waitForTimeout(250);
+    await page.locator('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(200);
+    expect(`${label}: a choice in use deleted and brought back is not taken for the chat's choice`,
+        moved.picks.s2 === 'b1' && moved.kept === null && (await record()).activePicks.s2 === 'b2' && await kept() === null, { moved, now: (await record()).activePicks, kept: await kept() });
+
+    /* A choice changed with the setting off is the chat's once the setting is on, also with a delete taken back
+       in between. */
+    const remember = on => page.evaluate(async value => { (await import('/ext/modules/state.js')).writeSetting('chatRemember', value); }, on);
+    await openChat('Char - f11');
+    await remember(false);
+    await pick('s2', 'b1');
+    const unkept = await kept();
+    await openPanel(page, { tools: false });
+    const ownRow = page.locator('.pm-quickbar-vrow', { has: page.locator('.pm-quickbar-name', { hasText: '평소' }) }).first();
+    await ownRow.locator('.pm-quickbar-vmore').click();
+    await page.waitForTimeout(100);
+    await page.locator('.pm-quickbar-vtools .pm-quickbar-btn', { hasText: /^삭제$/ }).click();
+    await page.waitForTimeout(250);
+    await page.locator('.pm-quickbar-undodelete').click();
+    await page.waitForTimeout(250);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+    await remember(true);
+    await change("p.versions[0].tags = ['t'];");
+    expect(`${label}: a choice changed with the setting off is kept from the first save with it on`,
+        unkept === null && (await kept())?.picks.s2 === 'b1', { unkept, kept: await kept() });
+
     /* A chat renamed is no new opening. SillyTavern loads it again without what was put in its data in the
        second before; with nothing kept in chats, its number tells it, event or not. */
     await openChat('Char - f9');
@@ -5766,7 +5805,6 @@ async function release060Chats(width, label) {
     await page.waitForTimeout(500);
     expect(`${label}: a version put on just before the chat is renamed stays and is the chat's`,
         await active() === '평소' && (await kept())?.versionId === 'v1', { active: await active(), kept: await kept() });
-    const remember = on => page.evaluate(async value => { (await import('/ext/modules/state.js')).writeSetting('chatRemember', value); }, on);
     await remember(false);
     await page.evaluate(() => { for (const [id, integrity] of [['g1', 'one'], ['g2', 'one'], ['g3', 'two']]) window.__chatStore[`Char - ${id}`] = { integrity }; });
     await openChat('Char - g1');

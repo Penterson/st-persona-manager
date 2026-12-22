@@ -36,7 +36,7 @@ import {
     closePanel, notify, askConfirm, askChoice, askText, askName,
     thumbnailUrl, markedText, pagerRow, applyShapeClass, listUi, searchRow, rankByQuery, filterChips,
     applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, notifyBoundImageApplied, adoptModeRow,
-    setAutoName, scheduleAutoName, takeBackDelete, asOwnChoice, undoWords, downloadFile, fileStamp, readPickedFile, releaseToasts, reportCommit, personaTileOf, takeDropMark, deletePersonas,
+    setAutoName, scheduleAutoName, takeBackDelete, asOwnChoice, asBefore, undoWords, downloadFile, fileStamp, readPickedFile, releaseToasts, reportCommit, personaTileOf, takeDropMark, deletePersonas,
     personaDeleteAvailable, personaDeleteRefusal, runCommand, commandArg, copyAndSay, storedDescription,
     archivedDescription, absorbRefusal, switchToPersona, importHeld, versionActions, linkName, questionUp,
 } from './quickbar.js';
@@ -783,7 +783,7 @@ function dropVariant(sectionId, variantId, label) {
         if (historyVariant === variantId) { historyVariant = null; historyIndex = null; }
         // The pick moved without a tap, so say so.
         if (result.movedTo) notify('info', STRINGS.manager.pickMovedToFirst);
-        if (commit(null, '')) armDeleteUndo(mark, 'choice', STRINGS.manager.undoLabels.choice(result.label));
+        if (asBefore(after.avatar, () => commit(null, ''))) armDeleteUndo(mark, 'choice', STRINGS.manager.undoLabels.choice(result.label));
     });
 }
 
@@ -3799,10 +3799,15 @@ function replaceRecord(root, destAvatar, label, done, put) {
         && !sameText(compose(copy).text, archivedDescription(destAvatar));
     // The question named the destination's data as replaced, so its text goes too. One no record of ours
     // held (a persona not managed, an edit made in SillyTavern and not yet taken in) is kept as a choice.
-    const result = saveAndComposeFor(destAvatar, { outside: edited ? 'keep' : 'discard', force: true });
+    const result = asBefore(destAvatar, () => {
+        const saved = saveAndComposeFor(destAvatar, { outside: edited ? 'keep' : 'discard', force: true });
+        if (!saved) {
+            if (previous) root.personas[destAvatar] = previous;
+            else delete root.personas[destAvatar];
+        }
+        return saved;
+    });
     if (!result) {
-        if (previous) root.personas[destAvatar] = previous;
-        else delete root.personas[destAvatar];
         notify('error', refusalMessage(destAvatar));
         scheduleDraw();
         return;
