@@ -166,16 +166,18 @@ export function findAsset(list, label, exactOnly = false) {
 }
 
 /* Resolves a {{pimg::}} name in a label-keyed listing: as written first (labels may contain
-   dots), then without extension, then one case-insensitive match. */
+   dots), then without extension, then one match apart from case and Unicode form. */
 export function lookupLabel(map, filename) {
     if (!map || typeof map.get !== 'function') return null;
     const raw = String(filename ?? '');
     const direct = map.get(raw) ?? map.get(labelOf(raw));
     if (direct) return direct;
-    const wanted = [raw.toLowerCase(), labelOf(raw).toLowerCase()];
+    // A file named on a Mac can hold each Hangul syllable as separate letters, never typed that way.
+    const plain = text => String(text).normalize('NFC').toLowerCase();
+    const wanted = [plain(raw), plain(labelOf(raw))];
     let found = null;
     for (const [label, path] of map) {
-        if (!wanted.includes(String(label).toLowerCase())) continue;
+        if (!wanted.includes(plain(label))) continue;
         if (found) return null;
         found = path;
     }
@@ -237,11 +239,12 @@ export function normalizeListing(data, folderKey) {
     for (const entry of data) {
         if (!entry || typeof entry.path !== 'string' || !entry.path) continue;
         const serverLabel = String(entry.label ?? '').toLowerCase();
-        /* The server's path is not encoded (a file name keeps # and %, never ?): the label is
-           read off it as written, and the address is encoded per segment, so 'a #2.png' is not
-           cut at a fragment and '50%.png' is no malformed escape. */
+        /* The server's path is not encoded, but for # and ? from 1.20 on. A name holding %23 itself
+           shows it in the server's label. The address is encoded per segment here, so 'a #2.png' is
+           not cut at a fragment and '50%.png' is no malformed escape. */
         const cut = entry.path.indexOf('?');
-        const bare = cut < 0 ? entry.path : entry.path.slice(0, cut);
+        const sent = cut < 0 ? entry.path : entry.path.slice(0, cut);
+        const bare = /%23|%3f/.test(serverLabel) ? sent : sent.replace(/%23/g, '#').replace(/%3F/g, '?');
         const query = cut < 0 ? '' : entry.path.slice(cut);
         const label = labelOf(bare.slice(bare.lastIndexOf('/') + 1)) || (entry.label ? String(entry.label) : null);
         if (!label) continue;
@@ -713,16 +716,23 @@ function assetListText(s) {
 }
 
 export function registerAssetMacros(ctx, getState) {
+    let filling = false;
     if (typeof ctx.registerMacro !== 'function') return;
     // Registered even when injection is off, so raw macro text never reaches a prompt.
     ctx.registerMacro('persona_assets', () => assetListText(getState()));
     ctx.registerMacro('persona_asset_prompt', () => {
+        // Asked for again by the filling below, which reads every card field, one holding this macro too.
+        if (filling) return '';
         const s = getState();
         const names = assetListText(s);
         // A version excluding every file gets no block, not a template with an empty list.
         if (!names) return '';
+        // A macro's result is not read for macros again, so {{user}} and the like are filled in here.
+        let text = s.settings.assetPromptTemplate;
+        filling = true;
+        try { text = String(ctx.substituteParams?.(text) ?? text); } finally { filling = false; }
         // A function replacement keeps $ sequences literal.
-        return s.settings.assetPromptTemplate.replace(/\{\{persona_assets\}\}/g, () => names);
+        return text.replace(/\{\{persona_assets\}\}/g, () => names);
     });
 }
 

@@ -4,7 +4,7 @@ import {
     appendSection, DEFAULT_SETTINGS, normalizeSetting,
 } from './store.js';
 import {
-    resolveAvatar, findDuplicateNames, loadPreciseApi, freshContext, selectedAvatarFromDom,
+    resolveAvatar, findDuplicateNames, loadPreciseApi, freshContext, selectedAvatarFromDom, paintPersonaScreen,
 } from './ctx.js';
 import { writeDescription, hasDiverged, compose, markComposed, baselineSignature, planAbsorb, saysTheSame } from './compose.js';
 import { addLog, snapshot, capHistory } from './history.js';
@@ -13,6 +13,7 @@ import { STRINGS } from './strings.js';
 import { clearSearchCaches } from './search-pure.js';
 import { resolveFolderKey, listAssets, pinAssetSelections } from './assets.js';
 import { recordUse } from './roster.js';
+import { keepingUndo } from './manager-pure.js';
 
 let preciseApi = null;
 let cache = null;
@@ -29,6 +30,13 @@ export async function initPrecise() { preciseApi = await loadPreciseApi(); }
 
 // The optional precise api, or null (see loadPreciseApi); callers verify what it says.
 export function getPreciseApi() { return preciseApi; }
+
+// After a change of what SillyTavern stores for a persona. A failure there takes nothing back here.
+export function showInSillyTavern(ctx, avatarId, activeAvatar) {
+    try {
+        paintPersonaScreen(globalThis.document, ctx, avatarId, { active: avatarId === activeAvatar, api: preciseApi });
+    } catch (e) { console.warn(`[${MODULE_NAME}] persona screen not updated`, e); }
+}
 
 export function resetState() {
     // destroy() leaves no module state, or a re-enable serves the previous session's data.
@@ -180,10 +188,12 @@ function createRecord(ctx, root, avatarId, mode) {
     const active = settings.adoptSplitMode === 'defaults' ? resolveActive(ctx) : null;
     if (active && !active.ambiguous && !sameText(compose(persona).text, description)) {
         writeDescription(ctx, avatarId, persona, active.avatar);
+        showInSillyTavern(ctx, avatarId, active.avatar);
     } else {
         markComposed(persona, description);
         ctx.saveSettingsDebounced();
     }
+    tellWritten(avatarId, persona);
     return persona;
 }
 
@@ -281,10 +291,10 @@ function keepOutsideText(ctx, avatarId, persona) {
     const section = filled.length === 1 ? filled[0] : sections[0];
     if (!Array.isArray(persona.variants[section.id])) persona.variants[section.id] = [];
     const now = Date.now();
-    const label = STRINGS.common.outsideKeptLabel(now);
-    persona.variants[section.id].push({ id: makeId(ctx.uuidv4), label, text, updatedAt: now });
-    addLog(persona, 'diverge-kept', `${section.name ?? ''} / ${label}`, now);
-    return { section: section.name ?? '', label };
+    const variant = { id: makeId(ctx.uuidv4), label: STRINGS.common.outsideKeptLabel(now), text, updatedAt: now };
+    persona.variants[section.id].push(variant);
+    addLog(persona, 'diverge-kept', `${section.name ?? ''} / ${variant.label}`, now);
+    return { section: section.name ?? '', sectionId: section.id, variant };
 }
 
 /* Told of every save of a record, kept text or written (quickbar.js rememberChatCombo): every write
@@ -308,6 +318,7 @@ function writeOrKeep(ctx, avatarId, persona, activeAvatar, { write, outside, for
     const keptOutside = outside === 'keep' && hasDiverged(ctx, avatarId, persona)
         ? keepOutsideText(ctx, avatarId, persona) : null;
     const result = writeDescription(ctx, avatarId, persona, activeAvatar);
+    showInSillyTavern(ctx, avatarId, activeAvatar);
     if (result.missing.length) {
         // A section that vanished from the prompt must leave a trace.
         addLog(persona, 'compose-missing', result.missing.join(', '), Date.now());
@@ -517,7 +528,8 @@ export async function refreshAssets() {
         after.assetError = null;
         after.assetsListed = true;
         // Older version selections are pinned to their files while the folder is listed.
-        if (!after.root.readOnly && after.persona && pinAssetSelections(after.persona, after.assetNames)) {
+        if (!after.root.readOnly && after.persona
+            && keepingUndo(avatar, after.persona, () => pinAssetSelections(after.persona, after.assetNames))) {
             provider()?.saveSettingsDebounced?.();
         }
         return list;

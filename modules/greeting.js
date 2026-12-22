@@ -5,7 +5,7 @@
 
 // {{user}} and <USER> in any case, spelled out so the names sharing the pattern stay case-
 // sensitive.
-const MACRO_SOURCE = '\\{\\{[uU][sS][eE][rR]\\}\\}|<[uU][sS][eE][rR]>';
+const MACRO_SOURCE = '\\{\\{\\s*[uU][sS][eE][rR]\\s*\\}\\}|<[uU][sS][eE][rR]>';
 const MACRO_ONLY = new RegExp(`^(?:${MACRO_SOURCE})$`, 'u');
 
 // Letters that join a Latin name to its neighbours. Hangul and kana names take particles right
@@ -60,7 +60,7 @@ const inside = ([start, end], spans) => spans.some(([a, b]) => start >= a && end
    other macro can print anything, so it is a wildcard. Macros are matched innermost, so
    {{{user}}} is a brace around a slot. */
 const ANY_MACRO = /\{\{(?!\{)(?:(?!\{\{|\}\})[\s\S])*\}\}|<(?:USER|BOT|CHAR|GROUP|CHARIFNOTGROUP)>/giu;
-const CHAR_MACRO = /^(?:\{\{(?:char|charIfNotGroup|group)\}\}|<(?:BOT|CHAR|GROUP|CHARIFNOTGROUP)>)$/iu;
+const CHAR_MACRO = /^(?:\{\{\s*(?:char|charIfNotGroup|group)\s*\}\}|<(?:BOT|CHAR|GROUP|CHARIFNOTGROUP)>)$/iu;
 // In SillyTavern's order: comments go, {{newline}} breaks, {{trim}} eats the breaks around it.
 const FIXED_MACROS = [
     [/\{\{\/\/[\s\S]*?\}\}/gu, ''],

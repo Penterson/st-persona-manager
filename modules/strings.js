@@ -99,6 +99,9 @@ export const STRINGS = deepFreeze({
         copyDescriptionAria: '현재 설명문 전체 복사',
         copyDone: n => `복사 완료 (${n}자)`,
         copyEmpty: '복사할 내용 없음',
+        fileReadFailed: error => `파일 읽기 실패: ${error}`,
+        noFileRead: '현재 브라우저에서 파일 읽기 불가',
+        noDownload: '현재 브라우저에서 파일 내려받기 불가',
         copyFailed: '복사 실패',
         none: '없음',
         // The combination a version apply replaced, when it was not a saved version (quickbar-pure.js
@@ -186,6 +189,21 @@ export const STRINGS = deepFreeze({
         autoNameApplied: name => `대화 언어에 맞춰 이름 변경: ${name}`,
         headCurrent: '현재',
         currentTokens: tokens => `토큰 ${num(tokens)}`,
+        // SillyTavern's own persona locks (persona-lock.js), one switch each.
+        headLocks: '고정',
+        locksAria: '현재 페르소나 고정',
+        lockNames: { chat: '채팅', character: '캐릭터', group: '그룹 채팅', default: '기본' },
+        lockTitles: {
+            chat: '현재 채팅을 열 때마다 현재 페르소나 사용',
+            character: '현재 캐릭터의 채팅을 열 때 현재 페르소나 사용',
+            group: '현재 그룹 채팅을 열 때 현재 페르소나 사용',
+            default: '고정이 없는 모든 채팅에 현재 페르소나 사용',
+        },
+        lockNeedsChat: '열린 채팅 없음',
+        lockFailed: '페르소나 고정 변경 실패',
+        // Another persona is locked where this one is only switched to.
+        lockReopens: (name, why) => `채팅을 다시 열면 ${name} 페르소나로 전환 (${why})`,
+        lockReasons: { chat: '채팅 고정', character: '캐릭터 고정', group: '그룹 채팅 고정', default: '기본 페르소나' },
         headVersion: '버전',
         headItems: '항목 선택지',
         headPersona: '페르소나',
@@ -363,9 +381,11 @@ export const STRINGS = deepFreeze({
             lorebook: '월드인포 연결',
             'name-local': '언어별 이름 변경',
             'persona-copy': '페르소나 복사',
+            'persona-import': '파일에서 가져오기',
             'name-apply': '페르소나 이름 변경',
             'name-auto': '언어별 이름 자동 적용',
             'undo-delete': '삭제 취소',
+            'undo-replace': '이전 데이터 복원',
         },
         // The detail text a change-log row shows beside its kind.
         logDetails: {
@@ -451,6 +471,11 @@ export const STRINGS = deepFreeze({
         itemName: '항목 이름',
         itemGone: '삭제된 항목',
         lastItemKept: '마지막 항목은 삭제 불가',
+        // Moves the item's pick to a choice with no text (manager-pure.js blankChoice), named so when new.
+        leaveOut: '프롬프트에서 제외',
+        leaveOutTitle: '본문이 빈 선택지로 변경. 다시 넣으려면 원래 선택지 고르기',
+        leftOutAlready: '이미 프롬프트에서 빠진 항목',
+        blankChoiceName: '미사용',
         confirmDropItem: name => `항목 "${name}" 삭제 (선택지 전부 포함). 직후 [삭제 취소] 가능`,
         // Deleting several items at once: a select mode over the item list.
         itemSelect: '여러 항목 삭제',
@@ -475,6 +500,11 @@ export const STRINGS = deepFreeze({
         undoButton: '삭제 취소',
         undoDone: '삭제 취소 완료',
         undoStale: '삭제 취소 불가. 삭제 후 다른 변경 있음',
+        // The same way back after a copy or a file took a persona's record's place.
+        replacedBanner: label => `${label} 완료. 기존 데이터 대체`,
+        replacedButton: '이전 데이터 복원',
+        replacedDone: '이전 데이터 복원 완료',
+        replacedStale: '이전 데이터 복원 불가. 대체 후 다른 변경 있음',
         // The one empty item left when every item is deleted.
         emptyItemName: '본문',
         addItem: '+ 항목 추가',
@@ -532,6 +562,8 @@ export const STRINGS = deepFreeze({
         fullViewRawGuide: '프롬프트에 들어가는 그대로. 제목 줄 아래 글이 해당 항목 본문. 제목 줄은 지우거나 옮기지 말 것. 빈 항목은 제목 줄을 입력해 추가',
         // Shown instead when the joined text has no title lines to divide along.
         fullViewRawLocked: '항목 제목 형식이 없음이라 나눌 기준 없음. 수정은 항목별 보기에서',
+        // The same, for an item without a title of its own whose items above are all empty.
+        fullViewRawBare: name => `제목 줄 없는 항목: ${name}. 위 항목이 모두 비어 나눌 기준 없음. 수정은 항목별 보기에서`,
         fullRawAria: '설명문 전문',
         // Clear-all on the full-text screen: no question asked, an undo instead.
         fullClear: '전체 비우기',
@@ -670,6 +702,19 @@ export const STRINGS = deepFreeze({
         createDone: name => `"${name}" 생성 완료`,
 
         copyOpen: '다른 페르소나로 복사',
+        // One persona as a file (manager-pure.js serializePersona, parsePersonaFile).
+        personaExport: '파일로 내보내기',
+        personaExportTitle: '항목, 선택지, 버전을 파일로 저장. 이력, 변경 기록, 그림은 제외',
+        personaExported: '페르소나 파일 내려받기 완료',
+        personaImport: '파일에서 가져오기',
+        personaImportTitle: '페르소나 파일, 또는 설정 내보내기 파일 속 현재 페르소나로 대체',
+        personaImportAria: '가져올 페르소나 파일',
+        personaImportConfirm: name => `"${name}" 데이터를 파일 내용으로 대체 (항목·버전·이력 포함. 직후 [이전 데이터 복원] 가능)`,
+        personaImportFresh: name => `"${name}"에 파일 내용 적용. 현재 설명문은 다르면 선택지로 보관`,
+        personaImported: name => `"${name}" 파일에서 가져오기 완료`,
+        personaFileNotShape: '페르소나 파일이나 설정 내보내기 파일이 아니라 가져오기 불가',
+        personaFileNotListed: '설정 내보내기 파일에 현재 페르소나의 데이터 없음',
+        personaFileNoItems: '파일에 항목이 없어 가져오기 불가',
         copyHead: '복사 대상 고르기',
         copyGuide: 'SillyTavern에 이미 있는 페르소나로만 복사 가능. 새 페르소나는 [새 페르소나 생성]',
         copyCancel: '복사 취소',
@@ -932,6 +977,7 @@ export const STRINGS = deepFreeze({
             footCaption: '하단 단추',
             names: {
                 quickShowCurrent: '현재 페르소나',
+                quickShowLocks: '페르소나 고정',
                 quickShowVersion: '버전',
                 quickShowPicks: '항목 선택지',
                 quickShowNames: '언어별 이름',
@@ -1068,8 +1114,6 @@ export const STRINGS = deepFreeze({
         exportSettings: '설정 내보내기',
         importSettings: '설정 가져오기',
         importFileAria: '가져올 설정 파일',
-        noDownload: '현재 브라우저에서 파일 내려받기 불가',
-        noFileRead: '현재 브라우저에서 파일 읽기 불가',
         noRoot: '설정 불러오기 실패',
         noActivePersona: '사용 중인 페르소나가 없어 대상 폴더 확정 불가',
         regexScriptName: (folderKey) => `페르소나 관리자 이미지 (${folderKey}, 표시 전용)`,
@@ -1078,7 +1122,6 @@ export const STRINGS = deepFreeze({
         settingsExported: '설정 내려받기 완료',
         importReadOnly: '읽기 전용이라 가져오기 불가',
         importNotApplied: '읽기 전용이라 가져오기 취소',
-        importReadFailed: error => `파일 읽기 실패: ${error}`,
         // parseImportedRoot's refusals.
         importNotJson: error => `설정 파일 형식 오류: ${error}`,
         importNotShape: '설정 파일 형식 불일치',

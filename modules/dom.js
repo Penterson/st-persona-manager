@@ -441,10 +441,14 @@ export function typingHold(scheduleDraw) {
         held: false,
         // Whether the draw must wait; arms one release on the field's blur.
         wait(panel) {
-            const active = document.activeElement;
+            let active = document.activeElement;
             // iOS keeps the focus in a field when a button is tapped, which held every draw until the
             // keyboard was put away: a button pressed in the panel leaves the field, as a mouse does.
-            if (active && panel.contains(active) && isTextEntry(active) && leftByPress(panel, active)) active.blur();
+            if (active && panel.contains(active) && isTextEntry(active) && leftByPress(panel, active)) {
+                active.blur();
+                // Read again: a wait armed on a field already left would never end.
+                active = document.activeElement;
+            }
             if (this.held) return true;
             if (!active || !panel.contains(active) || !isTextEntry(active)) return false;
             this.held = true;

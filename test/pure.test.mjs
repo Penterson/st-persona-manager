@@ -8,7 +8,7 @@ import { validCrop, coverSize, clampView, cropFromView, viewFromCrop, cropPixels
 import { resolveAvatar, findDuplicateNames } from '../modules/ctx.js';
 import {
     canDeleteSection, removeSection, moveSection, deleteVariant, versionSummary, rowKey, draftKey,
-    putDraft, peekDraft, takeDraft, clearDrafts, previewText, historyView, parseImportedRoot,
+    putDraft, peekDraft, dropDraft, clearDrafts, previewText, historyView, parseImportedRoot,
     buildReplaceBlocks, planFullTextSave, applyReplacement, makeReplaceVersion, replaceVersionUndo, undoReplaceVersion,
     duplicatePersona, copyPersonaOnto, bindAsset, boundAsset, versionImageState, toggleAssetSelection,
     insertAtCursor, insertTagText, readSelectOptions, parseDepth, missingDefaultSections, fillDefaultSections,
@@ -235,9 +235,8 @@ test('drafts and keys', () => {
     assert.equal(draftKey('x', 's', 'v'), JSON.stringify(['x', 's', 'v']));
     putDraft('x', 's', 'v', 'text');
     assert.equal(peekDraft('x', 's', 'v'), 'text');
-    assert.equal(takeDraft('x', 's', 'v'), 'text');
+    dropDraft('x', 's', 'v');
     assert.equal(peekDraft('x', 's', 'v'), null);
-    assert.equal(putDraft('x', 's', 'v', null), false);
 });
 
 test('previewText and historyView', () => {
@@ -247,7 +246,7 @@ test('previewText and historyView', () => {
     const p = makeDefaultPersona(ids);
     const v = p.variants[p.sections[0].id][0];
     p.history = { [v.id]: [{ at: 1, text: 'old' }, { at: 2, text: 'newer' }] };
-    const view = historyView(p);
+    const view = historyView(p, v.id);
     assert.equal(view[0].variants[0].count, 2);
     assert.deepEqual(view[0].variants[0].snapshots.map(s => s.index), [1, 0]);
     assert.deepEqual(historyView(p, null)[0].variants[0].snapshots, []);
@@ -262,7 +261,7 @@ test('clampSetting and parseImportedRoot', () => {
     assert.equal(parseImportedRoot('[]').ok, false);
     assert.equal(parseImportedRoot(JSON.stringify({ schemaVersion: SCHEMA_VERSION + 1 })).ok, false);
     assert.equal(parseImportedRoot(JSON.stringify({ personas: { a: 'bad' } })).ok, false);
-    const ok = parseImportedRoot(JSON.stringify({ settings: { historyMaxBytes: 0 } }));
+    const ok = parseImportedRoot(JSON.stringify({ personas: {}, settings: { historyMaxBytes: 0 } }));
     assert.equal(ok.ok, true);
     assert.equal(ok.root.settings.historyMaxBytes, 65536);
 });
@@ -362,10 +361,10 @@ test('default sections, local names and size', () => {
     p.sections = p.sections.filter(s => s.id !== 'legacy');
     assert.deepEqual(fillDefaultSections(p, ids, 1), ['외모']);
     assert.equal(setLocalName(p, 'en', ' Mira '), true);
-    assert.equal(localName(p, 'en', 'x'), 'Mira');
+    assert.equal(localName(p, 'en'), 'Mira');
     assert.equal(setLocalName(p, 'en', 'Mira'), false);
     assert.equal(setLocalName(p, 'en', ''), true);
-    assert.equal(localName(p, 'en', 'fallback'), 'fallback');
+    assert.equal(localName(p, 'en'), '');
     assert.deepEqual(countSize('가나😀'), { chars: 3, bytes: 10 });
 });
 

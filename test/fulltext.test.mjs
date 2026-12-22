@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { composeFrom, splitFullText, fullTextSplittable } from '../modules/compose.js';
+import { STRINGS } from '../modules/strings.js';
 import { buildReplaceBlocks } from '../modules/manager-pure.js';
 
 function persona(format, template, untitled) {
@@ -105,9 +106,8 @@ const ids = () => `id${++seq}`;
 
 test('several items go at once, with their choices, history and picks', () => {
     const p = withVersion();
-    const { gone, added } = removeSections(p, ['a', 'c', 'nope'], ids, 1);
+    const gone = removeSections(p, ['a', 'c', 'nope'], ids, 1);
     assert.deepEqual(gone.map(item => item.id), ['a', 'c']);
-    assert.equal(added, null);
     assert.deepEqual(p.sections.map(section => section.id), ['b']);
     assert.equal(p.variants.a, undefined);
     assert.equal(p.history.a1, undefined);
@@ -117,10 +117,10 @@ test('several items go at once, with their choices, history and picks', () => {
 
 test('deleting every item leaves one empty item, picked in every version', () => {
     const p = withVersion();
-    const { gone, added } = removeSections(p, ['a', 'b', 'c'], ids, 1);
+    const gone = removeSections(p, ['a', 'b', 'c'], ids, 1);
     assert.equal(gone.length, 3);
     assert.equal(p.sections.length, 1);
-    assert.equal(p.sections[0].name, added);
+    assert.equal(p.sections[0].name, STRINGS.manager.emptyItemName);
     const only = p.sections[0].id;
     const variant = p.variants[only][0];
     assert.equal(variant.text, '');
@@ -130,7 +130,7 @@ test('deleting every item leaves one empty item, picked in every version', () =>
 
 test('nothing selected changes nothing', () => {
     const p = withVersion();
-    assert.deepEqual(removeSections(p, [], ids, 1), { gone: [], added: null });
+    assert.deepEqual(removeSections(p, [], ids, 1), []);
     assert.equal(p.sections.length, 3);
 });
 
