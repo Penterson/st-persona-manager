@@ -5551,6 +5551,30 @@ async function release060Manager(width, label) {
     const restored = await recordOf(ALICE);
     expect(`${label}: a copy onto a persona can be taken back`,
         copied.text.includes('Bob의 외모') && restored.text === '## 외모\n검은 머리\n\n## 말투\n존댓말' && restored.history === 1 && restored.choices[1].includes('미사용'), { copied, restored });
+
+    /* A record from before 0.3.14: its picture selection is pinned to files once the folder is listed, a save
+       of ours that leaves the way back open. */
+    const older = await page.evaluate(alice => {
+        const root = JSON.parse(JSON.stringify(window.SillyTavern.getContext().extensionSettings['persona-manager']));
+        root.personas[alice].versions[0].assetSelection = ['smile'];
+        return JSON.stringify(root);
+    }, ALICE);
+    const selection = () => page.evaluate(a => window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[a].versions[0], ALICE);
+    for (const [where, list] of [
+        ['the persona in use', () => page.evaluate(async () => { await (await import('/ext/modules/state.js')).refreshAssets(); })],
+        ['the 에셋 tab', () => page.locator('.pm-manager-tab', { hasText: '에셋' }).click()],
+    ]) {
+        await tapFold(page, '페르소나');
+        await page.waitForTimeout(150);
+        await giveFile(pick, older);
+        const imported = await selection();
+        await list();
+        await page.waitForTimeout(400);
+        const pinned = await selection();
+        const offered = await page.evaluate(async a => !!(await import('/ext/modules/manager-pure.js')).peekUndo(a, window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[a]), ALICE);
+        expect(`${label}: the picture folder listed for ${where} after an import leaves 이전 데이터 복원 there`,
+            !imported.assetSelectionExact && pinned.assetSelectionExact === true && offered, { imported, pinned, offered });
+    }
     await page.keyboard.press('Escape');
     await page.waitForTimeout(250);
     if (await page.locator('#pm-quickbar-panel').count()) { await page.keyboard.press('Escape'); await page.waitForTimeout(200); }
