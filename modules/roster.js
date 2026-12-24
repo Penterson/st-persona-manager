@@ -1,6 +1,6 @@
 // Persona list sorting and label membership. Pure: no DOM, no getContext.
 
-// Six measures, each readable from both ends, in the settings dropdown's order.
+// Six measures, each readable from both ends, in the order of the two lists' sort selects.
 export const SORT_KEYS = Object.freeze([
     'name', 'nameDesc',
     'recent', 'recentOld',

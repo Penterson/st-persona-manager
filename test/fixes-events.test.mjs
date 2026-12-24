@@ -17,7 +17,7 @@ function contextOf(message, card, { name1 = '소명', rest = [], groupId } = {})
         chat: [message, ...rest], name1, name2: '봇', characterId: 0, characters: [card], groupId,
         saves: 0, draws: 0,
         updateMessageBlock() { ctx.draws += 1; },
-        saveChat() { ctx.saves += 1; },
+        saveMetadataDebounced() { ctx.saves += 1; },
     };
     return ctx;
 }
@@ -65,8 +65,8 @@ test('a touched-up greeting still follows a name this persona held', () => {
 
 test('a hidden user message still counts as an answer to the greeting', () => {
     const chat = [{ mes: 'hi' }, { is_user: true, is_system: true, mes: 'x' }, { mes: 'reply' }];
-    assert.equal(greetingNeedsUserSync(chat, 0), false);
-    assert.equal(greetingNeedsUserSync([{ mes: 'hi' }, { is_system: true, mes: 'note' }], 0), true);
+    assert.equal(greetingNeedsUserSync(chat), false);
+    assert.equal(greetingNeedsUserSync([{ mes: 'hi' }, { is_system: true, mes: 'note' }]), true);
     const message = greeting('어서 와, 유나.');
     const ctx = contextOf(message, cardOf('어서 와, {{user}}.'), { rest: chat.slice(1) });
     assert.equal(syncGreetingInContext(ctx, { narrow: ['유나'], broad: ['유나'] }), false);

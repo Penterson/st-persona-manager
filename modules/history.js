@@ -1,11 +1,12 @@
 // Edit history: snapshots, per-variant and global caps, restore and the word diff.
 import { STRINGS } from './strings.js';
+import { choiceDetail } from './store.js';
 
 const LOG_CAP = 200;
 
-// Self-reported kinds that can recur on every save: a repeat only moves the last line's time, so
-// copies cannot push the user's own record out of the cap.
-const REPEATING_KINDS = new Set(['compose-missing', 'history-evicted', 'history-expired']);
+// Self-reported kinds that can recur on every save, or on every pause of the typing in SillyTavern's box:
+// a repeat only moves the last line's time, so copies cannot push the user's own record out of the cap.
+const REPEATING_KINDS = new Set(['compose-missing', 'history-evicted', 'history-expired', 'diverge-auto']);
 
 export function addLog(persona, kind, detail, now) {
     // Hand-edited settings.json can hold any shape, and this runs in the save path.
@@ -20,8 +21,9 @@ export function addLog(persona, kind, detail, now) {
 }
 
 // force skips only the merge window: a split by title must leave the replaced body in history, as
-// its success message promises.
-export function snapshot(persona, variantId, previousText, now, settings, { force = false } = {}) {
+// its success message promises. run: the body being left is of the same run of writes, so not even
+// keepNextSave's mark keeps it.
+export function snapshot(persona, variantId, previousText, now, settings, { force = false, run = false } = {}) {
     const cap = settings.historyPerVariant ?? 0;
     if (cap <= 0) return false;
 
@@ -36,13 +38,20 @@ export function snapshot(persona, variantId, previousText, now, settings, { forc
     // A last entry dated later than now (the clock set back, a file imported from a device running
     // ahead) starts no window: taken as one, nothing was kept until that time came.
     const since = last ? now - last.at : -1;
-    // Nor does one a restore left on top (restore): the text it brought back may stand nowhere else.
-    if (!force && !last?.restored && since >= 0 && since < windowMs) return false;
+    // Nor does one with the mark of keepNextSave on it.
+    if (!force && (run || !last?.restored) && since >= 0 && since < windowMs) return false;
 
     list.push({ at: now, text: previousText });
     if (list.length > cap) list.splice(0, list.length - cap);
     persona.history[variantId] = list;
     return true;
+}
+
+// The body now holds a text that stands nowhere else (brought back by a restore, taken in from
+// SillyTavern's box): the next save keeps a copy even inside the merge window.
+export function keepNextSave(persona, variantId) {
+    const top = persona.history?.[variantId]?.at(-1);
+    if (top) top.restored = true;
 }
 
 // A snapshot's share of the budget: its text plus a fixed allowance for the record.
@@ -155,14 +164,12 @@ export function restore(persona, variantId, index, now, settings) {
     const variant = section ? persona.variants[section.id].find(v => v.id === variantId) : null;
     if (variant) {
         snapshot(persona, variantId, variant.text ?? '', now, { ...settings, historyCoalesceMinutes: 0 });
-        // At the cap that push drops the oldest entry, which can be the very one brought back, so the
-        // next save keeps a copy even inside the merge window.
-        const top = persona.history?.[variantId]?.at(-1);
-        if (top) top.restored = true;
+        // At the cap that push drops the oldest entry, which can be the very one brought back.
+        keepNextSave(persona, variantId);
         variant.text = wanted;
         variant.updatedAt = now;
     }
-    addLog(persona, 'restore', STRINGS.manager.logDetails.restored(index + 1), now);
+    addLog(persona, 'restore', choiceDetail(persona, section?.id, variant?.label), now);
     return wanted;
 }
 

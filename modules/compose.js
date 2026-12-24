@@ -1,7 +1,7 @@
 // Composes items into one description and writes it into SillyTavern. The prompt reads only the
 // singular persona_description, so for the active persona both it and the persona_descriptions map
 // are written.
-import { textSignature, liveVariant, linesOf, lineKey } from './store.js';
+import { textSignature, liveVariant, linesOf, lineKey, oneLine } from './store.js';
 import { sameText } from './classify.js';
 
 // The fingerprint compared against. A pre-schema-2 lastComposed copy is gone by here (store.js migrate).
@@ -10,10 +10,22 @@ export function baselineSignature(persona) {
     return textSignature('');
 }
 
-export function markComposed(persona, text) {
+export function markComposed(persona, text, composed = compose(persona).text) {
     persona.composedSig = textSignature(text);
+    /* A text taken in from SillyTavern's box stays as typed, which can differ from what the items compose to
+       (a blank line, a title left standing). composedAs then says what they composed to, or the next
+       save, whatever it was, read that difference as a change of theirs. */
+    const own = textSignature(composed);
+    if (own === persona.composedSig) delete persona.composedAs;
+    else persona.composedAs = own;
     // Any write, 가져오기 or 되돌리기 settles what an import left open.
     delete persona.absorbHoldSig;
+}
+
+// Whether the items compose to what they did when SillyTavern last had their text.
+export function composesAsBefore(persona) {
+    const now = textSignature(compose(persona).text);
+    return now === baselineSignature(persona) || now === persona?.composedAs;
 }
 
 /* A settings import makes records differ from SillyTavern's text without anyone editing its
@@ -32,7 +44,7 @@ export function holdImportedAbsorb(root, descriptions) {
         if (saysTheSame(persona, text)) { markComposed(persona, text); continue; }
         const sig = textSignature(text);
         // The text counts as an outside edit only while it differs from what was last written.
-        if (sig === baselineSignature(persona)) persona.composedSig = textSignature(compose(persona).text);
+        if (sig === baselineSignature(persona)) markComposed(persona, compose(persona).text);
         persona.absorbHoldSig = sig;
         held += 1;
     }
@@ -49,6 +61,10 @@ export function validTemplate(template) {
 
 const fill = (pattern, name) => String(pattern ?? '').split('{name}').join(name);
 
+// A name stored with a line break in it (typed before 0.6.1) broke its title in two, and no edit in
+// SillyTavern's box could be divided along it.
+const titleOf = name => (/[\r\n]/.test(name) ? oneLine(name) : name);
+
 /* Items printed without a title line: an own-format preamble or the whole-text item. Bare only
    while no filled item is printed above (joinBlocks): under another item's title its text would
    read as that item's, and the edit made in SillyTavern's box could not be divided. */
@@ -59,16 +75,17 @@ function untitledIds(persona) {
 // The title line for a section, or '' when the format adds none. Exported so screens
 // showing the composed text share the prompt's rule.
 export function headingLine(format, name, template) {
-    if (format === 'plain') return `${name}:`;
-    if (format === 'markdown') return `## ${name}`;
-    if (format === 'own') return validTemplate(template) ? fill(template.open, name) : `## ${name}`;
+    const title = titleOf(name);
+    if (format === 'plain') return `${title}:`;
+    if (format === 'markdown') return `## ${title}`;
+    if (format === 'own') return validTemplate(template) ? fill(template.open, title) : `## ${title}`;
     return '';
 }
 
 // The line that closes a block, for the own format only.
 function closingLine(format, name, template) {
     if (format !== 'own' || !validTemplate(template) || !template.close) return '';
-    return fill(template.close, name);
+    return fill(template.close, titleOf(name));
 }
 
 // The one join rule for every renderer and the write. An empty body contributes nothing,
@@ -318,10 +335,18 @@ function withoutTitle(item, items, text) {
    other title goes to that item, or to the first; all of it does where dividing would leave a text
    the next edit could not be divided from. */
 export function planAbsorb(persona, text) {
+    const typed = linesOf(text).map(lineKey);
+    const count = (keys, head) => keys.filter(key => key === head).length;
     const items = [];
     for (const section of persona?.sections ?? []) {
         const variant = liveVariant(persona, section);
-        if (variant) items.push(divisible(persona, section, variant.text, items.some(item => item.filled)));
+        if (!variant) continue;
+        // An untitled item was printed with its title under a filled one, and the title stays in SillyTavern's
+        // box when that one is emptied there: what is typed next above it is not this item's.
+        const titled = divisible(persona, section, variant.text, true);
+        const stands = section.untitled === true && items.length > 0 && !!titled.head
+            && count(typed, titled.head) > count(linesOf(variant.text).map(lineKey), titled.head);
+        items.push(stands || items.some(item => item.filled) ? titled : divisible(persona, section, variant.text));
     }
     if (!items.length) return { ok: false, reason: 'noItem' };
     const writesOf = (list, texts) => ({
@@ -329,10 +354,22 @@ export function planAbsorb(persona, text) {
         writes: list.flatMap((item, index) => (texts[index] === null ? [] : [{ sectionId: item.sectionId, text: texts[index] }])),
     });
     const filled = items.filter(item => item.filled);
+    // Text without a title comes first, so no empty item can stand above it. In a text that begins with the title
+    // of one and holds no line of it any more, that item was taken out whole.
+    if (filled.length && !filled[0].head) {
+        const at = items.indexOf(filled[0]);
+        const first = typed.find(key => key.trim());
+        const own = new Set(linesOf(filled[0].text).map(lineKey).filter(key => key.trim()));
+        const gone = filled.length === 1 || !typed.some(key => own.has(key));
+        if (gone && items.slice(0, at).some(item => item.head && item.head === first)) {
+            const { ok, texts } = divide(items.map((item, i) => (i === at ? { ...item, filled: false } : item)), text);
+            if (ok) return writesOf(items, texts.map((body, i) => body ?? (i === at ? '' : null)));
+        }
+        items.splice(0, at);
+    }
     if (filled.length > 1 && !headingLine(persona.headingFormat, 'x', persona.headingTemplate)) return { ok: false, reason: 'noTitles' };
     if (filled.length > 1) {
-        // Text without a title comes first, so no empty item can stand above it.
-        let list = filled[0].head ? items : items.slice(items.indexOf(filled[0]));
+        let list = items;
         for (;;) {
             const { ok, texts, reason, index } = divide(list, text);
             if (ok) return writesOf(list, texts);
@@ -474,7 +511,7 @@ export function writeDescription(ctx, avatarId, persona, activeAvatar) {
     if (avatarId === activeAvatar) pu.persona_description = result.text;
 
     // Baseline before emitting, so our own event cannot read as an outside edit.
-    markComposed(persona, result.text);
+    markComposed(persona, result.text, result.text);
 
     ctx.saveSettingsDebounced();
     ctx.eventSource.emit(ctx.event_types.PERSONA_UPDATED, avatarId);

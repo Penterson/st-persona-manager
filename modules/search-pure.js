@@ -57,14 +57,18 @@ const JONG_SPLIT = Object.freeze({
     17: [0, 'ㅂ'], 18: [17, 'ㅅ'], 19: [0, 'ㅅ'], 20: [0, 'ㅆ'], 21: [0, 'ㅇ'], 22: [0, 'ㅈ'], 23: [0, 'ㅊ'], 24: [0, 'ㅋ'],
     25: [0, 'ㅌ'], 26: [0, 'ㅍ'], 27: [0, 'ㅎ'],
 });
+// The finals a typed one may still become (갑 on its way to 값): JONG_SPLIT read the other way.
+const finalsAfter = jong => Object.keys(JONG_SPLIT).map(Number).filter(to => JONG_SPLIT[to][0] === jong);
+// The vowels typed on from ㅗ, ㅜ and ㅡ (오 on its way to 외), by index.
+const VOWELS_AFTER = Object.freeze({ 8: [9, 10, 11], 13: [14, 15, 16], 18: [19] });
 const SYL_RE = /[가-힣]/;
 
-/* A query matched place by place, as a list of slots: { eq } a character as typed, { cho } an initial
-   against a syllable's initial, { open } a syllable still taking its final (any text syllable with the
-   same initial and vowel). Used when the query mixes syllables and initials (김ㅊ), or ends on a
-   syllable the IME may still change: 추 on its way to 출, 간 on its way to 가나 (read as 가 then ㄴ).
-   null for a query of initials only or of no hangul. */
-function mixedPattern(qn) {
+/* A query matched place by place, as lists of slots, any of which will do: { eq } a character as typed,
+   { cho } an initial against a syllable's initial, { open } a syllable still taking its final (any text
+   syllable that is one of these without its final), { one } one of these syllables. Used when the query
+   mixes syllables and initials (김ㅊ), or ends on a syllable the IME may still change: 추 on its way to 출,
+   오 to 외, 갑 to 값, 간 to 가나 (read as 가 then ㄴ). null for a query of initials only or of no hangul. */
+function mixedPatterns(qn) {
     if (!qn || !SYL_RE.test(qn)) return null;
     // Code units, as the text is indexed.
     const slots = [];
@@ -73,33 +77,46 @@ function mixedPattern(qn) {
         else if (JAMO_RE.test(ch)) slots.push({ cho: ch });
         else slots.push({ eq: ch });
     }
-    let mixed = JAMO_RE.test(qn);
     const last = qn.charCodeAt(qn.length - 1);
-    if (last >= SYL_FIRST && last <= SYL_LAST) {
-        const jong = (last - SYL_FIRST) % 28;
-        const split = JONG_SPLIT[jong];
-        slots.pop();
-        if (split) slots.push({ eq: String.fromCharCode(last - jong + split[0]) }, { cho: split[1] });
-        else slots.push({ open: last });
-        mixed = true;
+    if (last < SYL_FIRST || last > SYL_LAST) return JAMO_RE.test(qn) ? [slots] : null;
+    slots.pop();
+    const jong = (last - SYL_FIRST) % 28;
+    const split = JONG_SPLIT[jong];
+    if (!split) {
+        const vowel = Math.floor(((last - SYL_FIRST) % 588) / 28);
+        return [[...slots, { open: [vowel, ...(VOWELS_AFTER[vowel] ?? [])].map(to => last + (to - vowel) * 28) }]];
     }
-    return mixed ? slots : null;
+    const patterns = [[...slots, { eq: String.fromCharCode(last - jong + split[0]) }, { cho: split[1] }]];
+    const grown = finalsAfter(jong);
+    if (grown.length) patterns.push([...slots, { one: grown.map(to => String.fromCharCode(last - jong + to)) }]);
+    return patterns;
 }
 
 function fits(slot, have) {
     if (slot.eq !== undefined) return have === slot.eq;
     if (slot.cho !== undefined) return toChosung(have ?? '') === slot.cho;
+    if (slot.one !== undefined) return slot.one.includes(have);
     const code = have?.charCodeAt(0) ?? 0;
-    return code >= SYL_FIRST && code <= SYL_LAST && code - ((code - SYL_FIRST) % 28) === slot.open;
+    return code >= SYL_FIRST && code <= SYL_LAST && slot.open.includes(code - ((code - SYL_FIRST) % 28));
 }
 
-// Where the slots first fit the text, or -1.
-function mixedIndex(t, slots) {
+// Where a list of slots first fits the text, or -1.
+function placeOf(t, slots) {
     outer: for (let i = 0; i + slots.length <= t.length; i++) {
         for (let k = 0; k < slots.length; k++) if (!fits(slots[k], t[i + k])) continue outer;
         return i;
     }
     return -1;
+}
+
+// The first place any of the patterns fits: { at, length }, or null.
+function mixedHit(t, patterns) {
+    let hit = null;
+    for (const slots of patterns) {
+        const at = placeOf(t, slots);
+        if (at >= 0 && (!hit || at < hit.at)) hit = { at, length: slots.length };
+    }
+    return hit;
 }
 
 function isSubsequence(text, q) {
@@ -174,7 +191,7 @@ let lastQuery = null;
 function prepQuery(term) {
     if (!lastQuery || lastQuery.raw !== term) {
         const qn = normalize(term);
-        lastQuery = { raw: term, qn, qc: toChosung(qn).replace(/[ㄳㄵㄶㄺ-ㅀㅄ]/g, ch => CLUSTERS[ch]), mixed: mixedPattern(qn) };
+        lastQuery = { raw: term, qn, qc: toChosung(qn).replace(/[ㄳㄵㄶㄺ-ㅀㅄ]/g, ch => CLUSTERS[ch]), mixed: mixedPatterns(qn) };
     }
     return lastQuery;
 }
@@ -182,7 +199,7 @@ function prepQuery(term) {
 // Match grades, 10 apart; rankOf multiplies by 1000 and adds at most 900 of
 // bonus, so a bonus can never flip a grade.
 const S_HEAD = 100;      // the text starts with the query
-const S_MIX_HEAD = 95;   // ...place by place, syllables as typed and initials as initials (mixedPattern)
+const S_MIX_HEAD = 95;   // ...place by place, syllables as typed and initials as initials (mixedPatterns)
 const S_IN = 90;         // the query sits inside the text as is
 const S_MIX_IN = 85;     // ...inside the text, place by place
 const S_CHO_HEAD = 80;   // the chosung form starts with the query
@@ -199,11 +216,8 @@ export function scoreOf(text, term) {
     if (!qn) return 0;
     if (t.startsWith(qn)) return S_HEAD;
     if (t.includes(qn)) return S_IN;
-    if (q.mixed) {
-        const at = mixedIndex(t, q.mixed);
-        if (at === 0) return S_MIX_HEAD;
-        if (at > 0) return S_MIX_IN;
-    }
+    const mixed = q.mixed ? mixedHit(t, q.mixed) : null;
+    if (mixed) return mixed.at === 0 ? S_MIX_HEAD : S_MIX_IN;
     if (JAMO_RE.test(qn)) {
         const tc = chosungOf(p);
         const qc = q.qc;
@@ -232,7 +246,7 @@ export function rankOf(text, term) {
     const qn = q.qn;
     const cover = Math.min(1, qn.length / Math.max(1, t.length));
     let at = t.indexOf(qn);
-    if (at < 0 && q.mixed) at = mixedIndex(t, q.mixed);
+    if (at < 0 && q.mixed) at = mixedHit(t, q.mixed)?.at ?? -1;
     if (at < 0 && JAMO_RE.test(qn)) at = chosungOf(p).indexOf(q.qc);
     if (at < 0 && (base === S_CHO_GAP || base === S_GAP)) {
         at = base === S_CHO_GAP ? chosungOf(p).indexOf(q.qc[0]) : t.indexOf(qn[0]);
@@ -281,10 +295,8 @@ export function matchRanges(text, term) {
     if (!q.qn) return [];
     let at = p.t.indexOf(q.qn);
     if (at >= 0) return spanOf(p, at, q.qn.length);
-    if (q.mixed) {
-        at = mixedIndex(p.t, q.mixed);
-        if (at >= 0) return spanOf(p, at, q.mixed.length);
-    }
+    const mixed = q.mixed ? mixedHit(p.t, q.mixed) : null;
+    if (mixed) return spanOf(p, mixed.at, mixed.length);
     const useCho = JAMO_RE.test(q.qn);
     if (useCho) {
         at = chosungOf(p).indexOf(q.qc);
@@ -309,8 +321,47 @@ export function textContains(text, term) {
     const q = prepQuery(term);
     if (!q.qn) return false;
     if (p.t.includes(q.qn)) return true;
-    if (q.mixed && mixedIndex(p.t, q.mixed) >= 0) return true;
+    if (q.mixed && mixedHit(p.t, q.mixed)) return true;
     return JAMO_RE.test(q.qn) && chosungOf(p).includes(q.qc);
+}
+
+// Long text matches almost any initials, so a description is read only for two characters or more, one of
+// them a syllable or a letter.
+const readsLongText = qn => qn.length >= 2 && /[^ㄱ-ㅎㅏ-ㅣ]/.test(qn);
+
+/* A persona searched by more than the name on screen: automatic naming changes that very name, and
+   the others tell a variation apart. fields: { name, names: [[lang, name]], title, tags, versions, description }.
+   Its names, title and tags count alike, the name on screen first among equals; then the names of its
+   versions; last its description. Answers { rank, why }, why null where the name on screen matched and
+   { field, lang, text } otherwise, or null without a match. */
+export function personaMatch(query, { name, names, title, tags, versions, description }) {
+    let best = { rank: rankOf(name ?? '', query), why: null };
+    const offer = (field, text, share = 1, lang) => {
+        const rank = rankOf(text ?? '', query) * share;
+        if (rank > best.rank) best = { rank, why: { field, lang, text } };
+    };
+    for (const [lang, text] of names ?? []) offer('names', text, 1, lang);
+    offer('title', title);
+    for (const text of tags ?? []) offer('tags', text);
+    if (best.rank) return best;
+    for (const text of versions ?? []) offer('versions', text, 0.001);
+    if (best.rank) return best;
+    if (!readsLongText(prepQuery(query).qn) || !textContains(description ?? '', query)) return null;
+    return { rank: 0.001, why: { field: 'description', text: description } };
+}
+
+const EXCERPT_BEFORE = 10;
+const EXCERPT_AFTER = 40;
+
+// The part of a long text around the match, on one line.
+export function excerptOf(text, query) {
+    const src = srcOf(text);
+    const [at, end] = matchRanges(text, query)[0] ?? [0, 0];
+    const from = Math.max(0, at - EXCERPT_BEFORE);
+    const to = Math.min(src.length, end + 1 + EXCERPT_AFTER);
+    // A cut through a surrogate pair would leave half a character.
+    const piece = src.slice(from, to).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '').replace(/\s+/g, ' ').trim();
+    return `${from > 0 ? '…' : ''}${piece}${to < src.length ? '…' : ''}`;
 }
 
 /* Language detection */
@@ -450,7 +501,7 @@ export function contextLanguage(sources = {}) {
     for (const [lang, score] of Object.entries(scores)) {
         if (!best || score > scores[best]) best = lang;
     }
-    return { lang: best && scores[best] >= MIN_EVIDENCE ? best : null, scores };
+    return best && scores[best] >= MIN_EVIDENCE ? best : null;
 }
 
 // Both caches hold whole description bodies, so resetState (state.js) clears them:

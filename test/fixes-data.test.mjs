@@ -217,8 +217,8 @@ test('a listing encodes the address and reads the label off the name as written'
     assert.deepEqual(listing.map(asset => asset.label), ['pose #2', '50%', '50%25off', '포즈', 'plain-1']);
     assert.deepEqual(listing.map(asset => asset.path), [
         '/characters/persona_x/pose%20%232.png?t=2026',
-        '/characters/persona_x/50%25.png',
-        '/characters/persona_x/50%2525off.png?t=1',
+        '/characters/persona_x/50%2525.png',
+        '/characters/persona_x/50%252525off.png?t=1',
         `/characters/persona_x/${encodeURIComponent('포즈')}.png`,
         '/characters/persona_x/plain-1.png?t=3',
     ]);

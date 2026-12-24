@@ -51,7 +51,7 @@ test('with the group chips hidden the list shows everyone, and the stored filter
 test('관리 시작 and [관리자] have no switch', () => {
     const quick = readFileSync(new URL('../modules/quickbar.js', import.meta.url), 'utf8');
     // The unmanaged step is built whatever the switches say.
-    assert.match(quick, /: \[\(\) => adoptGroup\(s, writable\)\];/);
+    assert.match(quick, /: \[kept\('adopt', adoptGroup\)\];/);
     // The manager button is outside the filtered cells.
     assert.match(quick, /\.filter\(shown\)\.map\(tab\),\r?\n\s*\[STRINGS\.quick\.openManager,/);
     assert.ok(!Object.values(QUICK_FOOT_KEYS).some(key => /manage/i.test(key)));

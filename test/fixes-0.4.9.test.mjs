@@ -195,11 +195,12 @@ test('a body saved in the manager between two edits in the box stays in history'
         saveAndComposeFor(AVATAR);
         now += 60_000;
         w.type('상자에서 또 고친 글');
-        assert.deepEqual(p.history.v0.map(entry => entry.text), ['처음 글', '관리자에서 새로 쓴 글']);
+        // What was typed in the box is kept as well: saved over in the manager, it stood nowhere (0.6.1).
+        assert.deepEqual(p.history.v0.map(entry => entry.text), ['처음 글', '상자에서 고친 글', '관리자에서 새로 쓴 글']);
         // The run itself still merges.
         now += 60_000;
         w.type('상자에서 또 고친 글!');
-        assert.equal(p.history.v0.length, 2);
+        assert.equal(p.history.v0.length, 3);
     } finally { Date.now = real; }
 });
 

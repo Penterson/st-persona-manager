@@ -5,7 +5,7 @@
 // for the live active persona, so a persona not being played can be edited.
 import {
     MODULE_NAME, makeId, appendSection, getPersona, findVersion, findSection, findVariant, liveVariant, ensurePersona,
-    HEADING_FORMATS, VIEW_MODES, pickInEveryVersion, linesOf,
+    HEADING_FORMATS, VIEW_MODES, pickInEveryVersion, linesOf, choiceDetail, keepLeftOut,
 } from './store.js';
 import {
     CYCLE_MODES, OWN_PICTURE, normalizeCycle, cycleCandidates, chatPick, keptChatKey, keepChatKey,
@@ -14,12 +14,12 @@ import {
     getState, getRoot, adoptFor, saveAndComposeFor, refreshAssets, KEEP_DESCRIPTION_KINDS, logFor,
     activeNow, ambiguousNow, writeSetting, applyAbsorb, refresh, showInSillyTavern,
 } from './state.js';
-import { freshContext, saveSettings } from './ctx.js';
+import { freshContext, saveSettings, saveChatNow } from './ctx.js';
 import {
     compose, composePicked, composeFrom, hasDiverged, headingLine, validTemplate,
     readPlacement, writePlacement, splitFullText, fullTextSplittable, joinedText, bareIds, planAbsorb,
 } from './compose.js';
-import { addLog, snapshot, capHistory, restore, diffWords } from './history.js';
+import { addLog, snapshot, keepNextSave, capHistory, restore, diffWords } from './history.js';
 import { tokensOf, resetTokens } from './tokens.js';
 import { characterKey, linkedCharacters } from './version-link.js';
 import { toggleMember, modifiedAt, sortEntries, SORT_KEYS } from './roster.js';
@@ -27,6 +27,7 @@ import { itemsWithText, planResplit, applyResplit, splitOwnSections, seedOwnSect
 import {
     validCrop, clampView, cropFromView, viewFromCrop, previewBox, cropPixels, MAX_ZOOM as MAX_FRAMING_ZOOM,
 } from './framing.js';
+import { followTouchSelection, textView } from './touch-select.js';
 import {
     isTextEntry, pickApplicable, versionApplicable, commandSafeKey, commandSafeText, keyShadowed, waitFor, nameCollides, rosterWritable,
     CREATE_WAIT_TURNS, conversationLanguage, pickPersonaCommand, NAME_LANGUAGES, nextVersionName,
@@ -34,7 +35,7 @@ import {
 } from './quickbar-pure.js';
 import {
     closePanel, notify, askConfirm, askChoice, askText, askName,
-    thumbnailUrl, markedText, pagerRow, applyShapeClass, listUi, searchRow, rankByQuery, filterChips,
+    thumbnailUrl, markedText, pagerRow, showPageTop, applyShapeClass, listUi, searchRow, rankByQuery, filterChips, searchPersonas, whyLine, titleTag, lockMark,
     applyPersonaName, personaImageChanged, runBoundImageWrite, notifyBoundImageFailure, notifyBoundImageApplied, adoptModeRow,
     setAutoName, scheduleAutoName, takeBackDelete, asOwnChoice, asBefore, undoWords, downloadFile, fileStamp, readPickedFile, releaseToasts, reportCommit, personaTileOf, takeDropMark, deletePersonas,
     personaDeleteAvailable, personaDeleteRefusal, runCommand, commandArg, copyAndSay, storedDescription,
@@ -57,10 +58,10 @@ import {
 import {
     canDeleteSection, removeSection, removeSections, moveSection, reorderSection, deleteVariant,
     moveVariant, snapshotAsVariant,
-    renameLabel, deleteLabel, versionSummary, versionSummaryLine, NO_PICK_LABEL,
+    renameLabel, deleteLabel, versionChoices, versionSummaryLine, NO_PICK_LABEL,
     putDraft, peekDraft, dropDraft, clearDrafts, rowKey,
     historyView, hasEvictionNotice, previewText,
-    assetSelected, toggleAssetSelection, insertTagText, insertAtCursor,
+    shownAssets, toggleAssetSelection, insertTagText, insertAtCursor,
     applyReplacement, buildReplaceBlocks, makeReplaceVersion, replaceVersionUndo, undoReplaceVersion,
     addTag, removeTag, missingDefaultSections, fillDefaultSections, isLeftOut, blankChoice, serializePersona, parsePersonaFile, importPersonaOnto,
     planFullTextSave, readSelectOptions, parseDepth, copyPersonaOnto,
@@ -92,9 +93,31 @@ let managerTab = 'compose';
 let openVariant = null;
 let editorDirty = false;
 let closeAsked = false;
-// Scroll offset per screenKey(), restored by drawManager.
+// Where each screen (screenKey) was left, restored by drawManager, also after the manager was closed.
 let lastScreen = null;
-const scrollByScreen = new Map();
+const placeByScreen = new Map();
+
+const bodyField = scroll => scroll.querySelector('.pm-manager-editor-text');
+// What its list shows: the page and the search.
+const listShown = scroll => `${scroll.querySelector('[data-pm-page]')?.dataset.pmPage ?? 1} ${scroll.querySelector('.pm-search-input')?.value ?? ''}`;
+
+// How far down, in which list, and where the item stands whose body is open.
+function placeIn(scroll) {
+    const item = bodyField(scroll)?.closest('[data-pm-section]');
+    return {
+        top: scroll.scrollTop,
+        list: listShown(scroll),
+        item: item ? scroll.scrollTop + item.getBoundingClientRect().top - scroll.getBoundingClientRect().top : null,
+    };
+}
+
+/* A place kept, on the screen as it is drawn now: closed and opened again its lists are on their first page and
+   its open body is folded, and the same offset showed something else. From inside or below the body it is the
+   item then. */
+function placeAgain(place, scroll) {
+    if (!place || place.list !== listShown(scroll)) return 0;
+    return place.item !== null && !bodyField(scroll) ? Math.min(place.item, place.top) : place.top;
+}
 
 // The screen a draw shows, for scroll restore: the picker, or a persona's tab with the revise
 // screen or the full text open over it. The body editor opens inside its item's row, so it is
@@ -131,6 +154,7 @@ let reviseSteps = [];
 let reviseSelection = null;
 let reviseEditing = null;
 let revisePopupHide = 0;
+let revisePopupSettle = 0;
 let revisePopupFrame = 0;
 let reviseScrollToBox = false;
 // Full-text screen: fullBlocks pins each textarea to the body it was drawn from; fullTexts
@@ -194,21 +218,21 @@ function scheduleDraw() {
 
 /* Shell */
 
-// The history tab's text boxes are capped from the same measure. The top offset is non-zero when
-// a focused field is panned into view (a pinch zoom keeps the geometry, see viewportFit). While
+// The top offset is non-zero when a focused field is panned into view (a pinch zoom keeps the geometry,
+// see viewportFit). While
 // typing on a touch screen, style.css drops the tabs and the section band to leave the keyboard's leftover
 // height to the text.
 const panelFit = viewportFit(PANEL_ID, (height, vv, panel) => {
     typingRoom(panel, vv, () => panelFit.schedule());
+    // The pinned buttons can take another height with it.
+    stickyTask.schedule();
     return {
         height: `${Math.round(height)}px`,
-        '--pm-history-cap': `${Math.round(height * 0.4)}px`,
         top: `${Math.max(0, Math.round(vv?.offsetTop ?? 0))}px`,
     };
 });
 
-function openManager(tab) {
-    const wanted = TAB_KEYS.includes(tab) ? tab : 'compose';
+function openManager(wanted) {
     if (document.getElementById(HOST_ID)) {
         // As a tab tap does: the tab drawn next has no field for the typing.
         stashDraft();
@@ -234,12 +258,12 @@ function openManager(tab) {
 
     const panel = el('div', 'pm-panel pm-manager-panel');
     panel.id = PANEL_ID;
-    panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', STRINGS.manager.screenAria);
     blockDrawerClose(panel);
 
-    // ESC and the Android back gesture ask about unsaved work first (requestClose).
-    const host = openHost(HOST_ID, 'pm-manager-host', [panel], requestClose);
+    // ESC and the Android back gesture ask about unsaved work first (requestClose). One that cannot be held back
+    // closes the screen whatever is done here, and is answered by the close below: a question asked here too lay
+    // under the screen shown again, and [닫기] waited for its answer.
+    const host = openHost(HOST_ID, 'pm-manager-host', STRINGS.manager.screenAria, [panel], e => { if (e?.cancelable === false) keepPlace(); else void requestClose(); });
     /* Chromium's close watcher lets a second back gesture close the dialog natively, so a close
        we did not start runs our teardown (a host left behind blocks reopening). quickbar.js
        dropHost's close, for a non-dialog SillyTavern popup, is not one. */
@@ -258,15 +282,18 @@ function openManager(tab) {
         closeManager();
         if (kept) notify('info', STRINGS.manager.draftKept);
     });
-    drawManager();
+    // Its height first: without one the drawn screen has nothing to scroll, and its place was lost.
     panelFit.fit();
+    drawManager();
     trackViewport(screenCleanups, panelFit.schedule);
     // A field taking or losing focus changes the typing room before the keyboard moves.
     track(screenCleanups, panel, 'focusin', panelFit.schedule);
     track(screenCleanups, panel, 'focusout', panelFit.schedule);
     // The revise screen's edit popup follows the selection, which has no per-node event.
     track(screenCleanups, document, 'selectionchange', onReviseSelectionChange);
-    track(screenCleanups, panel, 'keydown', onSaveShortcut);
+    screenCleanups.push(followTouchSelection(host, '.pm-revise-text, .pm-manager-text'));
+    // On the dialog, which has the focus after a control redrawn with the press (dom.js keepingFocus).
+    track(screenCleanups, host, 'keydown', onSaveShortcut);
 }
 
 // Ctrl+S saves the body editor or the full text; on any other screen the key is left alone.
@@ -331,9 +358,17 @@ async function requestClose() {
     if (kept) notify('info', STRINGS.manager.draftKept);
 }
 
+// A text is edited, tried in the chat and edited again: the place is kept until the page is loaded again. A dialog
+// the browser has closed has no layout, and reads as standing at the top.
+function keepPlace() {
+    const scroll = bodyScroll();
+    if (scroll?.clientHeight && lastScreen !== null) placeByScreen.set(lastScreen, placeIn(scroll));
+}
+
 // Closes to the chat. It used to step back to the quick panel it was opened from, which then
 // took a second tap to close.
 function closeManager() {
+    keepPlace();
     runCleanups(screenCleanups);
     // Before the host goes, which may hold SillyTavern's toast container.
     releaseToasts();
@@ -343,7 +378,6 @@ function closeManager() {
     moveTarget(null);
     closeAsked = false;
     lastScreen = null;
-    scrollByScreen.clear();
     // Otherwise detached rows, thumbnails and their closures live until the next open.
     rowNodes.clear();
     pickerThumbs.clear();
@@ -520,12 +554,16 @@ function commit(kind, detail, { write, outside, force } = {}) {
         force: force ?? kind === 'version-apply',
     });
     if (!result) { notify('error', refusalMessage(avatar)); scheduleDraw(); return false; }
+    keptBySave = result.keptOutside ?? null;
     // Any other write of the description moves on from the combination a version apply replaced.
     if (kind !== 'version-apply' && writes) clearCombo(avatar);
     lastMissing = reportCommit(persona, kind, detail, result, lastMissing);
     scheduleDraw();
     return true;
 }
+
+// The outside text the last commit kept as a choice (state.js keepOutsideText), or null.
+let keptBySave = null;
 
 /* Writes: delete undo */
 
@@ -537,6 +575,18 @@ function armDeleteUndo(mark, kind, label) {
     const persona = getPersona(getRoot(), mark.avatar);
     if (!persona) return;
     armUndo(mark.avatar, label, withKeptOutside(mark.before, persona), undoShape(persona), kind);
+}
+
+// A record as it was before all of it was replaced, with the outside text the save put into the new one
+// and nothing else of it.
+function withKeptOnly(before, kept) {
+    return withKeptOutside(before, kept && { sections: [{ id: kept.sectionId }], variants: { [kept.sectionId]: [kept.variant] } });
+}
+
+// After the commit of a split, which takes the items apart: the way back a copied-over record has.
+function armSplitUndo(mark, label) {
+    const persona = getPersona(getRoot(), mark.avatar);
+    if (persona) armUndo(mark.avatar, label, withKeptOnly(mark.before, keptBySave), undoShape(persona), 'replace');
 }
 
 // The banner's [삭제 취소].
@@ -560,7 +610,7 @@ function undoBox(entry, writable, reason) {
     const words = undoWords(entry);
     const box = bannerOf('pm-manager-undo', words.banner);
     box.append(actionsRow([actionButton(words.button, () => undoDelete(), writable, '', reason)]));
-    return box;
+    return spentBySave(box);
 }
 
 /* Writes: sections */
@@ -729,7 +779,7 @@ function addVariant(sectionId) {
     return afterAsking(() => askName(STRINGS.manager.newChoiceName, ''), (persona, label) => {
         if (!Array.isArray(persona.variants[sectionId])) { fail(STRINGS.manager.itemGone); return; }
         persona.variants[sectionId].push({ id: makeId(freshContext()?.uuidv4), label, text: '', updatedAt: Date.now() });
-        commit('variant-add', label);
+        commit('variant-add', choiceDetail(persona, sectionId, label));
     });
 }
 
@@ -738,7 +788,7 @@ function renameVariant(sectionId, variantId, current) {
         const variant = findVariant(persona, sectionId, variantId);
         if (!variant) { fail(STRINGS.manager.choiceGone); return; }
         variant.label = label;
-        commit('variant-rename', label);
+        commit('variant-rename', choiceDetail(persona, sectionId, label));
     });
 }
 
@@ -756,7 +806,7 @@ function duplicateVariant(sectionId, variantId) {
         updatedAt: Date.now(),
     };
     list.splice(list.indexOf(source) + 1, 0, copy);
-    commit('variant-duplicate', copy.label);
+    commit('variant-duplicate', choiceDetail(s.persona, sectionId, copy.label));
 }
 
 function shiftVariant(sectionId, variantId, delta) {
@@ -764,7 +814,7 @@ function shiftVariant(sectionId, variantId, delta) {
     if (!s) return;
     const label = findVariant(s.persona, sectionId, variantId)?.label ?? '';
     if (!moveVariant(s.persona, sectionId, variantId, delta)) return;
-    commit('variant-move', label);
+    commit('variant-move', choiceDetail(s.persona, sectionId, label));
 }
 
 function dropVariant(sectionId, variantId, label) {
@@ -801,12 +851,10 @@ function snapshotKeepingIndex(persona, variantId, previous, now, settings, optio
 // saved text just kept.
 function settleDraft(persona, sectionId, variantId, draft, now, settings) {
     if (draft !== null && (settings.historyPerVariant ?? 0) >= 2) {
-        // Over a restore, the live text may stand nowhere else (history.js restore): the mark that
-        // keeps the next save from merging it away moves to the new top.
+        // The mark that keeps the next save from merging the live text away (history.js keepNextSave)
+        // moves to the new top.
         const restored = persona.history?.[variantId]?.at(-1)?.restored === true;
-        if (snapshotKeepingIndex(persona, variantId, draft, now, settings, { force: true }) && restored) {
-            persona.history[variantId].at(-1).restored = true;
-        }
+        if (snapshotKeepingIndex(persona, variantId, draft, now, settings, { force: true }) && restored) keepNextSave(persona, variantId);
     }
     dropDraft(targetAvatar, sectionId, variantId);
 }
@@ -833,6 +881,7 @@ function saveVariantText(sectionId, variantId, text) {
     }
     const now = Date.now();
     snapshotKeepingIndex(s.persona, variantId, previous, now, s.settings);
+    keepLeftOut(s.persona, sectionId, variant, text, freshContext()?.uuidv4, now);
     variant.text = text;
     variant.updatedAt = now;
     // A snapshot is the only moment the total grows, so the global caps apply here.
@@ -840,11 +889,28 @@ function saveVariantText(sectionId, variantId, text) {
     editorDirty = false;
     // A leftover draft would be restored over the saved text on next open.
     dropDraft(s.avatar, sectionId, variantId);
-    if (commit('variant-edit', variant.label ?? '')) {
+    if (commit('variant-edit', choiceDetail(s.persona, sectionId, variant.label))) {
         notify('success', STRINGS.manager.bodySaved(findSection(s.persona, sectionId)?.name ?? '', variant.label ?? ''));
+        dropSpentOffers();
     }
     // Now: a save by Ctrl+S leaves the focus in the field, which holds the redraw.
     refreshSizeLines();
+}
+
+/* What a save of the text ends is taken off the screen at once: 삭제 취소, the outside edit's banner, the note of
+   a restored draft. After Ctrl+S the focus stays in the field, which holds the redraw, and pressed they
+   did nothing, or said they had. */
+function dropSpentOffers() {
+    const s = targetState();
+    // A save that changes nothing in the prompt leaves an outside edit waiting.
+    const waiting = { outside: !!s?.persona && hasDiverged(freshContext(), s.avatar, s.persona) };
+    for (const node of document.querySelectorAll(`#${PANEL_ID} [data-pm-spent]`)) if (!waiting[node.dataset.pmSpent]) node.remove();
+}
+
+// Marks what the next save of a text ends.
+function spentBySave(node, kind = 'offer') {
+    node.dataset.pmSpent = kind;
+    return node;
 }
 
 /* Writes: versions */
@@ -893,7 +959,7 @@ function snapshotToChoice(variantId, index) {
     const copy = snapshotAsVariant(s.persona, found.section.id, variantId, entry,
         STRINGS.manager.historyChoiceName(found.variant.label ?? ''), makeId(freshContext()?.uuidv4), Date.now());
     if (!copy) { fail(STRINGS.manager.snapshotGone); return; }
-    if (commit('variant-add', copy.label)) notify('success', STRINGS.manager.historyAsChoiceDone(copy.label));
+    if (commit('variant-add', choiceDetail(s.persona, found.section.id, copy.label))) notify('success', STRINGS.manager.historyAsChoiceDone(copy.label));
 }
 
 function restoreSnapshot(variantId, index) {
@@ -918,7 +984,11 @@ function restoreSnapshot(variantId, index) {
         capHistory(after.root, after.settings, now);
         historyIndex = null;
         if (openVariant?.variantId === variantId) { openVariant = null; editorDirty = false; }
-        if (commit(null, '')) notify('success', STRINGS.manager.restoreDone);
+        if (!commit(null, '')) return;
+        // Its text closes with it, and the screen would stand in the change log.
+        const scroll = bodyScroll();
+        if (scroll) scroll.scrollTop = 0;
+        notify('success', STRINGS.manager.restoreDone);
     });
 }
 
@@ -943,6 +1013,8 @@ async function absorbOutsideTarget() {
     if (!(await confirmDropWorking(null))) return;
     const s = guardWrite();
     if (!s) return;
+    // Settled since the draw: nothing to take in.
+    if (!hasDiverged(freshContext(), s.avatar, s.persona)) { scheduleDraw(); return; }
     // Planned again at the tap: the text may have changed since the draw.
     const plan = planAbsorb(s.persona, archivedDescription(s.avatar));
     if (!plan.ok) {
@@ -1005,16 +1077,38 @@ function forgetWritten(avatar, labels) {
 }
 
 // Answers how many files went up. expected, when given, is the persona the files are for: a
-// screen that moved to another one refuses them.
-function uploadAssets(files, expected) {
-    return runBusy('upload', null, started => uploadAssetsNow(files, started, expected));
+// screen that moved to another one refuses them. replacing: that a file goes was asked already.
+function uploadAssets(files, expected, replacing = false) {
+    return runBusy('upload', null, started => uploadAssetsNow(files, started, expected, replacing));
 }
 
-async function uploadAssetsNow(files, started, expected) {
-    const s = guardTarget(expected);
+/* The names these files would take over: SillyTavern first removes every file of the name, whatever its
+   extension (sprites.js), so a second image.jpg took the first one from the versions showing it. In any case
+   of letters, as on Windows walk.png is written over Walk.png. */
+async function namesTaken(files, root, avatar) {
+    let list = listingReady(avatar) ? assetState.list : [];
+    if (!listingReady(avatar)) {
+        try { list = await listAssets(needContext(), resolveFolderKey(root, avatar)); } catch { /* unknown: nothing to ask about */ }
+    }
+    // Asked about by the name in the folder.
+    const there = new Map(list.map(item => [item.label.toLowerCase(), item.label]));
+    const names = files.map(file => labelOf(file?.name ?? ''));
+    const keys = names.map(name => name.toLowerCase());
+    return [...new Set(names.flatMap((name, index) => (there.has(keys[index]) || keys.indexOf(keys[index]) !== index ? [there.get(keys[index]) ?? name] : [])))];
+}
+
+async function uploadAssetsNow(files, started, expected, replacing) {
+    let s = guardTarget(expected);
     if (!s || refusedWrite(s)) return 0;
-    started();
     const startAvatar = targetAvatar;
+    if (!replacing) {
+        const taken = await namesTaken(files, s.root, startAvatar);
+        if (taken.length && !(await askConfirm(STRINGS.manager.confirmReplaceAssets(taken.join(', '))))) return 0;
+        // Read again: the screen may have moved on, or the data been replaced.
+        s = guardTarget(startAvatar);
+        if (!s || refusedWrite(s)) return 0;
+    }
+    started();
     // Claimed once for the whole batch; guardTarget proved the entry exists.
     const key = claimFolderKey(s.root, startAvatar, saveSettings);
     let ok = 0;
@@ -1097,7 +1191,6 @@ async function refreshAssetViews(avatar) {
     else if (assetState.avatar === avatar) assetState = { avatar: null, list: [], error: null, loading: false };
     if (getState()?.avatar === avatar) {
         await refreshAssets();
-        // Again: the failure banner also reads state.js's listing.
         scheduleDraw();
     }
     // index.js forgets that the folder was listed empty and re-points chat pictures whose file
@@ -1136,7 +1229,11 @@ function setCycleMode(mode) {
     updateCycle(cycle => { cycle.mode = mode; }, STRINGS.manager.cycleModes[mode]);
 }
 
+// The candidates' lines, once opened or ticked: they stay until another persona is shown.
+let cycleOpen = false;
+
 function toggleCycleOwn() {
+    cycleOpen = true;
     const chosen = normalizeCycle(targetState()?.persona?.avatarCycle).withAvatar;
     const name = STRINGS.manager.cycleOwnPicture;
     updateCycle(cycle => { cycle.withAvatar = !cycle.withAvatar; },
@@ -1144,6 +1241,7 @@ function toggleCycleOwn() {
 }
 
 function toggleCycleFile(label) {
+    cycleOpen = true;
     const chosen = normalizeCycle(targetState()?.persona?.avatarCycle).files.includes(label);
     updateCycle(cycle => {
         cycle.files = cycle.files.includes(label) ? cycle.files.filter(file => file !== label) : [...cycle.files, label];
@@ -1165,7 +1263,7 @@ function repickChatPicture() {
     const { pick } = chatPick(undefined, candidates, Math.random, keptChatKey(ctx.chatMetadata, s.avatar) ?? null);
     if (!pick) { fail(STRINGS.manager.cycleNoCandidates); return; }
     if (!keepChatKey(ctx.chatMetadata, s.avatar, pick.key)) { fail(STRINGS.manager.cycleNoChat); return; }
-    ctx.saveMetadataDebounced?.();
+    saveChatNow(ctx);
     notify('info', STRINGS.manager.cycleChatPicked(pick.key === OWN_PICTURE ? STRINGS.manager.cycleOwnPicture : pick.key));
     scheduleDraw();
 }
@@ -1250,6 +1348,7 @@ function moveTarget(avatar) {
     composeSettingsOpen = false;
     personaOpen = false;
     namesOpen = false;
+    cycleOpen = false;
     resetRevise();
     resetLists();
     targetAvatar = avatar;
@@ -1307,6 +1406,8 @@ function openHistoryFor(variantId) {
     historyVariant = variantId;
     historyIndex = firstSnapshotIndex(targetState()?.persona, variantId);
     historyMode = 'diff';
+    // From the top: the place kept is one in the text read here before.
+    placeByScreen.delete(screenKey());
     scheduleDraw();
 }
 
@@ -1338,7 +1439,8 @@ async function selectTarget(avatar) {
 async function adoptTarget() {
     const avatar = targetAvatar;
     if (!avatar) return;
-    if (!(await askConfirm(STRINGS.manager.confirmAdopt))) return;
+    const mode = getRoot()?.settings.adoptSplitMode;
+    if (!(await askConfirm(STRINGS.manager.confirmAdopt(STRINGS.common.adoptModeResults[mode])))) return;
     if (avatar !== targetAvatar) { notify('error', STRINGS.manager.targetMovedNotAdopted); return; }
     // An existing record's items are not a split to announce.
     const existed = !!getPersona(getRoot(), avatar);
@@ -1498,6 +1600,8 @@ function redrawRows(keys) {
     });
     // The tapped button went with its row; the keyboard user lands on the new one.
     refocus?.querySelector('.pm-manager-rowname')?.focus?.({ preventScroll: true });
+    // The screen is longer or shorter now (paintTabEnd).
+    stickyTask.schedule();
     return true;
 }
 
@@ -1533,7 +1637,8 @@ function rowName(key, parts, summary, parent = null) {
     return rowNameButton(parts, summary, expandedRow === key, () => toggleExpanded(key, parent));
 }
 
-function foldMark(open, onToggle) {
+// [⋯], a row's tools: filled while they show.
+function toolsButton(open, onToggle) {
     const btn = actionButton('⋯', onToggle, true, STRINGS.common.more);
     btn.classList.add('pm-manager-more');
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -1541,15 +1646,19 @@ function foldMark(open, onToggle) {
 }
 
 function moreButton(key, parent = null) {
-    return foldMark(expandedRow === key, () => toggleExpanded(key, parent));
+    return toolsButton(expandedRow === key, () => toggleExpanded(key, parent));
 }
 
-// A folding block above a tab's list, shaped like a row, with its own open flag.
+// A folding block above a tab's list, shaped like a row, with its own open flag: one control the width of the
+// line, with the + and − of the quick panel's folds.
 function foldBox(className, title, summary, open, onToggle) {
     const box = el('div', `${className}${open ? ' pm-manager-rowopen' : ''}`);
     const head = rowHead();
-    head.append(rowNameButton([el('span', 'pm-manager-name', title)], summary, open, onToggle));
-    head.append(foldMark(open, onToggle));
+    const line = rowNameButton([el('span', 'pm-manager-name', title)], summary, open, onToggle);
+    const mark = el('span', 'pm-manager-foldmark', open ? '−' : '+');
+    mark.setAttribute('aria-hidden', 'true');
+    line.append(mark);
+    head.append(line);
     box.append(head);
     return box;
 }
@@ -1629,12 +1738,12 @@ function variantEditor(section, variant, writable, reason) {
     if (restored) {
         // Unsaved text again, so closing asks.
         editorDirty = true;
-        box.append(noteOf(STRINGS.manager.editorRestored));
+        box.append(spentBySave(noteOf(STRINGS.manager.editorRestored)));
     }
     const area = el('textarea', 'pm-manager-editor-text');
     area.dataset.pmBody = variant.id;
     area.value = restored ? draft : stored;
-    // Sized at draw only: a box that grew while typing would move the line under the finger.
+    // For browsers without field-sizing (style.css), which keep this height while typing.
     area.rows = editorRows(area.value, document.getElementById(PANEL_ID)?.clientWidth || window.innerWidth);
     area.disabled = !writable;
     area.setAttribute('aria-label', STRINGS.manager.editorAria(variant.label ?? ''));
@@ -1653,8 +1762,6 @@ function variantEditor(section, variant, writable, reason) {
         sizeLines.schedule();
     });
     box.append(area);
-    // Updated by sizeLines, never by a redraw, which would pull the field out mid composition.
-    box.append(el('div', 'pm-manager-size pm-size-editor', editorSizeText(area.value)));
 
     const save = actionButton(STRINGS.common.save, () => {
         const text = readEditorText();
@@ -1670,22 +1777,27 @@ function variantEditor(section, variant, writable, reason) {
        draft store on the way (openHistoryFor). */
     buttons.push(actionButton(STRINGS.manager.historyOpen(snapshots), () => openHistoryFor(variant.id), true));
     if (restored) {
-        buttons.push(actionButton(STRINGS.manager.editorDiscard, () => {
+        buttons.push(spentBySave(actionButton(STRINGS.manager.editorDiscard, () => {
             dropDraft(targetAvatar, sectionId, variant.id);
             editorDirty = false;
             scheduleDraw();
-        }, true, STRINGS.manager.editorDiscardTitle));
+        }, true, STRINGS.manager.editorDiscardTitle)));
     }
     buttons.push(actionButton(STRINGS.manager.editorBackToList, () => {
         stashDraft();
         // Reopen the edited item so the row the user came from is visible.
         closeRows();
         if (openVariant) expandedRow = rowKey('section', openVariant.sectionId);
+        foldedSection = openVariant?.sectionId ?? null;
         openVariant = null;
         editorDirty = false;
         scheduleDraw();
     }, true, STRINGS.manager.editorCloseTitle));
-    box.append(editorFoot(buttons));
+    // Its size with the pinned buttons: under a field as tall as its text it lay out of view. Updated by
+    // sizeLines, never by a redraw, which would pull the field out mid composition.
+    const foot = editorFoot(buttons);
+    foot.prepend(el('div', 'pm-manager-size pm-size-editor', editorSizeText(area.value)));
+    box.append(foot);
     return box;
 }
 
@@ -1715,19 +1827,30 @@ function takeEditorFocus(panel) {
     try { panel.querySelector('[data-pm-editing]')?.scrollIntoView({ block: 'start' }); } catch { /* best effort */ }
 }
 
+// The item whose body was just folded: read to its end, a long one left its row above the view.
+let foldedSection = null;
+
+function showFoldedSection(panel) {
+    const id = foldedSection;
+    foldedSection = null;
+    [...panel.querySelectorAll('[data-pm-section]')].find(node => node.dataset.pmSection === id)?.scrollIntoView?.({ block: 'nearest' });
+}
+
 /* A rebuild of part of the tab (a row, the searched list) makes the open editor's field anew from
    the stored body; what was typed in it is carried over, as a full draw does. */
 function keepingEditorTyping(rebuild) {
     const panel = document.getElementById(PANEL_ID);
     const typed = editorDirty ? fieldSnapshot(openEditorField(panel)) : null;
     const scrolls = boxScrolls(panel);
-    const result = rebuild();
+    const scroll = typed ? bodyScroll() : null;
+    const top = scroll?.scrollTop;
+    rebuild();
     if (typed) {
         restoreField(panel?.querySelector('.pm-manager-editor-text'), typed);
         refreshSizeLines();
+        if (scroll && scroll.scrollTop !== top) scroll.scrollTop = top;
     }
     putBoxScrolls(panel, scrolls);
-    return result;
 }
 
 // One choice: its name and the open-body action; the rest waits behind the row tap.
@@ -1823,7 +1946,7 @@ function sectionBlock(persona, section, index, writable, reason) {
     head.append(pick);
     head.append(dragHandle(section.id, writable));
     // The name unfolds the choices; move, rename and delete wait behind [⋯] alone.
-    head.append(foldMark(menu, () => toggleMenu(key)));
+    head.append(toolsButton(menu, () => toggleMenu(key)));
     box.append(head);
     // Read by dropTargetAt; an id, since a search filters the rendered rows.
     box.dataset.pmSection = section.id;
@@ -1887,7 +2010,7 @@ function listSearchButton(key) {
 }
 
 function listSearchRow(key) {
-    const { row, input } = searchRow(lists[key], () => redrawManagerList(key));
+    const { row, input } = searchRow(lists[key], () => redrawManagerList(key), key === 'picker' ? STRINGS.quick.searchPersonas : undefined);
     // Marked, not focused: the node is not in the document yet (see takeSearchFocus).
     if (focusSearch === key) input.dataset.pmFocus = '1';
     return row;
@@ -1917,11 +2040,14 @@ function redrawManagerListNow(key) {
     const panel = document.getElementById(PANEL_ID);
     const container = panel?.querySelector(`[data-pm-list="${key}"]`);
     if (!container) return;
+    // As in the quick panel (fillRosterListNow): the row under a press waits for its click.
+    if (pressedInside(container)) { afterGesture(() => redrawManagerList(key)); return; }
     const ctx = freshContext();
     if (key === 'picker') {
         fillPickerList(container, ctx);
         // A page or search changes what select-all covers.
         panel.querySelector('[data-pm-picker-select]')?.replaceWith(pickerSelectBox());
+        showPageTop(container, lists.picker);
         return;
     }
     const s = targetState();
@@ -1936,6 +2062,8 @@ function redrawManagerListNow(key) {
         const row = panel.querySelector('[data-pm-item-select]');
         if (row && s.persona) row.replaceWith(itemSelectActions(s.persona, writable, reason));
     } else if (key === 'groups') fillGroupList(container, s);
+    showPageTop(container, lists[key]);
+    stickyTask.schedule();
 }
 
 // A version's language, from the text its own picks compose. Memoised per version, picks
@@ -2060,11 +2188,17 @@ function doResplit() {
         const fresh = planResplit(persona);
         if (!fresh) { notify('info', STRINGS.manager.resplitNothing); scheduleDraw(); return; }
         const now = Date.now();
+        const mark = undoMark(after);
         let kept = false;
         const changed = applyResplit(persona, fresh, freshContext()?.uuidv4, now, after.settings.defaultHeadingFormat,
-            (variantId, text) => { kept = snapshotKeepingIndex(persona, variantId, text, now, after.settings, { force: true }) || kept; });
+            (variantId, text) => {
+                // Not kept anew when the history ends with that very text.
+                kept = snapshotKeepingIndex(persona, variantId, text, now, after.settings, { force: true })
+                    || persona.history?.[variantId]?.at(-1)?.text === text || kept;
+            });
         trimHistory(after.root, after.settings, now);
         if (commit('split-headings', STRINGS.manager.logDetails.resplit(changed.length))) {
+            armSplitUndo(mark, STRINGS.manager.resplit);
             // History is mentioned only if a snapshot was kept.
             notify('success', kept ? STRINGS.manager.resplitDone(changed.length) : STRINGS.manager.resplitDoneNoHistory(changed.length));
         }
@@ -2105,6 +2239,7 @@ function doOwnSplit() {
         const again = ownSplitSource(persona);
         if (!again || again.variant.text !== body) { fail(STRINGS.manager.ownSplitNotOnly); return; }
         const now = Date.now();
+        const mark = undoMark(after);
         // A version that printed nothing (a blank choice, or none) goes on printing nothing.
         const blank = new Set(persona.versions.filter(version => !composePicked(persona, version.picks).text));
         const oldVariantId = again.variant.id;
@@ -2132,6 +2267,7 @@ function doOwnSplit() {
         openVariant = null;
         closeRows();
         if (commit('split-own', names)) {
+            armSplitUndo(mark, STRINGS.manager.ownSplit);
             notify('success', snapped || kept.length
                 ? STRINGS.manager.ownSplitDone(persona.sections.length)
                 : STRINGS.manager.ownSplitDoneNoHistory(persona.sections.length));
@@ -2166,6 +2302,26 @@ function refreshSizeLines() {
     harvestFullTexts();
     const s = targetState();
     if (s?.persona) fullLine.textContent = fullSizeText(s.persona);
+    paintFullSave(panel.querySelector('[data-pm-full-save]'));
+}
+
+/* The full text's save, pinned at the bottom, filled and counting while there is something to save, as the
+   body editor's is: the line saying so is at the top, out of view from the second box on. */
+function paintFullSave(btn) {
+    if (!btn) return;
+    const count = fullDirtyCount();
+    const label = count ? STRINGS.manager.fullTextSaveCount(count) : STRINGS.manager.fullTextSave;
+    btn.classList.toggle('pm-manager-primary', count > 0);
+    if (btn.textContent === label) return;
+    btn.textContent = label;
+    if (btn.title) btn.setAttribute('aria-label', `${label}: ${btn.title}`);
+}
+
+function fullSaveButton(enabled, title, reason) {
+    const btn = actionButton(STRINGS.manager.fullTextSave, () => saveFullText(), enabled, title, reason);
+    btn.dataset.pmFullSave = '1';
+    paintFullSave(btn);
+    return btn;
 }
 
 /* Typed and taken back is no edit: the mark goes, and a draft kept earlier with it. Only after typing
@@ -2272,7 +2428,7 @@ function openFullText() {
     const s = guardTarget();
     if (!s) return;
     // Empty items too: this is where they get written.
-    const blocks = buildReplaceBlocks(s.persona, true);
+    const blocks = buildReplaceBlocks(s.persona);
     // Only when the persona has no items at all.
     if (!blocks.length) { notify('info', STRINGS.manager.fullTextNoSections); return; }
     // The top row stays in reach while a body is open in the list: its typing is kept as a draft.
@@ -2295,10 +2451,11 @@ const blocksShape = blocks => JSON.stringify(blocks.map(block => [block.sectionI
 
 /* Another tab, or an edit taken in from SillyTavern, can change the bodies while the screen is open.
    With nothing typed it shows them as they are now; typing keeps the bodies it was made on
-   (planFullTextSave skips those no longer picked). */
+   (planFullTextSave skips those no longer picked), and so does a clear not saved yet, whose way back went
+   with the bodies it was made on. */
 function followBodies(persona) {
-    const now = buildReplaceBlocks(persona, true);
-    if (!now.length || blocksShape(now) === blocksShape(fullBlocks) || fullDirtyCount() > 0) return;
+    const now = buildReplaceBlocks(persona);
+    if (!now.length || blocksShape(now) === blocksShape(fullBlocks) || fullDirtyCount() > 0 || fullUndo.some(entry => !entry.saved)) return;
     const view = fullView;
     showBlocks(now);
     fullView = view;
@@ -2347,21 +2504,24 @@ function saveFullText() {
     // Outer blanks typed back as they are stored: no write, and no edit to ask about either.
     fullBlocks = fullBlocks.map((block, index) => (fullTexts[index] === findVariant(s.persona, block.sectionId, block.variantId)?.text
         ? { ...block, text: fullTexts[index] } : block));
-    if (!plan.writes.length) { reopenRaw(); notify('info', STRINGS.manager.nothingChanged); return; }
+    if (!plan.writes.length) { reopenRaw(); refreshSizeLines(); notify('info', STRINGS.manager.nothingChanged); return; }
     const now = Date.now();
     for (const write of plan.writes) {
         const variant = findVariant(s.persona, write.sectionId, write.variantId);
         if (!variant) continue;
+        keepLeftOut(s.persona, write.sectionId, variant, write.after, freshContext()?.uuidv4, now);
         const draft = pendingDraft(write.sectionId, variant);
         snapshotKeepingIndex(s.persona, write.variantId, write.before, now, s.settings);
         variant.text = write.after;
         variant.updatedAt = now;
-        addLog(s.persona, 'variant-edit', variant.label ?? '', now);
+        addLog(s.persona, 'variant-edit', choiceDetail(s.persona, write.sectionId, variant.label), now);
         settleDraft(s.persona, write.sectionId, write.variantId, draft === write.after ? null : draft, now, s.settings);
     }
     trimHistory(s.root, s.settings, now);
     if (!commit(null, '')) { reopenRaw(); return; }
     notify('info', STRINGS.manager.fullTextSaved(plan.writes.length));
+    for (const entry of fullUndo) entry.saved = true;
+    dropSpentOffers();
     // The written bodies become the new baseline. Each block keeps the choice it was drawn
     // from, or typing could land in the choice active now.
     const written = new Map(plan.writes.map(write => [write.variantId, write.after]));
@@ -2458,7 +2618,8 @@ function undoFullClear() {
 // Each body under the heading it is printed with, or a caption naming the item and choice.
 function fullTextScreen(s, writable, reason) {
     const wrap = el('div', 'pm-full');
-    wrap.append(noteOf(STRINGS.manager.fullTextGuide));
+    // The joined view, all of it in one box, has a guide of its own.
+    if (fullView === 'items') wrap.append(noteOf(STRINGS.manager.fullTextGuide));
     const persona = s.persona;
     const blocks = fullBlocks ?? [];
     wrap.append(el('div', 'pm-manager-size pm-size-full', fullSizeText(persona)));
@@ -2485,7 +2646,7 @@ function fullTextScreen(s, writable, reason) {
         'pm-manager-danger pm-full-clearall');
     // Save, the undo (pinned, so it is on screen wherever the clear was) and back.
     const fullFoot = () => editorFoot([
-        actionButton(STRINGS.manager.fullTextSave, () => saveFullText(), writable, STRINGS.manager.saveShortcutTitle, reason),
+        fullSaveButton(writable, STRINGS.manager.saveShortcutTitle, reason),
         ...(fullUndo.length ? [undoButton()] : []),
         actionButton(STRINGS.manager.screenBackToList, () => leaveFullText(), true),
     ]);
@@ -2511,13 +2672,12 @@ function fullTextScreen(s, writable, reason) {
         const bare = blocks.slice(1).find(block => bareIds(persona, blocks, fullTexts).has(block.sectionId));
         wrap.append(noteOf(bare && headingLine(format, 'x', persona.headingTemplate)
             ? STRINGS.manager.fullViewRawBare(bare.sectionName) : STRINGS.manager.fullViewRawLocked));
-        const { box, inner } = textBox('pm-full-raw');
-        inner.textContent = composeFrom(persona, blocks, fullTexts) || STRINGS.manager.previewEmpty;
+        const box = textBox('pm-full-raw');
+        box.textContent = composeFrom(persona, blocks, fullTexts) || STRINGS.manager.previewEmpty;
         wrap.append(box);
         wrap.append(clearAll());
         wrap.append(editorFoot([
-            actionButton(STRINGS.manager.fullTextSave, () => saveFullText(), writable && fullDirtyCount() > 0, '',
-                fullDirtyCount() > 0 ? reason : STRINGS.manager.nothingChanged),
+            fullSaveButton(writable && fullDirtyCount() > 0, '', fullDirtyCount() > 0 ? reason : STRINGS.manager.nothingChanged),
             ...(fullUndo.length ? [undoButton()] : []),
             actionButton(STRINGS.manager.screenBackToList, () => leaveFullText(), true),
         ]));
@@ -2908,25 +3068,29 @@ function scopePair(buttons) {
 let personaOpen = false;
 let namesOpen = false;
 
-// A hidden file input for a button to open. It lives in the tree, so it is disabled with everything else.
-function filePicker(accept, label, enabled, onFile) {
+/* A hidden file input for a button to open. It lives in the tree, so it is disabled with everything else.
+   The files are for the persona it was drawn for: a chooser stays open over a redraw, and a persona made
+   meanwhile takes the screen (landAfterMint), whose folder or picture then got them. */
+function filePicker(accept, label, enabled, onFiles, multiple = false) {
     const input = el('input', 'pm-manager-file pm-hidden');
     input.type = 'file';
     input.accept = accept;
+    input.multiple = multiple;
     input.disabled = !enabled;
     input.setAttribute('aria-label', label);
+    const avatar = targetAvatar;
     input.addEventListener('change', () => {
-        const file = input.files?.[0] ?? null;
+        const files = [...(input.files ?? [])];
         // Cleared so the same file can be picked again: an unchanged choice fires no change.
         input.value = '';
-        if (file) onFile(file);
+        if (files.length && guardTarget(avatar, true)) onFiles(files);
     });
     return input;
 }
 
 // [파일에서 가져오기] and the input it opens.
 function personaImport(writable, reason) {
-    const input = filePicker('.json,application/json', STRINGS.manager.personaImportAria, writable, file => importTarget(file));
+    const input = filePicker('.json,application/json', STRINGS.manager.personaImportAria, writable, ([file]) => importTarget(file));
     return [actionButton(STRINGS.manager.personaImport, () => input.click(), writable, STRINGS.manager.personaImportTitle, reason), input];
 }
 
@@ -2944,7 +3108,7 @@ function personaBox(ctx, s, writable, reason) {
     box.append(nameRow);
 
     const imageRow = el('div', 'pm-row pm-manager-valuerow');
-    const input = filePicker('image/*', STRINGS.manager.changeImageAria, writable, file => changeTargetImage(file));
+    const input = filePicker('image/*', STRINGS.manager.changeImageAria, writable, ([file]) => changeTargetImage(file));
     const minting = isBusy('mint');
     const restoring = isBusy('restore');
     imageRow.append(el('span', 'pm-manager-picklabel', STRINGS.manager.imageLabel));
@@ -3062,6 +3226,15 @@ function restoreTargetImage() {
     return runBusy('restore', null, started => restoreTargetImageNow(started));
 }
 
+// avatarWritten names the asset on the avatar: cleared inside the write queue when another picture goes on, for a
+// version apply queued behind it.
+function clearWritten(avatar) {
+    const record = getPersona(getRoot(), avatar);
+    if (!record || record.avatarWritten === null) return;
+    record.avatarWritten = null;
+    saveSettings();
+}
+
 function restoreTargetImageNow(started) {
     let label = null;
     return afterAsking(s => {
@@ -3073,20 +3246,12 @@ function restoreTargetImageNow(started) {
         const root = getRoot();
         const ctx = freshContext();
         if (!root || !ctx) { notify('error', STRINGS.manager.noContext); return; }
-        // The avatar no longer shows any bound label, so the skip-rewrite cache is cleared inside
-        // the write queue, for a version apply queued behind this restore.
-        const result = await restoreAvatarBackup({
-            ctx, root, avatarId: startAvatar, label,
-            onWritten: () => {
-                const record = getPersona(getRoot(), startAvatar);
-                if (record) record.avatarWritten = null;
-            },
-        });
+        const result = await restoreAvatarBackup({ ctx, root, avatarId: startAvatar, label, onWriting: () => clearWritten(startAvatar) });
         if (result.ok) personaImageChanged(startAvatar);
         scheduleDraw();
         if (!result.ok) {
             if (result.error === 'missing') { notify('error', STRINGS.manager.imageAssetMissing(result.detail)); return; }
-            notify('error', STRINGS.manager.imageApplyFailed(result.detail ?? result.error));
+            notify('error', STRINGS.manager.imageApplyFailed(result.detail));
             return;
         }
         const live = getPersona(getRoot(), startAvatar);
@@ -3135,15 +3300,7 @@ async function changeTargetImage(file) {
 
 // crop is in pixels, as the endpoint takes it, or null for the whole picture.
 async function uploadTargetImage(startAvatar, file, crop) {
-    // avatarWritten names the asset on the avatar, so it is cleared, inside the write queue,
-    // for a version apply queued behind this upload.
-    const result = await replacePersonaAvatar(freshContext(), startAvatar, file, crop, () => {
-        const live = getPersona(getRoot(), startAvatar);
-        if (live && live.avatarWritten !== null) {
-            live.avatarWritten = null;
-            saveSettings();
-        }
-    });
+    const result = await replacePersonaAvatar(freshContext(), startAvatar, file, crop, () => clearWritten(startAvatar));
     if (result.ok) {
         personaImageChanged(startAvatar);
         // Logged like a version's picture: the change log otherwise said nothing of it.
@@ -3159,7 +3316,7 @@ async function uploadTargetImage(startAvatar, file, crop) {
         notify('info', STRINGS.manager.changeImageHandedOver);
         return false;
     }
-    notify('error', STRINGS.manager.changeImageFailed(result.detail ?? result.reason));
+    notify('error', STRINGS.manager.changeImageFailed(result.detail));
     return false;
 }
 
@@ -3509,7 +3666,7 @@ async function saveAssetFraming(cropped) {
         // Says its own result and lists the folder again. Into this editor's persona only: the
         // screen may have moved on while the picture was cut. Nothing sent (a run already going,
         // the file refused) keeps the editor and its placement.
-        const sent = await uploadAssets([file], state.avatar);
+        const sent = await uploadAssets([file], state.avatar, state.mode === 'asset');
         if (sent && cropped) dropCropsOn(state.avatar, labelOf(state.name));
         if (sent && framing === state) dropFraming();
     } catch (e) {
@@ -3611,9 +3768,11 @@ function landAfterMint(startAvatar, destAvatar) {
 // new personas key, or null after saying why.
 async function mintPersona(commandText, manyFoundMessage) {
     const before = new Set(Object.keys(freshContext()?.powerUserSettings?.personas ?? {}));
+    let failed = false;
     try {
         await runCommand(commandText);
     } catch (e) {
+        failed = true;
         console.warn(`[${MODULE_NAME}] ${commandText.split(' ')[0]} failed`, e);
     }
     // Polled: SillyTavern finishes after the command resolves.
@@ -3627,6 +3786,19 @@ async function mintPersona(commandText, manyFoundMessage) {
     }, undefined, CREATE_WAIT_TURNS);
     if (!added.length) { notify('error', STRINGS.manager.duplicateNotFound); scheduleDraw(); return null; }
     if (added.length > 1) { notify('warning', manyFoundMessage); scheduleDraw(); return null; }
+    if (failed) {
+        /* SillyTavern puts the persona in its list first and stores its picture after (personas.js
+           duplicatePersona, createPersonaCallback). With the picture refused, by the server or for a #
+           in the source's file name, what is left is a name without a file, which SillyTavern neither
+           shows nor can delete. */
+        const power = freshContext().powerUserSettings;
+        delete power.personas[added[0]];
+        delete power.persona_descriptions?.[added[0]];
+        saveSettings();
+        notify('error', STRINGS.manager.mintPictureFailed);
+        scheduleDraw();
+        return null;
+    }
     return added[0];
 }
 
@@ -3657,6 +3829,30 @@ function duplicateCommandFor(command, avatar) {
 
 function duplicateTargetPersona() {
     return runBusy('mint', 'duplicate', started => duplicateTargetPersonaNow(started));
+}
+
+/* A persona duplicated by SillyTavern itself, in its persona panel or by command (index.js, PERSONA_CREATED
+   names the source): it takes a copy of the source's record, as a duplicate made here does. Without one it
+   had only the flat description, its items and versions left behind. Not while this screen makes a
+   persona, which copies on its own, and never over a record. SillyTavern copied the description as it
+   stood, so the copy's text is as far from its items as the source's. Answers whether a record was copied. */
+export function followDuplicate(created) {
+    const source = created?.duplicatedFromAvatarId;
+    const dest = created?.avatarId;
+    if (typeof source !== 'string' || typeof dest !== 'string' || isBusy('mint')) return false;
+    const ctx = freshContext();
+    const root = getRoot();
+    const personas = ctx?.powerUserSettings?.personas ?? {};
+    if (!root || root.readOnly || !Object.hasOwn(personas, dest) || getPersona(root, dest)) return false;
+    const from = getPersona(root, source);
+    const copy = from ? copyPersonaOnto(root, source, dest, ctx.uuidv4, Date.now(), STRINGS.manager.copyLogDetail(personas[source] ?? source)) : null;
+    if (!copy) return false;
+    if (archivedDescription(dest) === archivedDescription(source)) {
+        for (const key of ['composedSig', 'composedAs', 'absorbHoldSig']) if (typeof from[key] === 'string') copy[key] = from[key];
+    }
+    saveSettings();
+    notify('info', STRINGS.manager.duplicateFollowed(personas[dest] ?? dest));
+    return true;
 }
 
 async function duplicateTargetPersonaNow(started) {
@@ -3818,9 +4014,7 @@ function replaceRecord(root, destAvatar, label, done, put) {
     saveSettings();
     landOnPersona(destAvatar);
     const kept = result.keptOutside;
-    // The way back keeps the outside text this save put into the new record, and nothing else of it.
-    const keptOnly = kept && { sections: [{ id: kept.sectionId }], variants: { [kept.sectionId]: [kept.variant] } };
-    if (before) armUndo(destAvatar, label, withKeptOutside(before, keptOnly), undoShape(copy), 'replace');
+    if (before) armUndo(destAvatar, label, withKeptOnly(before, kept), undoShape(copy), 'replace');
     if (kept) notify('warning', STRINGS.common.outsideKept(kept.section));
     notify('info', done);
     // The active persona's screens outside this one, and the state they read.
@@ -3847,13 +4041,14 @@ async function importTarget(file) {
     // Read before the question, so a confirmation never ends in a refusal.
     const read = parsePersonaFile(text, avatar, getPersona(getRoot(), avatar));
     if (!read.ok) { notify('error', read.message); return; }
-    if (targetAvatar !== avatar || !(await confirmDropWorking())) return;
+    if (targetAvatar !== avatar || !(await confirmDropWorking(STRINGS.manager.framingConfirmImport))) return;
     const name = freshContext()?.powerUserSettings?.personas?.[avatar] ?? avatar;
     const managed = !!getPersona(getRoot(), avatar);
     if (!(await askConfirm(managed ? STRINGS.manager.personaImportConfirm(name) : STRINGS.manager.personaImportFresh(name)))) return;
     const s = guardWrite(avatar, true);
     if (!s) return;
-    // The open editor's typing is a draft of a choice about to go, or to change under it.
+    // Unsaved typing stays a draft (landOnPersona): the persona's own file brings back the choice it is for, and
+    // the item says so.
     replaceRecord(s.root, avatar, STRINGS.manager.personaImport, STRINGS.manager.personaImported(name),
         () => importPersonaOnto(s.root, avatar, read, freshContext()?.uuidv4, Date.now(), read.name));
 }
@@ -4029,15 +4224,19 @@ function versionRow(persona, version, writable, reason) {
     const tool = run => () => { versionToolAt = Date.now(); run(); };
 
     const head = rowHead();
+    // In words, not a thumbnail, so a page of rows fetches no pictures.
+    const marks = [
+        boundAsset(version) && STRINGS.manager.versionImageMark,
+        persona.defaultVersionId === version.id && STRINGS.manager.defaultVersionMark,
+        linkedCharacters(version).length > 0 && STRINGS.manager.linkHead,
+    ].filter(Boolean).join(STRINGS.common.dotSeparator);
     head.append(rowName(key, [
-        checkMark(version.id === persona.activeVersionId),
         markedText('pm-manager-name', version.name ?? '', listQuery('versions')),
+        ...(version.id === persona.activeVersionId ? [checkMark(true)] : []),
+        ...(marks ? [el('span', 'pm-manager-count', marks)] : []),
     ], versionSummaryLine(persona, version)));
     // Picks naming something deleted would drop that item, so apply points at the repair.
     const applicable = versionApplicable(persona, version.id);
-    // A word, not a thumbnail, so a page of rows fetches no pictures.
-    if (boundAsset(version)) head.append(el('span', 'pm-manager-value', STRINGS.manager.versionImageMark));
-    if (persona.defaultVersionId === version.id) head.append(el('span', 'pm-manager-value', STRINGS.manager.defaultVersionMark));
     head.append(actionsRow([
         actionButton(STRINGS.common.apply, () => {
             if (Date.now() - versionToolAt >= VERSION_TOOL_SETTLE_MS) applyVersion(version);
@@ -4049,15 +4248,14 @@ function versionRow(persona, version, writable, reason) {
     if (!open) return box;
 
     const picks = el('div', 'pm-manager-picks');
-    for (const row of versionSummary(persona, version)) {
+    for (const row of versionChoices(persona, version)) {
         const line = el('div', `pm-manager-pick${row.dead ? ' pm-manager-dead' : ''}`);
         line.append(el('span', 'pm-manager-pickname', row.sectionName));
         if (row.dead) line.append(deadPickSelect(persona, version, row, writable));
-        else if ((persona.variants?.[row.sectionId] ?? []).length > 1) line.append(versionPickSelect(persona, version, row, writable));
-        else line.append(el('span', 'pm-manager-pickvalue', row.label));
+        else line.append(versionPickSelect(persona, version, row, writable));
         picks.append(line);
     }
-    if (!picks.childElementCount) picks.append(noteOf(STRINGS.manager.noItemsInVersion));
+    if (!persona.sections.length) picks.append(noteOf(STRINGS.manager.noItemsInVersion));
     /* The buttons used on a version sit right under its name; its picture, assets and tags, set
        once and rarely again, are a line each until opened; the delete stays last, apart. The row
        used to run about 700px with the buttons at its end. */
@@ -4077,7 +4275,7 @@ function versionRow(persona, version, writable, reason) {
     // Right under its button.
     if (comparing) drawer.append(versionCompareBlock(persona, version));
     box.append(drawer);
-    box.append(picks);
+    if (picks.childElementCount) box.append(picks);
 
     const imageState = versionImageState(version, assetLabels(), listingReady(targetAvatar));
     // A picture being placed keeps its block open, on versionImageBlock's own terms for drawing
@@ -4161,7 +4359,7 @@ function resetRevise() {
     reviseEditing = null;
     reviseScrollToBox = false;
     if (revisePopupHide) { clearTimeout(revisePopupHide); revisePopupHide = 0; }
-    if (revisePopupFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(revisePopupFrame);
+    if (revisePopupFrame) cancelAnimationFrame(revisePopupFrame);
     revisePopupFrame = 0;
 }
 
@@ -4182,7 +4380,7 @@ function openRevise() {
     const s = guardTarget();
     if (!s) return;
     // Blank items too, though the screen leaves them out: the version keeps them blank.
-    const blocks = buildReplaceBlocks(s.persona, true);
+    const blocks = buildReplaceBlocks(s.persona);
     if (!blocks.some(block => block.text)) { notify('info', STRINGS.manager.reviseNothing); return; }
     reviseFrom(blocks);
     closeRows();
@@ -4201,7 +4399,7 @@ function reviseFrom(blocks) {
    text, as the version will hold that text. A revised item keeps what it was revised from. */
 function followRevise(persona) {
     if (!reviseDirtyCount()) {
-        const now = buildReplaceBlocks(persona, true);
+        const now = buildReplaceBlocks(persona);
         if (blocksShape(now) === blocksShape(reviseBlocks)) return;
         if (now.some(block => block.text)) reviseFrom(now);
         else resetRevise();
@@ -4218,37 +4416,34 @@ function leaveRevise() {
     return leaveWorking(reviseDirtyCount, STRINGS.manager.reviseConfirmLeave, resetRevise);
 }
 
-// A selection boundary as {block element, string offset}. A drag to a block's edge can land on
-// the element itself, where offset counts children: 0 is before the text, more is after.
-function reviseBoundary(node, offset) {
-    if (node?.nodeType === 3) {
-        const host = node.parentElement;
-        if (!host?.classList?.contains('pm-revise-text')) return null;
-        return { host, offset };
-    }
-    if (node?.nodeType === 1 && node.classList?.contains('pm-revise-text')) {
-        return { host: node, offset: offset >= 1 ? (node.textContent ?? '').length : 0 };
-    }
-    return null;
-}
-
-// The last valid drag, as offsets into one block's text; null across an item boundary.
+/* The drag as offsets into one item's text. Past that item's edge it ends at the edge: over the next item or
+   the pinned buttons, a drag to the last word lost its [수정]. */
 function readReviseSelection() {
     const sel = document.getSelection?.();
     if (!sel || sel.rangeCount !== 1 || sel.isCollapsed) return null;
     const range = sel.getRangeAt(0);
-    const start = reviseBoundary(range.startContainer, range.startOffset);
-    const end = reviseBoundary(range.endContainer, range.endOffset);
-    if (!start || !end || start.host !== end.host) return null;
-    const block = Number(start.host.dataset.pmBlock);
-    if (!Number.isInteger(block)) return null;
-    const from = Math.min(start.offset, end.offset);
-    const to = Math.max(start.offset, end.offset);
-    if (from === to) return null;
-    return { block, start: from, end: to, rect: range.getBoundingClientRect() };
+    const touched = [...document.querySelectorAll(`#${PANEL_ID} .pm-revise-text`)].filter(body => range.intersectsNode(body));
+    // The item the drag began in. Android's 전체 선택 begins before them all: the one last picked from.
+    const body = touched.find(node => node.contains(sel.anchorNode))
+        ?? touched.find(node => Number(node.dataset.pmBlock) === reviseSelection?.block)
+        ?? (touched.length === 1 ? touched[0] : null);
+    const text = body?.firstChild;
+    if (!text) return null;
+    // On the element itself an offset counts children: 0 is before the text, more is after.
+    const offsetIn = (node, offset, outside) => (node === text ? offset : node !== body ? outside : offset ? text.length : 0);
+    const start = offsetIn(range.startContainer, range.startOffset, 0);
+    const end = offsetIn(range.endContainer, range.endOffset, text.length);
+    if (start >= end) return null;
+    // A range of our own: the one read above is the selection itself, and moving it ended a drag to the left.
+    const own = document.createRange();
+    own.setStart(text, start);
+    own.setEnd(text, end);
+    return { block: Number(body.dataset.pmBlock), start, end, rect: own.getBoundingClientRect() };
 }
 
-// Absolute inside .pm-revise, so it scrolls with the text.
+/* Absolute inside .pm-revise, so it scrolls with the text. Below the selection, as Android's selection
+   toolbar sits above it; above it where that is out of view, and at the bottom of the view over a selection
+   that fills it. */
 function positionRevisePopup(rect) {
     const panel = document.getElementById(PANEL_ID);
     const wrap = panel?.querySelector('.pm-revise');
@@ -4256,21 +4451,33 @@ function positionRevisePopup(rect) {
     if (!wrap || !popup) return;
     popup.classList.remove('pm-hidden');
     const wrapRect = wrap.getBoundingClientRect();
-    // Below the selection, as Android's selection toolbar sits above it.
-    const below = rect.bottom - wrapRect.top + 6;
-    const top = below + popup.offsetHeight <= wrap.clientHeight
-        ? below
-        : Math.max(0, rect.top - wrapRect.top - popup.offsetHeight - 6);
+    const view = textView(wrap);
+    const room = popup.offsetHeight + 6;
+    const top = rect.bottom + room <= view.bottom ? rect.bottom + 6
+        : rect.top - room >= view.top ? rect.top - room
+            : view.bottom - room;
     const left = Math.min(
         Math.max(0, rect.left - wrapRect.left),
         Math.max(0, wrap.clientWidth - popup.offsetWidth),
     );
-    popup.style.top = `${Math.round(top)}px`;
+    popup.style.top = `${Math.round(top - wrapRect.top)}px`;
     popup.style.left = `${Math.round(left)}px`;
 }
 
 function hideRevisePopup() {
     document.getElementById(PANEL_ID)?.querySelector('.pm-revise-popup')?.classList.add('pm-hidden');
+}
+
+// One position write per frame; the frame re-reads the live selection.
+function followRevisePopup() {
+    if (revisePopupFrame) return;
+    revisePopupFrame = requestAnimationFrame(() => {
+        revisePopupFrame = 0;
+        const live = readReviseSelection();
+        if (!live) return;
+        reviseSelection = { block: live.block, start: live.start, end: live.end };
+        positionRevisePopup(live.rect);
+    });
 }
 
 function onReviseSelectionChange() {
@@ -4279,16 +4486,12 @@ function onReviseSelectionChange() {
     if (info) {
         if (revisePopupHide) { clearTimeout(revisePopupHide); revisePopupHide = 0; }
         reviseSelection = { block: info.block, start: info.start, end: info.end };
-        // One position write per frame; the frame re-reads the live selection.
-        if (revisePopupFrame) return;
-        if (typeof requestAnimationFrame !== 'function') { positionRevisePopup(info.rect); return; }
-        revisePopupFrame = requestAnimationFrame(() => {
-            revisePopupFrame = 0;
-            const live = readReviseSelection();
-            if (!live) return;
-            reviseSelection = { block: live.block, start: live.start, end: live.end };
-            positionRevisePopup(live.rect);
-        });
+        // Under a drag going down, the button took the drag's end from the text it covered.
+        const popup = document.querySelector(`#${PANEL_ID} .pm-revise-popup`);
+        popup?.classList.add('pm-passive');
+        clearTimeout(revisePopupSettle);
+        revisePopupSettle = setTimeout(() => popup?.classList.remove('pm-passive'), 200);
+        followRevisePopup();
         return;
     }
     // Hidden after a grace period: on Android, tapping the popup collapses the selection first.
@@ -4364,10 +4567,6 @@ function reviseBox() {
     area.value = reviseEditing?.typed ?? reviseEditing?.original ?? '';
     area.setAttribute('aria-label', STRINGS.manager.reviseBoxAria);
     box.append(area);
-    box.append(actionsRow([
-        actionButton(STRINGS.common.apply, () => applyReviseBox(), true),
-        actionButton(STRINGS.common.cancel, () => { reviseEditing = null; scheduleDraw(); }, true),
-    ]));
     return box;
 }
 
@@ -4397,11 +4596,17 @@ function reviseScreen(writable, reason) {
     }
     // Hidden until a selection positions it.
     wrap.append(button('pm-revise-popup pm-hidden', STRINGS.manager.revisePopup, () => openReviseBox()));
-    wrap.append(editorFoot([
-        actionButton(STRINGS.manager.reviseUndo, () => undoRevise(), reviseSteps.length > 0 && !reviseEditing),
-        actionButton(STRINGS.manager.reviseSaveVersion, () => saveRevise(), writable && !reviseEditing, '', reason),
-        actionButton(STRINGS.manager.screenBackToList, () => leaveRevise(), true),
-    ]));
+    // In the order of the other editing screens: save, filled once there is something to save, undo, back. While
+    // the box is open its own two stand here: under a long text they lay a screen below the view.
+    const tools = reviseEditing ? [
+        actionButton(STRINGS.common.apply, () => applyReviseBox(), true),
+        actionButton(STRINGS.common.cancel, () => { reviseEditing = null; scheduleDraw(); }, true),
+    ] : [
+        actionButton(STRINGS.manager.reviseSaveVersion, () => saveRevise(), writable, '', reason),
+        actionButton(STRINGS.manager.reviseUndo, () => undoRevise(), reviseSteps.length > 0),
+    ];
+    tools[0].classList.toggle('pm-manager-primary', !!reviseEditing || reviseSteps.length > 0);
+    wrap.append(editorFoot([...tools, actionButton(STRINGS.manager.screenBackToList, () => leaveRevise(), true)]));
     return wrap;
 }
 
@@ -4456,7 +4661,9 @@ function versionsTab(s, writable, reason) {
     // The combination moved off the version on: one tap saves it there (덮어쓰기, which asks).
     const modified = modifiedVersion(persona);
     if (modified) {
-        box.append(actionsRow([actionButton(STRINGS.common.saveToVersion(modified.name ?? ''), () => versions.overwrite(modified.id), writable, '', reason)]));
+        const overwrite = actionButton(STRINGS.common.saveToVersion(modified.name ?? ''), () => versions.overwrite(modified.id), writable, '', reason);
+        overwrite.classList.add('pm-manager-named');
+        box.append(actionsRow([overwrite]));
     }
     // The unsaved combination the last apply replaced, on either screen.
     const combo = peekCombo(targetAvatar);
@@ -4507,17 +4714,13 @@ function historyVariantSelect(persona) {
     const none = el('option', null, STRINGS.manager.historyChoicePlaceholder);
     none.value = '';
     select.append(none);
-    // Grouped by section, since two sections can share a choice label. Counts only: no
-    // preview from this call is rendered.
-    for (const group of historyView(persona, null)) {
-        const optgroup = el('optgroup');
-        optgroup.label = group.sectionName;
-        for (const entry of group.variants) {
-            const option = el('option', null, `${entry.label} (${entry.count})`);
-            option.value = entry.variantId;
-            optgroup.append(option);
-        }
-        select.append(optgroup);
+    // The item in the option itself: as a group heading it showed only in the open list, and the closed select
+    // read 기본 (1) whatever item it was. Only choices with something kept, and the one on screen.
+    for (const entry of historyView(persona, null)) {
+        if (!entry.count && entry.variantId !== historyVariant) continue;
+        const option = el('option', null, `${STRINGS.manager.editorHeading(entry.sectionName, entry.label)} (${entry.count})`);
+        option.value = entry.variantId;
+        select.append(option);
     }
     select.value = historyVariant ?? '';
     select.setAttribute('aria-label', STRINGS.manager.historyChoiceAria);
@@ -4529,13 +4732,9 @@ function historyVariantSelect(persona) {
     return select;
 }
 
-// The shell keeps the border and clips while the inner wrapper scrolls, so the scrollbar stays
-// inside the border.
+// A text to read, as tall as it is: inside a box that scrolled, a selection ended at the box's edge.
 function textBox(extraClass) {
-    const box = el('div', `pm-manager-text${extraClass ? ` ${extraClass}` : ''}`);
-    const inner = el('div', 'pm-manager-textscroll');
-    box.append(inner);
-    return { box, inner };
+    return el('div', `pm-manager-text${extraClass ? ` ${extraClass}` : ''}`);
 }
 
 // One-slot memo: diffWords' LCS table is costly on long bodies (see history.js), and
@@ -4551,13 +4750,13 @@ function diffPartsFor(before, after) {
 
 function diffBlock(before, after) {
     const parts = diffPartsFor(before, after);
-    const { box, inner } = textBox();
+    const box = textBox();
     for (const part of parts) {
         // Unchanged runs stay plain text nodes; a span each would add hundreds of elements.
         if (part.type === 'del' || part.type === 'add') {
-            inner.append(el('span', part.type === 'del' ? 'pm-diff-del' : 'pm-diff-add', part.text));
+            box.append(el('span', part.type === 'del' ? 'pm-diff-del' : 'pm-diff-add', part.text));
         } else {
-            inner.append(document.createTextNode(part.text));
+            box.append(document.createTextNode(part.text));
         }
     }
     if (!parts.truncated) return box;
@@ -4595,17 +4794,18 @@ function historyDetail(persona, variantId, snapshotText, writable, reason) {
 
     if (historyMode === 'before' || historyMode === 'now') {
         const plain = textBox();
-        plain.inner.textContent = historyMode === 'before' ? snapshotText : current;
-        box.append(plain.box);
+        plain.textContent = historyMode === 'before' ? snapshotText : current;
+        box.append(plain);
     } else {
         box.append(diffBlock(snapshotText, current));
     }
 
-    box.append(actionsRow([
+    box.append(noteOf(STRINGS.manager.historyRestoreNote));
+    // Pinned while the text is on screen, as under the other long texts.
+    box.append(editorFoot([
         actionButton(STRINGS.manager.historyRestore, () => restoreSnapshot(variantId, historyIndex), writable, '', reason),
         actionButton(STRINGS.manager.historyAsChoice, () => snapshotToChoice(variantId, historyIndex), writable && !!found, '', reason),
     ]));
-    box.append(noteOf(STRINGS.manager.historyRestoreNote));
     return box;
 }
 
@@ -4619,22 +4819,23 @@ function historyTab(s, writable, reason) {
     }
     const now = Date.now();
 
-    const picker = el('div', 'pm-manager-pickrow');
-    picker.append(el('span', 'pm-manager-picklabel', STRINGS.manager.historyChoiceLabel));
-    picker.append(historyVariantSelect(persona));
-    box.append(picker);
+    const any = !!historyVariant || (persona.sections ?? []).some(section => (persona.variants?.[section.id] ?? []).some(variant => historyCount(variant.id, persona)));
+    if (any) {
+        const picker = el('div', 'pm-manager-pickrow');
+        picker.append(el('span', 'pm-manager-picklabel', STRINGS.manager.historyChoiceLabel));
+        picker.append(historyVariantSelect(persona));
+        box.append(picker);
+    }
 
     if (!historyVariant) {
-        box.append(emptyBlock(STRINGS.manager.historyPickFirst));
+        box.append(emptyBlock(any ? STRINGS.manager.historyPickFirst : STRINGS.manager.historyNone));
     } else {
         const list = persona.history?.[historyVariant] ?? [];
         if (!list.length) {
             box.append(emptyBlock(STRINGS.manager.historyEmpty));
         } else {
             // Picked out of historyView, so ordering and previews follow one rule.
-            const entry = historyView(persona, historyVariant)
-                .flatMap(group => group.variants)
-                .find(item => item.variantId === historyVariant);
+            const entry = historyView(persona, historyVariant).find(item => item.variantId === historyVariant);
             for (const snap of entry?.snapshots ?? []) {
                 const row = el('div', 'pm-row pm-manager-historyrow');
                 row.append(el('span', 'pm-manager-historytime', shortTime(snap.at, now)));
@@ -4777,9 +4978,9 @@ function versionAssetBlock(version, writable) {
         box.append(noteOf(STRINGS.manager.assetNoneForPersona));
         return box;
     }
-    for (const label of labels) {
-        box.append(checkRow(label, assetSelected(version, label, labels), writable, () => toggleVersionAsset(version.id, label)));
-    }
+    // Asked once: file by file a tick among 300 pictures took over a second.
+    const shown = shownAssets(version, labels);
+    for (const label of labels) box.append(checkRow(label, shown.has(label), writable, () => toggleVersionAsset(version.id, label)));
     return box;
 }
 
@@ -4799,10 +5000,17 @@ function avatarCycleBlock(s, writable, reason) {
         if (!writable && reason) box.append(el('div', 'pm-manager-hint', reason));
         return box;
     }
-    box.append(checkRow(STRINGS.manager.cycleOwnPicture, cycle.withAvatar, writable, toggleCycleOwn));
-    for (const label of assetLabels()) box.append(checkRow(label, cycle.files.includes(label), writable, () => toggleCycleFile(label)));
     const ctx = freshContext();
     const candidates = cycleCandidates(cycle, assetPathMap(), ctx?.getThumbnailUrl?.('persona', targetAvatar));
+    // A line for every file stood above the list of files. Open while there is none to choose from.
+    const open = cycleOpen || !candidates.length;
+    const fold = foldBox('pm-manager-fold', STRINGS.manager.cycleCandidates, STRINGS.quick.foldCount(candidates.length), open,
+        () => { cycleOpen = !open; scheduleDraw(); });
+    if (open) {
+        fold.append(checkRow(STRINGS.manager.cycleOwnPicture, cycle.withAvatar, writable, toggleCycleOwn));
+        for (const label of assetLabels()) fold.append(checkRow(label, cycle.files.includes(label), writable, () => toggleCycleFile(label)));
+    }
+    box.append(fold);
     if (!candidates.length) box.append(noteOf(STRINGS.manager.cycleNoCandidates));
     if (cycle.mode === 'chat') {
         if (!ctx?.chatId) {
@@ -4826,21 +5034,12 @@ function avatarCycleBlock(s, writable, reason) {
 // with a label of the browser's choosing.
 function uploadRow(writable, reason, more = []) {
     const row = el('div', 'pm-manager-upload');
-    const input = el('input', 'pm-manager-file pm-hidden');
-    input.type = 'file';
-    input.multiple = true;
-    input.accept = 'image/*';
     const uploading = isBusy('upload');
-    input.disabled = !writable || uploading;
-    input.setAttribute('aria-label', STRINGS.manager.assetUploadAria);
-    input.addEventListener('change', () => {
-        const files = [...(input.files ?? [])];
-        // Cleared first so picking the same file again still fires change.
-        input.value = '';
+    const input = filePicker('image/*', STRINGS.manager.assetUploadAria, writable && !uploading, files => {
         // One picture is placed first, as the persona's own picture is; several go up as they are.
         if (files.length === 1) void frameAssetUpload(files[0]);
-        else if (files.length) uploadAssets(files);
-    });
+        else uploadAssets(files);
+    }, true);
     // Upload, search and refresh share the tab's one top row.
     row.append(actionsRow([actionButton(busyLabel('upload', null, STRINGS.manager.assetUpload, STRINGS.manager.assetUploadBusy),
         () => input.click(), writable && !uploading, '', reason), ...more]), input);
@@ -4873,8 +5072,7 @@ function assetsTab(s, writable, reason) {
     const error = assetState.error;
     if (error) {
         box.append(bannerOf('pm-manager-warn', STRINGS.manager.assetListFailed(error)));
-        // refreshAssetViews, not loadAssets: the error may come from state.js's listing,
-        // which has to be retried too.
+        // refreshAssetViews, not loadAssets: state.js's own listing likely failed with it.
         box.append(actionsRow([actionButton(STRINGS.manager.assetRetry, () => refreshAssetViews(targetAvatar), true)]));
         return box;
     }
@@ -5103,12 +5301,12 @@ function markPickerPick(node, avatar) {
     node.setAttribute('aria-checked', picked ? 'true' : 'false');
 }
 
-function pickerTile(ctx, avatar, name, query, named) {
-    const tile = personaTileOf(ctx, { avatar, name, query, named, active: avatar === targetAvatar, pool: pickerThumbs });
+function pickerTile(ctx, { avatar, name, why }, query, named) {
+    const tile = personaTileOf(ctx, { avatar, name, query, named, active: avatar === targetAvatar, pool: pickerThumbs, why });
     if (avatar === inUseAvatar()) {
         // On the tile: the picture's box clips to the avatar shape, and a circle cut the mark off.
         tile.append(el('span', 'pm-manager-tileuse', STRINGS.manager.inUse));
-        tile.setAttribute('aria-label', `${name} (${STRINGS.manager.inUse})`);
+        tile.setAttribute('aria-label', `${tile.getAttribute('aria-label')} (${STRINGS.manager.inUse})`);
     }
     markPickerPick(tile, avatar);
     tile.addEventListener('click', () => pickPersona(avatar));
@@ -5159,7 +5357,12 @@ function deleteTargetPersona() {
         const result = await deletePersonas([avatar], { onStart: started });
         if (!result?.deleted.includes(avatar)) return;
         // Only if the screen is still on it: moved on meanwhile, it keeps the user's place and work.
-        if (targetAvatar === avatar) landOnPersona(getState()?.avatar ?? null);
+        if (targetAvatar === avatar) {
+            // The list opened meanwhile stays open: the next persona is being picked in it.
+            const picking = pickerOpen;
+            landOnPersona(getState()?.avatar ?? null);
+            pickerOpen = picking;
+        }
         scheduleDraw();
     });
 }
@@ -5252,7 +5455,7 @@ function fillPickerList(container, ctx) {
     const ui = lists.picker;
     const query = ui.open ? ui.query.trim() : '';
     if (query) {
-        entries = rankByQuery(entries, query, ({ avatar, name }) => [name, ...(getPersona(root, avatar)?.tags ?? [])]);
+        entries = searchPersonas(ctx, root, entries, query);
         if (!entries.length) { container.append(emptyBlock(STRINGS.common.searchNoHits)); return; }
     }
     // The picker shares the roster's page size: columns times rows for tiles (quickbar.js fillRosterList).
@@ -5264,14 +5467,24 @@ function fillPickerList(container, ctx) {
         const grid = el('div', 'pm-quickbar-tiles');
         // A chosen column count wins; otherwise the CSS auto fill decides.
         if (columns) grid.style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
-        for (const { avatar, name } of paged.slice) grid.append(pickerTile(ctx, avatar, name, query, viewMode === 'tilesNamed'));
+        for (const entry of paged.slice) grid.append(pickerTile(ctx, entry, query, viewMode === 'tilesNamed'));
         container.append(grid);
     } else {
-        for (const { avatar, name } of paged.slice) {
+        for (const { avatar, name, why } of paged.slice) {
             const row = el('div', 'pm-row pm-manager-personarow');
             const url = thumbnailUrl(ctx, avatar);
             if (url) row.append(pickerThumbs.take('pm-quickbar-rowimg', url));
-            row.append(markedText('pm-manager-name', name, query));
+            const text = el('div', 'pm-quickbar-rowtext');
+            const top = el('div', 'pm-quickbar-rowtop');
+            top.append(markedText('pm-manager-name', name, query));
+            const title = titleTag(ctx, avatar, query);
+            if (title) top.append(title);
+            text.append(top);
+            const found = whyLine(why, query);
+            if (found) text.append(found);
+            row.append(text);
+            const locked = lockMark(ctx, avatar);
+            if (locked) row.append(locked);
             if (avatar === used) row.append(el('span', 'pm-manager-count', STRINGS.manager.inUse));
             // getPersona only reads: listing must not create entries.
             if (!getPersona(root, avatar)) row.append(el('span', 'pm-manager-count', STRINGS.manager.notAdoptedTag));
@@ -5451,6 +5664,47 @@ function headerRow(ctx) {
     return head;
 }
 
+/* The active tab tapped again goes to the top of its screen, and from the top to the end. The tabs are under
+   the thumb, and no edge of the body is free for a button of its own: every row ends in tools. An arrow
+   after the word (style.css, data-pm-end) says where the tap goes; none where all of it is in view. */
+const END_SLACK_PX = 80;
+const TOP_SLACK_PX = 40;
+// A tap this soon after a tab opened or a jump is its double tap, and would undo it.
+const TAB_SETTLE_MS = 500;
+let tabTappedAt = 0;
+
+const bodyScroll = () => document.querySelector(`#${PANEL_ID} > .pm-scroll`);
+
+function endOf(scroll) {
+    if (!scroll || scroll.scrollHeight - scroll.clientHeight <= END_SLACK_PX) return null;
+    return scroll.scrollTop > TOP_SLACK_PX ? 'up' : 'down';
+}
+
+function jumpToEnd() {
+    const scroll = bodyScroll();
+    const end = endOf(scroll);
+    if (!end || Date.now() - tabTappedAt < TAB_SETTLE_MS) return;
+    tabTappedAt = Date.now();
+    scroll.scrollTop = end === 'up' ? 0 : scroll.scrollHeight;
+    paintTabEnd();
+}
+
+function paintTabEnd() {
+    const tab = document.querySelector(`#${PANEL_ID} .pm-manager-tab-active`);
+    if (!tab) return;
+    const end = endOf(bodyScroll());
+    if ((tab.dataset.pmEnd ?? null) === end) return;
+    if (end) tab.dataset.pmEnd = end;
+    else delete tab.dataset.pmEnd;
+    tab.title = end ? STRINGS.manager.tabEnds[end] : '';
+}
+
+function onBodyScroll() {
+    paintTabEnd();
+    // [수정] of a selection longer than the view stays in view.
+    if (document.querySelector(`#${PANEL_ID} .pm-revise-popup:not(.pm-hidden)`)) followRevisePopup();
+}
+
 // current: the tab shown as selected, null while the picker covers the tab body.
 function tabsRow(current) {
     const row = el('div', 'pm-manager-tabs');
@@ -5463,7 +5717,8 @@ function tabsRow(current) {
         btn.setAttribute('aria-selected', active ? 'true' : 'false');
         btn.addEventListener('click', () => {
             // The picker's way back to the tab it covers is that tab's own button.
-            if (managerTab === key && !pickerOpen) return;
+            if (managerTab === key && !pickerOpen) { jumpToEnd(); return; }
+            tabTappedAt = Date.now();
             stashDraft();
             // The picker covers the tab body, so a tab tap closes it, copy mode included.
             pickerOpen = false;
@@ -5490,7 +5745,7 @@ function divergedBox(s, writable, reason) {
             '', plan.ok ? reason : absorbRefusal(plan.reason)),
         actionButton(STRINGS.quick.divergeRevert, () => revertOutsideTarget(), writable, '', reason),
     ]));
-    return box;
+    return spentBySave(box, 'outside');
 }
 
 // The screen edits a persona the chat does not use: said once, with the two ways to line them up.
@@ -5514,13 +5769,19 @@ function useTargetInChat() {
     return runBusy('switch', avatar, started => { started(); return switchToPersona(avatar, name); });
 }
 
-// Where the sticky rows end on screen, for the toast offset in style.css; measured after the draw.
+// Where the sticky rows end on screen, for the toast offset in style.css, and how much the pinned row at the bottom
+// covers; measured after the draw.
 const stickyTask = frameTask(() => {
     const host = document.getElementById(HOST_ID);
     // Where the scrolling body starts: under the header, and under the tab row where that is on top.
     const scroll = host?.querySelector('.pm-manager-panel > .pm-scroll');
     if (!scroll) return;
     host.style.setProperty('--pm-sticky-h', `${Math.max(0, Math.round(scroll.getBoundingClientRect().top))}px`);
+    // What gets the focus, and the line being typed, stop above it: an editing screen's buttons, which take two lines
+    // on a narrow phone or in large type, or a list's pages.
+    const pinned = Math.max(0, ...[...scroll.querySelectorAll('.pm-manager-editorfoot, .pm-pager')].map(row => row.offsetHeight));
+    scroll.style.scrollPaddingBottom = pinned ? `${pinned + 10}px` : '';
+    paintTabEnd();
 });
 
 // A draw replaces every control on the screen, so one asked for while a control is pressed waits
@@ -5554,9 +5815,15 @@ function drawManager() {
     // otherwise rebuild the textarea from the stored text.
     const oldScroll = panel.querySelector('.pm-scroll');
     const screen = screenKey();
-    if (lastScreen !== null && oldScroll) scrollByScreen.set(lastScreen, oldScroll.scrollTop);
-    const scrollTop = screen === lastScreen ? (oldScroll?.scrollTop ?? 0) : (scrollByScreen.get(screen) ?? 0);
-    const scrolls = screen === lastScreen ? boxScrolls(panel) : new Map();
+    const same = screen === lastScreen;
+    const before = oldScroll ? placeIn(oldScroll) : null;
+    if (lastScreen !== null && before) placeByScreen.set(lastScreen, before);
+    // Once all of it is drawn.
+    const putBack = () => {
+        const top = same ? (before?.top ?? 0) : placeAgain(placeByScreen.get(screen), scroll);
+        if (scroll.scrollTop !== top) scroll.scrollTop = top;
+    };
+    const scrolls = same ? boxScrolls(panel) : new Map();
     lastScreen = screen;
     const typed = editorDirty ? fieldSnapshot(openEditorField(panel)) : null;
     // The revise edit box too, also parked in module state: the restore below only bridges
@@ -5593,6 +5860,7 @@ function drawManager() {
     const tabs = tabsRow(pickerOpen ? null : managerTab);
     const band = bandRow(bandWord);
     const scroll = keepScroll ? oldScroll : el('div', 'pm-scroll');
+    if (!keepScroll) scroll.addEventListener('scroll', onBodyScroll, { passive: true });
     if (keepScroll) { panel.insertBefore(sticky, scroll); panel.insertBefore(band, scroll); panel.append(tabs); }
     else panel.append(sticky, band, scroll, tabs);
 
@@ -5604,7 +5872,7 @@ function drawManager() {
 
     if (pickerOpen) {
         body.append(personaPicker(ctx));
-        if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
+        putBack();
         // Returns before the tail below, so the search focus is taken here too.
         if (focusSearch) takeSearchFocus();
         return;
@@ -5643,7 +5911,7 @@ function drawManager() {
         const group = el('div', 'pm-manager-group');
         group.append(labelsTab(s));
         body.append(group);
-        if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
+        putBack();
         // Returns before the tail too.
         if (focusSearch) takeSearchFocus();
         return;
@@ -5679,7 +5947,6 @@ function drawManager() {
     else group.append(composeTab(s, writable, reason));
     body.append(group);
 
-    if (scroll.scrollTop !== scrollTop) scroll.scrollTop = scrollTop;
     // A text field does not get its focus back: it would reopen the keyboard the user just closed. Other
     // controls do (dom.js keepingFocus).
     if (typed) {
@@ -5688,6 +5955,8 @@ function drawManager() {
         refreshSizeLines();
     }
     if (reviseTyped) restoreField(panel.querySelector('.pm-revise-input'), reviseTyped);
+    // With what was typed back in its field, which is as tall as its text.
+    putBack();
     putBoxScrolls(panel, scrolls);
     if (reviseScrollToBox) {
         reviseScrollToBox = false;
@@ -5697,6 +5966,7 @@ function drawManager() {
     if (focusSearch) takeSearchFocus();
     if (focusSection) takeSectionFocus(panel);
     if (focusEditor) takeEditorFocus(panel);
+    if (foldedSection) showFoldedSection(panel);
 }
 
 /* Lifecycle */
@@ -5719,6 +5989,7 @@ export function invalidateManagerCaches() {
     // languageMemo is keyed on ids the imported tree can reuse.
     diffMemo = null;
     languageMemo.clear();
+    placeByScreen.clear();
     clearDrafts();
     // Both hold parts of the replaced tree.
     clearUndo();
@@ -5740,6 +6011,7 @@ export function mountManager() {
 export function unmountManager() {
     closeManager();
     runCleanups(cleanups);
+    placeByScreen.clear();
     clearDrafts();
     clearUndo();
     clearCombo();

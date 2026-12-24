@@ -2,6 +2,7 @@
 // name into chat[0].mes (and, in older builds or an edited chat, into swipes[]), so former user
 // names are replaced where the card had {{user}}. Text SillyTavern has not resolved yet still
 // holds the card's macros: those are never touched. Pure except syncGreetingInContext.
+import { saveChatNow } from './ctx.js';
 
 // {{user}} and <USER> in any case, spelled out so the names sharing the pattern stay case-
 // sensitive.
@@ -245,9 +246,8 @@ function replaceUserName(text, oldNames, newName, template, charName, mendRaw = 
 }
 
 // Whether message `index` is a greeting the user has not answered yet.
-export function greetingNeedsUserSync(chat, index) {
-    if (!Array.isArray(chat) || Number(index) !== 0) return false;
-    const first = chat[0];
+export function greetingNeedsUserSync(chat) {
+    const first = Array.isArray(chat) ? chat[0] : null;
     if (!first || first.is_user || first.is_system) return false;
     // A hidden user message (/hide sets is_system, keeps is_user) is an answer all the same.
     return !chat.some(message => message && message.is_user);
@@ -309,7 +309,7 @@ export function syncGreetingInContext(ctx, names = {}, { mend = false } = {}) {
     if (ctx.characterId === undefined || ctx.characterId === null || ctx.characterId === '') return false;
     const message = chat[0];
     if (!message || message.is_user || message.is_system) return false;
-    const mendOnly = !greetingNeedsUserSync(chat, 0);
+    const mendOnly = !greetingNeedsUserSync(chat);
     if (mendOnly && !mend) return false;
     const current = typeof ctx.name1 === 'string' ? ctx.name1 : '';
     if (!current) return false;
@@ -321,9 +321,6 @@ export function syncGreetingInContext(ctx, names = {}, { mend = false } = {}) {
     const charName = typeof ctx.name2 === 'string' ? ctx.name2 : '';
     if (!syncGreetingUser(message, oldNames, current, templates, charName, { narrow, mendOnly })) return false;
     try { ctx.updateMessageBlock?.(0, message); } catch { /* the data is right; the next draw shows it */ }
-    // saveChat is async, so its rejection needs a catch of its own.
-    try {
-        Promise.resolve(ctx.saveChat?.()).catch(() => { /* saved with the next message */ });
-    } catch { /* saved with the next message */ }
+    saveChatNow(ctx);
     return true;
 }

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { syncGreetingUser, syncGreetingInContext } from '../modules/greeting.js';
 import { compose, planAbsorb } from '../modules/compose.js';
 import { selectedNames, pinAssetSelections, registerAssetMacros, applyBoundImage, pendingImageKey, restoreAvatarBackup, OTHER_PICTURE } from '../modules/assets.js';
-import { assetSelected, toggleAssetSelection, pictureSettled, parseImportedRoot, duplicateVersionIn } from '../modules/manager-pure.js';
+import { shownAssets, toggleAssetSelection, pictureSettled, parseImportedRoot, duplicateVersionIn } from '../modules/manager-pure.js';
 import { writtenKey } from '../modules/framing.js';
 
 /* greeting: only the {{user}} slots change */
@@ -68,7 +68,7 @@ test('syncGreetingInContext reads the character\'s name from the context and sav
         characters: [{ first_mes: '{{char}}가 {{user}}에게 인사했다.' }],
         characterId: 0,
         updateMessageBlock() {},
-        saveChat() { saves += 1; },
+        saveMetadataDebounced() { saves += 1; },
     };
     assert.equal(syncGreetingInContext(ctx, { narrow: ['지민'], broad: ['지민', '하나'] }), false);
     assert.equal(ctx.chat[0].mes, '하나코가 지민에게 인사했다.');
@@ -128,8 +128,8 @@ test('a toggle marks the selection exact, so deleting a file does not select a s
     assert.deepEqual(version.assetSelection, ['pose', 'smile']);
     assert.equal(version.assetSelectionExact, true);
     // pose.png deleted
-    assert.equal(assetSelected(version, 'pose-blush', ['pose-blush', 'smile']), false);
-    assert.equal(assetSelected(version, 'smile', ['pose-blush', 'smile']), true);
+    assert.equal(shownAssets(version, ['pose-blush', 'smile']).has('pose-blush'), false);
+    assert.equal(shownAssets(version, ['pose-blush', 'smile']).has('smile'), true);
     // Ticking everything again goes back to "all", unmarked.
     toggleAssetSelection(version, 'pose-blush', ['pose', 'pose-blush', 'smile']);
     assert.equal(version.assetSelection, null);
@@ -180,6 +180,7 @@ function fakeServer() {
             return new Response(JSON.stringify([
                 { label: 'a', path: '/characters/persona_x/a.png' },
                 { label: 'b', path: '/characters/persona_x/b.png' },
+                { label: 'pm-backup-1', path: '/characters/persona_x/pm-backup-1.png' },
             ]), { status: 200 });
         }
         if (u.startsWith('/characters/')) return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 });
@@ -327,7 +328,7 @@ test('a duplicated version keeps the exactness marks of its selection and pictur
     const copy = duplicateVersionIn(persona, 'v', () => 'c', 1);
     assert.equal(copy.assetSelectionExact, true);
     assert.equal(copy.avatarAssetExact, true);
-    assert.equal(assetSelected(copy, 'pose-blush', ['pose-blush', 'smile']), false);
+    assert.equal(shownAssets(copy, ['pose-blush', 'smile']).has('pose-blush'), false);
 });
 
 test('ticking a file keeps the names whose files are gone', () => {
@@ -345,7 +346,7 @@ test('a version tapped while a restore waits is written after it, and a restore 
         const ctx = { getRequestHeaders: () => ({ 'Content-Type': 'application/json' }), getThumbnailUrl: () => null, powerUserSettings: {} };
         const root = { personas: { 'x.png': persona }, settings: {} };
         // The backup here is the b file, so the upload log tells the writes apart.
-        const restore = restoreAvatarBackup({ ctx, root, avatarId: 'x.png', label: 'b', onWritten: () => { persona.avatarWritten = null; } });
+        const restore = restoreAvatarBackup({ ctx, root, avatarId: 'x.png', label: 'b', onWriting: () => { persona.avatarWritten = null; } });
         await until(() => server.started() === 1);
         assert.equal(pendingImageKey('x.png'), OTHER_PICTURE);
         assert.equal(pictureSettled(persona, 'va', pendingImageKey('x.png')), false);
@@ -360,7 +361,7 @@ test('a version tapped while a restore waits is written after it, and a restore 
         server.uploads.length = 0;
         persona.avatarWritten = 'a';
         const toB = apply('b');
-        const restoreAgain = restoreAvatarBackup({ ctx, root, avatarId: 'x.png', label: 'a', onWritten: () => { persona.avatarWritten = null; } });
+        const restoreAgain = restoreAvatarBackup({ ctx, root, avatarId: 'x.png', label: 'a', onWriting: () => { persona.avatarWritten = null; } });
         const [b, again] = await Promise.all([toB, restoreAgain]);
         assert.equal(b.ok, true);
         assert.equal(again.ok, true);

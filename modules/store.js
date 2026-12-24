@@ -30,6 +30,11 @@ export function linesOf(text) {
     return String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
 }
 
+// A name as its title line prints it: on one line, whatever was typed into it.
+export function oneLine(text) {
+    return linesOf(text).map(line => line.trim()).filter(Boolean).join(' ');
+}
+
 // A line as comparisons read it, without its trailing spaces. No pattern: one takes seconds on a
 // long run of spaces.
 export function lineKey(line) {
@@ -72,8 +77,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
     rosterShowVersionNames: false,
     quickVersionOpen: false,
     quickNamesOpen: false,
-    // The quick panel's item selects, open until the user folds them.
+    // The quick panel's item selects and its persona list, open until the user folds them.
     quickPicksOpen: true,
+    quickRosterOpen: true,
     // The quick panel's parts, each hidden from the drawer (quickbar-pure.js QUICK_GROUP_KEYS,
     // QUICK_FOOT_KEYS). 관리 시작 and [관리자] have no switch: they always show.
     quickShowCurrent: true,
@@ -185,11 +191,8 @@ function futureView(stored) {
 
 function backfillVersionPicks(persona) {
     for (const version of persona.versions) {
-        if (!version.picks || typeof version.picks !== 'object') version.picks = {};
-        for (const section of persona.sections) {
-            const id = section?.id;
-            if (typeof id !== 'string' || Object.hasOwn(version.picks, id)) continue;
-            if (typeof persona.activePicks[id] === 'string') version.picks[id] = persona.activePicks[id];
+        for (const { id } of persona.sections) {
+            if (!Object.hasOwn(version.picks, id) && typeof persona.activePicks[id] === 'string') version.picks[id] = persona.activePicks[id];
         }
     }
 }
@@ -408,10 +411,31 @@ export function findVariant(persona, sectionId, variantId) {
     return (persona?.variants?.[sectionId] ?? []).find(entry => entry?.id === variantId);
 }
 
+// A choice as the change log names it, its item first: the first choice of every item has the same name.
+export function choiceDetail(persona, sectionId, label) {
+    return `${findSection(persona, sectionId)?.name ?? ''}: ${label ?? ''}`;
+}
+
 // The item's live pick, or null.
 export function liveVariant(persona, section) {
     const pick = persona?.activePicks?.[section?.id];
     return (persona?.variants?.[section?.id] ?? []).find(entry => entry?.id === pick) ?? null;
+}
+
+/* Before text goes into the choice that leaves an item out (미사용, manager-pure.js blankChoice): it becomes a
+   choice like any other, under another name, and the versions leaving the item out with it, but for the one it
+   is written in, get a blank one again. They printed the text too. */
+export function keepLeftOut(persona, sectionId, variant, text, makeIdFn, now) {
+    const label = STRINGS.manager.blankChoiceName;
+    const written = value => !!String(value ?? '').trim();
+    if (variant?.label !== label || written(variant.text) || !written(text)) return;
+    variant.label = STRINGS.manager.writtenChoiceLabel;
+    const here = persona.activePicks?.[sectionId] === variant.id ? persona.activeVersionId : null;
+    const others = (persona.versions ?? []).filter(version => version?.picks?.[sectionId] === variant.id && (here === null || version.id !== here));
+    if (!others.length) return;
+    const blank = { id: makeId(makeIdFn), label, text: '', updatedAt: now };
+    persona.variants[sectionId].push(blank);
+    for (const version of others) version.picks = { ...version.picks, [sectionId]: blank.id };
 }
 
 export function ensurePersona(root, avatarId, makeIdFn) {

@@ -26,7 +26,7 @@ function freshChat(name) {
         chat: [message], name1: name, name2: '봇', characterId: 0, characters: [CARD],
         saves: 0,
         updateMessageBlock() { show(ctx); },
-        saveChat() { ctx.saves += 1; },
+        saveMetadataDebounced() { ctx.saves += 1; },
     };
     show(ctx);
     return ctx;
@@ -150,7 +150,7 @@ test('a raw swipe keeps its own words when the card gained a greeting', () => {
 test('the home screen message is not a greeting', () => {
     for (const characterId of [undefined, null, '']) {
         const message = { name: 'Assistant', is_user: false, is_system: false, mes: 'Ask me anything, user guide included.' };
-        const ctx = { chat: [message], name1: 'Bo', name2: 'Assistant', characterId, characters: [CARD], saves: 0, saveChat() { ctx.saves += 1; } };
+        const ctx = { chat: [message], name1: 'Bo', name2: 'Assistant', characterId, characters: [CARD], saves: 0, saveMetadataDebounced() { ctx.saves += 1; } };
         assert.equal(syncGreetingInContext(ctx, { narrow: ['user'], broad: ['user'] }), false);
         assert.equal(message.mes, 'Ask me anything, user guide included.');
         assert.equal(ctx.saves, 0);

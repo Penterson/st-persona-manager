@@ -32,10 +32,12 @@ test('an item with no blank choice gets one, and picking it drops the item, titl
     assert.deepEqual(compose(persona).missing, [], 'left out on purpose is not a missing pick');
 });
 
-test('a choice already blank is used again, whatever its name, so none pile up', () => {
+test('its own blank choice is used again, so none pile up, and one still to be written is left alone', () => {
     const persona = personaOf();
-    assert.deepEqual(blankChoice(persona, 's2', '미사용', uuid, 5), { id: 'b2', created: false });
-    assert.equal(persona.variants.s2.length, 2);
+    const own = blankChoice(persona, 's2', '미사용', uuid, 5);
+    assert.equal(own.created, true);
+    assert.deepEqual(blankChoice(persona, 's2', '미사용', uuid, 5), { id: own.id, created: false });
+    assert.deepEqual(persona.variants.s2.map(choice => choice.label), ['기본', '빈칸', '미사용']);
     const { id } = blankChoice(persona, 's1', '미사용', uuid, 5);
     assert.deepEqual(blankChoice(persona, 's1', '미사용', uuid, 6), { id, created: false });
 });

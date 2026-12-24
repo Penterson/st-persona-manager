@@ -44,7 +44,7 @@ test('adopting whole leaves SillyTavern\'s text exactly as written', () => {
 test('language detection weighs Korean letters as the chat detection does', () => {
     assert.equal(detectLanguage('그는 Python과 JavaScript를 좋아함'), 'ko');
     assert.equal(detectLanguage('Hello there, how are you'), 'en');
-    assert.equal(contextLanguage({ user: ['그는 Python과 JavaScript를 좋아함'] }).lang !== 'en', true);
+    assert.equal(contextLanguage({ user: ['그는 Python과 JavaScript를 좋아함'] }) !== 'en', true);
 });
 
 test('filling the shipped items sees a name that differs only by its joining mark', () => {

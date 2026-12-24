@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrate, makeDefaultPersona, isEmptyPersona, DEFAULT_SECTION_NAMES, DEFAULT_SETTINGS } from '../modules/store.js';
-import { parseImportedRoot, copyPersonaOnto, fillDefaultSections, assetSelected, toggleAssetSelection } from '../modules/manager-pure.js';
+import { parseImportedRoot, copyPersonaOnto, fillDefaultSections, shownAssets, toggleAssetSelection } from '../modules/manager-pure.js';
 import { splitDescription, applyResplit, planResplit, stripSelfTitle } from '../modules/classify.js';
 import { versionAlreadyApplied, describeSelection } from '../modules/quickbar-pure.js';
 import { missingDefaultSections } from '../modules/manager-pure.js';
@@ -83,7 +83,7 @@ test('resplit keeps moved text for versions picking another choice, and drops du
 
 test('asset selections match without case, in the box and in the toggle', () => {
     const version = { assetSelection: ['smile'] };
-    assert.equal(assetSelected(version, 'Smile'), true);
+    assert.equal(shownAssets(version, ['Smile']).has('Smile'), true);
     toggleAssetSelection(version, 'Smile', ['Smile', 'Walk']);
     assert.deepEqual(version.assetSelection, []);
 });

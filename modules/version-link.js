@@ -6,7 +6,7 @@ import { isPlainObject } from './store.js';
 import { CHAT_METADATA_KEY } from './avatar-cycle.js';
 
 const GROUP = 'group:';
-const isSet = id => id !== undefined && id !== null && id !== '';
+export const isSet = id => id !== undefined && id !== null && id !== '';
 
 // The open chat's character or group, or null on the home screen.
 export function characterKey(ctx) {
@@ -81,12 +81,15 @@ export function forgetCharacterLinks(root, key) {
 }
 
 /* The combination last made in a chat, per persona, in the chat's own metadata (as avatar-cycle.js
-   keeps the chat's picture): { picks, versionId }. null when none is kept or it is unreadable. */
+   keeps the chat's picture): { picks, versionId, saved }. saved: the version as it stood, no choice
+   changed, so the chat follows what is saved into that version later (quickbar-pure.js completeCombo).
+   null when none is kept or it is unreadable. */
 export function keptChatCombo(chatMetadata, avatar) {
     const kept = chatMetadata?.[CHAT_METADATA_KEY]?.combo?.[avatar];
     if (!isPlainObject(kept) || !isPlainObject(kept.picks)) return null;
     const picks = Object.fromEntries(Object.entries(kept.picks).filter(([, id]) => typeof id === 'string' && id));
-    return { picks, versionId: typeof kept.versionId === 'string' && kept.versionId ? kept.versionId : null };
+    const versionId = typeof kept.versionId === 'string' && kept.versionId ? kept.versionId : null;
+    return versionId && kept.saved === true ? { picks, versionId, saved: true } : { picks, versionId };
 }
 
 const samePicks = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key]);
@@ -99,8 +102,9 @@ export function keepChatCombo(chatMetadata, avatar, combo) {
         picks: Object.fromEntries(Object.entries(combo?.picks ?? {}).filter(([, id]) => typeof id === 'string' && id)),
         versionId: typeof combo?.versionId === 'string' && combo.versionId ? combo.versionId : null,
     };
+    if (next.versionId && combo.saved) next.saved = true;
     const before = keptChatCombo(chatMetadata, avatar);
-    if (before && before.versionId === next.versionId && samePicks(before.picks, next.picks)) return false;
+    if (before && before.versionId === next.versionId && !!before.saved === !!next.saved && samePicks(before.picks, next.picks)) return false;
     const own = isPlainObject(chatMetadata[CHAT_METADATA_KEY]) ? chatMetadata[CHAT_METADATA_KEY] : (chatMetadata[CHAT_METADATA_KEY] = {});
     const map = isPlainObject(own.combo) ? own.combo : (own.combo = {});
     map[avatar] = next;

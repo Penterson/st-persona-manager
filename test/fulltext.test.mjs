@@ -17,7 +17,7 @@ function persona(format, template, untitled) {
 
 const setup = (...args) => {
     const p = persona(...args);
-    const blocks = buildReplaceBlocks(p, true);
+    const blocks = buildReplaceBlocks(p);
     const texts = blocks.map(block => block.text);
     return { p, blocks, texts, joined: composeFrom(p, blocks, texts) };
 };
@@ -80,13 +80,13 @@ test('the joined view is editable only when every item after the first prints a 
     assert.equal(fullTextSplittable(bare.p, bare.blocks), false);
     const single = persona('none', null, false);
     single.sections = [single.sections[0]];
-    assert.equal(fullTextSplittable(single, buildReplaceBlocks(single, true)), true);
+    assert.equal(fullTextSplittable(single, buildReplaceBlocks(single)), true);
 });
 
 test('a single untitled item takes the whole text', () => {
     const p = persona('none', null, false);
     p.sections = [p.sections[0]];
-    const blocks = buildReplaceBlocks(p, true);
+    const blocks = buildReplaceBlocks(p);
     const split = splitFullText(p, blocks, '전부 새로 쓴 글\n둘째 줄', blocks.map(b => b.text));
     assert.deepEqual(split, { ok: true, texts: ['전부 새로 쓴 글\n둘째 줄'] });
 });

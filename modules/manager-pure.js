@@ -1,7 +1,7 @@
 // Pure logic behind the manager screen; the DOM half is manager.js.
 import { addLog } from './history.js';
 import {
-    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, findSection, findVariant, findVersion, liveVariant, migrate, pickInEveryVersion, isPlainObject,
+    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, choiceDetail, findSection, findVariant, findVersion, liveVariant, migrate, pickInEveryVersion, isPlainObject,
 } from './store.js';
 import { STRINGS } from './strings.js';
 import { validCrop, writtenKey } from './framing.js';
@@ -94,7 +94,7 @@ export function deleteVariant(persona, sectionId, variantId, now) {
     if (index === -1) return null;
     const [gone] = list.splice(index, 1);
     if (persona.history) delete persona.history[variantId];
-    addLog(persona, 'variant-delete', gone.label ?? '', now);
+    addLog(persona, 'variant-delete', choiceDetail(persona, sectionId, gone.label), now);
     let movedTo = null;
     if (persona.activePicks && persona.activePicks[sectionId] === variantId) {
         movedTo = list[0].id;
@@ -143,9 +143,15 @@ export function versionSummary(persona, version) {
     });
 }
 
-// The whole combination on one line, for the collapsed version row.
+// The rows in which versions can differ: an item with one choice reads the same in every version, and a
+// dozen of those pushed the others off the line.
+export function versionChoices(persona, version) {
+    return versionSummary(persona, version).filter(row => row.dead || (persona?.variants?.[row.sectionId] ?? []).length > 1);
+}
+
+// The combination on one line, for the collapsed version row.
 export function versionSummaryLine(persona, version) {
-    return versionSummary(persona, version)
+    return versionChoices(persona, version)
         .map(row => `${row.sectionName}: ${row.label}`)
         .join(STRINGS.common.dotSeparator);
 }
@@ -215,7 +221,7 @@ export function moveVersion(persona, versionId, delta) {
 export function setPick(persona, sectionId, variantId, write) {
     const previous = persona.activePicks;
     persona.activePicks = { ...(previous ?? {}), [sectionId]: variantId };
-    if (write(`${findSection(persona, sectionId)?.name ?? ''}: ${findVariant(persona, sectionId, variantId)?.label ?? ''}`)) return true;
+    if (write(choiceDetail(persona, sectionId, findVariant(persona, sectionId, variantId)?.label))) return true;
     persona.activePicks = previous;
     return false;
 }
@@ -227,12 +233,13 @@ export function isLeftOut(persona, sectionId) {
     return !!live && isBlank(live.text);
 }
 
-// The choice that leaves the item out: its first blank one, else a new one named label. Answers
-// { id, created }, or null for an item that is gone. The pick itself is the caller's.
+// The choice that leaves the item out: the blank one named label, else a new one. A blank choice of another
+// name was made to be written, and the version would print it then. Answers { id, created }, or null for an
+// item that is gone. The pick itself is the caller's.
 export function blankChoice(persona, sectionId, label, makeIdFn, now) {
     const variants = persona?.variants?.[sectionId];
     if (!Array.isArray(variants)) return null;
-    const blank = variants.find(variant => isBlank(variant.text));
+    const blank = variants.find(variant => variant.label === label && isBlank(variant.text));
     if (blank) return { id: blank.id, created: false };
     const id = makeId(makeIdFn);
     variants.push({ id, label, text: '', updatedAt: now });
@@ -310,7 +317,7 @@ export function clearDrafts() { drafts.clear(); }
 
 /* The last delete of an item, a choice or a version, for one persona: the record as JSON before
    the delete, and its shape right after the save. Strings only, never stored. kind is 'item',
-   'choice' or 'version'. */
+   'choice' or 'version', or 'replace' where a copy, a file or a split took the place of the whole record. */
 let undoSlot = null;
 
 // Written behind every save's back (the shuffle deck per sent message, log lines, the server's
@@ -318,7 +325,7 @@ let undoSlot = null;
 // finishes): left out of the comparison and kept as they are on a restore.
 const UNDO_LIVE_KEYS = Object.freeze(['log', 'avatarCycle', 'avatarBackup', 'assetFolderKey', 'avatarWritten']);
 // What SillyTavern was last given: kept on a restore, or the undo would read as an outside edit.
-const UNDO_BASELINE_KEYS = Object.freeze(['composedSig', 'absorbHoldSig']);
+const UNDO_BASELINE_KEYS = Object.freeze(['composedSig', 'composedAs', 'absorbHoldSig']);
 
 // The record as compared: anything else changed since the delete makes the undo stale.
 export function undoShape(persona) {
@@ -418,34 +425,22 @@ export function previewText(text, max = PREVIEW_CHARS) {
     return chars.slice(0, max).join('') + '...';
 }
 
-// Variants grouped by section, snapshots newest first, each keeping its storage index (what
-// history.js restore() takes). previewFor names the variant whose snapshots are listed, as their
+// Every choice, item by item, snapshots newest first, each keeping its storage index (what
+// history.js restore() takes). previewFor names the choice whose snapshots are listed, as their
 // previews are costly; null for counts alone.
 export function historyView(persona, previewFor) {
     const history = persona?.history ?? {};
-    const groups = [];
-    for (const section of persona?.sections ?? []) {
-        const variants = (persona?.variants?.[section.id] ?? []).map(variant => {
-            const list = history[variant.id] ?? [];
-            const snapshots = previewFor === variant.id ? list.map((entry, index) => ({
-                index,
-                at: entry?.at ?? 0,
-                preview: previewText(entry?.text),
-            })) : [];
-            snapshots.reverse();
-            return {
-                sectionId: section.id,
-                sectionName: section.name ?? '',
-                variantId: variant.id,
-                // From the stored list, so it is right even when previews were skipped.
-                count: list.length,
-                label: variant.label ?? '',
-                snapshots,
-            };
-        });
-        groups.push({ sectionId: section.id, sectionName: section.name ?? '', variants });
-    }
-    return groups;
+    return (persona?.sections ?? []).flatMap(section => (persona?.variants?.[section.id] ?? []).map(variant => {
+        const list = history[variant.id] ?? [];
+        const snapshots = previewFor === variant.id ? list.map((entry, index) => ({
+            index,
+            at: entry?.at ?? 0,
+            preview: previewText(entry?.text),
+        })) : [];
+        snapshots.reverse();
+        // The count from the stored list, so it is right even when previews were skipped.
+        return { sectionName: section.name ?? '', variantId: variant.id, count: list.length, label: variant.label ?? '', snapshots };
+    }));
 }
 
 // Whether the history screen should explain why history got shorter (eviction or expiry).
@@ -527,7 +522,7 @@ const PERSONA_FILE = 'persona-manager-persona';
 const EVERYONES_AVATAR = 'user-default.png';
 // Left out of the file: old texts and the change log, which are the owner's alone, and what
 // describes this server's picture folder and SillyTavern's last write.
-const PERSONA_FILE_SKIPS = new Set(['history', 'log', 'assetFolderKey', 'avatarBackup', 'avatarWritten', 'avatarCycle', 'composedSig', 'absorbHoldSig']);
+const PERSONA_FILE_SKIPS = new Set(['history', 'log', 'assetFolderKey', 'avatarBackup', 'avatarWritten', 'avatarCycle', 'composedSig', 'composedAs', 'absorbHoldSig']);
 
 export function serializePersona(persona, avatar, name) {
     const record = Object.fromEntries(Object.entries(persona ?? {}).filter(([key]) => !PERSONA_FILE_SKIPS.has(key)));
@@ -557,24 +552,22 @@ export function parsePersonaFile(text, avatar, live) {
 /* Puts a read file in the persona's place. Its own record comes back as it was, ids and the pictures
    bound to its versions included; another persona's is copied as copyPersonaOnto copies one. */
 export function importPersonaOnto(root, destAvatar, { record, own }, makeIdFn, now, detail) {
-    return putRecord(root, destAvatar, own ? record : duplicatePersona(record, makeIdFn), 'persona-import', detail, now);
+    // Its names by language too, where its record is gone and none are left to keep (putRecord).
+    const names = own && !root?.personas?.[destAvatar] && isPlainObject(record?.names) ? { ...record.names } : null;
+    const copy = putRecord(root, destAvatar, own ? record : duplicatePersona(record, makeIdFn), 'persona-import', detail, now);
+    if (copy && names) copy.names = names;
+    return copy;
 }
 
 /* Revise into a new version */
 
-// One block per section the prompt carries, by compose()'s rules, so edits start from what was
-// sent. variantId pins the full-text screen's save to the body shown; includeEmpty keeps empty
-// bodies for that screen, which is where they get written.
-export function buildReplaceBlocks(persona, includeEmpty) {
-    const blocks = [];
-    for (const section of persona?.sections ?? []) {
+// One block per item with a live choice, blank ones included: they are written on the full-text screen, and a
+// revised version keeps them blank. variantId pins a save to the body shown.
+export function buildReplaceBlocks(persona) {
+    return (persona?.sections ?? []).flatMap(section => {
         const variant = liveVariant(persona, section);
-        if (!variant) continue;
-        const text = (variant.text ?? '').trim();
-        if (!text && !includeEmpty) continue;
-        blocks.push({ sectionId: section.id, sectionName: section.name ?? '', variantId: variant.id, text });
-    }
-    return blocks;
+        return variant ? [{ sectionId: section.id, sectionName: section.name ?? '', variantId: variant.id, text: (variant.text ?? '').trim() }] : [];
+    });
 }
 
 // Full-text screen: what saving would write, decided without mutating anything. A block is
@@ -722,7 +715,7 @@ export function makeReplaceVersion(persona, blocks, workingTexts, name, makeIdFn
         const variantId = makeId(makeIdFn);
         list.push({ id: variantId, label: trimmed, text: working, updatedAt: now });
         persona.activePicks[block.sectionId] = variantId;
-        addLog(persona, 'variant-add', trimmed, now);
+        addLog(persona, 'variant-add', choiceDetail(persona, block.sectionId, trimmed), now);
         changed.push({ sectionId: block.sectionId, variantId });
     });
     return { version: addVersion(persona, trimmed, makeIdFn, now), changed, skipped };
@@ -985,14 +978,12 @@ export function fillDefaultSections(persona, makeIdFn, now) {
 
 /* Per version asset selection */
 
-// assetSelection null means every asset, future uploads included; a list exists only while
-// something is excluded. Names resolve as {{persona_assets}} does (selectedNames), since selections
+// The files a version shows. assetSelection null means every asset, future uploads included; a list exists only
+// while something is excluded. Names resolve as {{persona_assets}} does (selectedNames), since selections
 // up to 0.2.0 hold ST's lowercased labels.
-export function assetSelected(version, filename, allFilenames = []) {
+export function shownAssets(version, filenames) {
     const selection = version?.assetSelection;
-    if (!Array.isArray(selection)) return true;
-    const all = Array.isArray(allFilenames) && allFilenames.includes(filename) ? allFilenames : [...(allFilenames ?? []), filename];
-    return selectedNames(selection, all, version.assetSelectionExact === true).has(filename);
+    return Array.isArray(selection) ? selectedNames(selection, filenames, version.assetSelectionExact === true) : new Set(filenames);
 }
 
 export function toggleAssetSelection(version, filename, allFilenames = []) {
@@ -1072,7 +1063,12 @@ export function undoCleared(texts, entry, { joined = false, divide, join } = {})
         if (entry.index >= 0 && entry.index < now.length) now[entry.index] = entry.text;
         return { texts: now, raw: null };
     }
-    const refill = before => now.map((text, index) => (isBlank(text) ? (before[index] ?? '') : text));
+    // With every body the clear emptied typed into since, nothing is left to fill: they all return then, as one item's
+    // own does. What was blank before the clear is not its to give back.
+    const refill = before => {
+        const left = now.some((text, index) => isBlank(text) && !isBlank(before[index]));
+        return now.map((text, index) => (!isBlank(before[index]) && (!left || isBlank(text)) ? before[index] : text));
+    };
     if (typeof entry.raw !== 'string') return { texts: refill(entry.all), raw: null };
     // Cleared in the joined view: what it held is entry.raw, not entry.all.
     const typedSince = now.some(text => !isBlank(text));
@@ -1131,8 +1127,8 @@ export function rowsFor(text, min, max) {
     return Math.min(max, Math.max(min, source.split('\n').length + Math.floor(source.length / 44)));
 }
 
-// The body editor's height: a phone-width panel stops at 16 rows, so the box never fills the
-// whole screen and leaves the panel nothing to scroll by.
+// The body editor's height where the browser has no field-sizing: a phone-width panel stops at 16 rows, so the
+// box never fills the whole screen and leaves the panel nothing to scroll by.
 export const NARROW_WIDTH = 480;
 export function editorRows(text, width) {
     return rowsFor(text, 12, width < NARROW_WIDTH ? 16 : 30);
@@ -1169,9 +1165,7 @@ export function latestHistoryVariant(persona) {
 // The storage index of the snapshot the history tab lists first for a choice (the newest), or
 // null without one.
 export function firstSnapshotIndex(persona, variantId) {
-    const entry = historyView(persona, variantId)
-        .flatMap(group => group.variants)
-        .find(item => item.variantId === variantId);
+    const entry = historyView(persona, variantId).find(item => item.variantId === variantId);
     return entry?.snapshots?.[0]?.index ?? null;
 }
 

@@ -6,7 +6,7 @@ import { clampView, cropFromView, validCrop } from '../modules/framing.js';
 import { chatSources, contextLanguage, stripMarkup } from '../modules/search-pure.js';
 import { migrate, SCHEMA_VERSION } from '../modules/store.js';
 import { selectedNames, groupLabelOf } from '../modules/assets.js';
-import { assetSelected, toggleAssetSelection, versionsBindingAsset } from '../modules/manager-pure.js';
+import { shownAssets, toggleAssetSelection, versionsBindingAsset } from '../modules/manager-pure.js';
 import { describeSelection } from '../modules/quickbar-pure.js';
 import { compose, planAbsorb } from '../modules/compose.js';
 import { cardGreetings, syncGreetingUser } from '../modules/greeting.js';
@@ -38,7 +38,7 @@ test('a long character reply no longer crowds the user out of the language vote'
 });
 
 test('hangul weighs as three Latin letters in the decision too, not only in the confidence', () => {
-    assert.equal(contextLanguage({ user: 'Seraphina와 Gregory가 마을에 도착했다' }).lang, 'ko');
+    assert.equal(contextLanguage({ user: 'Seraphina와 Gregory가 마을에 도착했다' }), 'ko');
 });
 
 test('markup stripping leaves a heart and a Korean aside alone', () => {
@@ -81,8 +81,8 @@ test('a 0.2.0 group label in a selection covers every file of the group, a file 
     const all = ['pose-1', 'pose-2', 'Smile'];
     assert.equal(groupLabelOf('pose-1'), 'pose');
     assert.deepEqual([...selectedNames(['pose', 'smile'], all)].sort(), ['Smile', 'pose-1', 'pose-2']);
-    assert.equal(assetSelected({ assetSelection: ['pose'] }, 'pose-1', ['pose', 'pose-1']), false);
-    assert.equal(assetSelected({ assetSelection: ['pose'] }, 'pose', ['pose', 'pose-1']), true);
+    assert.equal(shownAssets({ assetSelection: ['pose'] }, ['pose', 'pose-1']).has('pose-1'), false);
+    assert.equal(shownAssets({ assetSelection: ['pose'] }, ['pose', 'pose-1']).has('pose'), true);
     // Unticking one file of a legacy group keeps the rest of it.
     const version = { assetSelection: ['pose', 'smile'] };
     assert.deepEqual(toggleAssetSelection(version, 'pose-1', all), ['pose-2', 'Smile']);

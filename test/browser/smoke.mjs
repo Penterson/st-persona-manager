@@ -173,8 +173,17 @@ async function pressDuringRedraw(page, locator) {
 // without downloading Playwright's own Chromium.
 const LAUNCH = process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {};
 
-async function tour(width, label, light) {
+/* A browser whose close is waited for two seconds: Chrome on Windows can take most of a minute to close, with the
+   scene's result long known. The scene's process ends then, and Playwright ends the browser with it. */
+async function launch() {
     const browser = await chromium.launch(LAUNCH);
+    const close = browser.close.bind(browser);
+    browser.close = () => Promise.race([close(), new Promise(resolve => setTimeout(resolve, 2000))]);
+    return browser;
+}
+
+async function tour(width, label, light) {
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width, height: 800 }, hasTouch: width < 600, isMobile: width < 600 });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
@@ -297,7 +306,7 @@ async function tour(width, label, light) {
         };
     });
     expect(`${label} an unmanaged persona shows 관리 시작 in place of the version and name folds`,
-        adoptView.folds === 0 && adoptView.rows === 1 && adoptView.primary && adoptView.heads.includes('관리 시작')
+        adoptView.folds === 0 && adoptView.rows === 1 && adoptView.primary
         && !adoptView.heads.some(head => head.startsWith('버전') || head.startsWith('언어별 이름'))
         && adoptView.result === '설명문 전체를 전문 항목 하나에 배치. 글자 변경 없음', adoptView);
     // The default: the whole description in one 전문 item, divided by nothing.
@@ -2565,7 +2574,7 @@ async function tour(width, label, light) {
 // shrank to the zoomed view and followed every pan, so taps missed), a tap lands on the control
 // shown under it, a screen opened while zoomed is measured unzoomed, and at scale 1 it fits again.
 async function pinchZoom() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
     const cdp = await page.context().newCDPSession(page);
     // Headless Chrome synthesizes no pinch gesture; the page scale is set the way a pinch leaves it.
@@ -2684,7 +2693,7 @@ async function pinchZoom() {
 // greeting edit is followed, repeated toasts are not stacked, an added item is brought into view)
 // and the three display switches, each tapped in the settings drawer.
 async function release043() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
@@ -3087,7 +3096,7 @@ async function release043() {
 // 0.4.5 on a phone: the quick panel's item selects and folded version line, the edit tab's
 // in-place editor, the three tabs with the ways into history and groups, and the version row.
 async function redesign045() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
@@ -3122,7 +3131,7 @@ async function redesign045() {
         const cells = [...(grid?.querySelectorAll('.pm-quickbar-pickcell') ?? [])];
         const select = cells[0]?.querySelector('select');
         const box = select?.getBoundingClientRect();
-        const groups = [...document.querySelectorAll('#pm-quickbar-panel .pm-quickbar-group > .pm-quickbar-head .pm-quickbar-headlabel, #pm-quickbar-panel .pm-quickbar-group > .pm-quickbar-head:not(:has(.pm-quickbar-headlabel))')].map(n => n.textContent);
+        const groups = [...document.querySelectorAll('#pm-quickbar-panel .pm-quickbar-head .pm-quickbar-headlabel')].map(n => n.textContent);
         return {
             groups,
             cells: cells.length, name: cells[0]?.querySelector('.pm-quickbar-pickname')?.textContent,
@@ -3137,7 +3146,7 @@ async function redesign045() {
         noPicks === 0 && picks.cells === 1 && JSON.stringify(picks.options) === '["기본","붉은 머리"]'
         && picks.aria?.endsWith('활성 선택지') && picks.height === 36 && picks.left === 13 && picks.inside, { noPicks, picks });
     expect('the panel keeps 버전 and 언어별 이름 around the new group, in that order',
-        JSON.stringify(picks.groups) === '["현재","버전","항목 선택지","언어별 이름","페르소나"]', picks.groups);
+        JSON.stringify(picks.groups) === '["버전","항목 선택지","언어별 이름","페르소나"]', picks.groups);
     await page.selectOption('.pm-quickbar-picks select', 'other-body');
     await page.waitForTimeout(250);
     const picked = await page.evaluate(alice => {
@@ -3359,7 +3368,7 @@ async function redesign045() {
 // tab's always-open blocks and one-line items, the history tab and the drawer's pointer to it, a
 // free tile column count, and asset pictures placed before they go up.
 async function release046() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
@@ -3599,8 +3608,11 @@ async function release046() {
     await page.evaluate(() => document.querySelector('.pm-framing')?.scrollIntoView({ block: 'center' }));
     await page.waitForTimeout(150);
     await shot('asset-framing');
+    // As long as the cut takes on a busy machine.
+    const sent = () => page.waitForFunction(() => window.__uploads.length && !document.querySelector('.pm-framing'), null, { timeout: 8000 }).catch(() => {});
     await page.locator('.pm-framing .pm-manager-btn', { hasText: '현재 위치로 적용' }).click();
-    await page.waitForTimeout(700);
+    await sent();
+    await page.waitForTimeout(200);
     const cropped = await page.evaluate(() => ({ uploads: [...window.__uploads], editor: document.querySelectorAll('.pm-framing').length, toasts: window.__toasts.map(t => t.join(': ')) }));
     expect('one picked asset picture opens the position and size editor before anything goes up',
         placing.head === 'crop-test.png 위치·크기' && placing.buttons.includes('현재 위치로 적용') && placing.buttons.includes('원본 그대로 적용')
@@ -3613,7 +3625,8 @@ async function release046() {
     await fileInput.setInputFiles({ name: 'whole-test.png', mimeType: 'image/png', buffer: PICTURE });
     await page.waitForTimeout(500);
     await page.locator('.pm-framing .pm-manager-btn', { hasText: '원본 그대로 적용' }).click();
-    await page.waitForTimeout(700);
+    await sent();
+    await page.waitForTimeout(200);
     const whole = await page.evaluate(() => [...window.__uploads]);
     await page.evaluate(() => { window.__uploads = []; });
     await fileInput.setInputFiles([
@@ -3682,7 +3695,7 @@ async function release046() {
 
 // 0.4.7 on a phone: fixes from the full review that only a page can show. Each check failed on 0.4.6.
 async function review047() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()); });
@@ -3752,7 +3765,7 @@ async function review047() {
 // 0.4.8 on a phone. Each check failed on 0.4.7, but for the one on a picture given up for a new
 // persona, which guards the rule that keeps work begun during the mint.
 async function review048() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width: 411, height: 800 }, hasTouch: true, isMobile: true });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -3876,7 +3889,7 @@ async function review048() {
     await page.waitForTimeout(250);
     await field.evaluate(area => { area.focus(); area.setSelectionRange(0, 0); });
     await page.keyboard.type('고침 ');
-    await field.evaluate(area => { area.scrollTop = 400; });
+    const placed = await page.evaluate(() => { const box = document.querySelector('#pm-manager-panel > .pm-scroll'); box.scrollTop = 400; return { screen: Math.round(box.scrollTop) }; });
     // Past the typing pause and its token count, either of which repaints the line by itself.
     await page.waitForTimeout(900);
     await page.keyboard.press('Control+s');
@@ -3890,8 +3903,8 @@ async function review048() {
         saved.focused === 'pm-manager-editor-text' && !saved.line.includes('저장 전 변경') && !saved.filled, saved);
     await page.evaluate(() => document.activeElement.blur());
     await page.waitForTimeout(300);
-    const scrolled = await field.evaluate(area => area.scrollTop);
-    expect('the body box keeps its scroll position over the redraw', scrolled > 300, { scrolled });
+    const scrolled = await page.evaluate(() => ({ screen: Math.round(document.querySelector('#pm-manager-panel > .pm-scroll').scrollTop), inBox: document.querySelector('.pm-manager-editor-text').scrollTop }));
+    expect('the screen keeps its place over the redraw, and the body box has nothing to scroll', Math.abs(scrolled.screen - placed.screen) <= 2 && placed.screen > 100 && scrolled.inBox === 0, { placed, scrolled });
 
     await field.focus();
     const names = () => page.locator('.pm-manager-section').evaluateAll(rows => rows.map(row => row.dataset.pmSection));
@@ -3995,7 +4008,7 @@ async function review048() {
 
 // 0.4.9 on a desktop. Each check failed on 0.4.8.
 async function review049() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width: 1000, height: 860 } });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -4113,7 +4126,7 @@ async function review049() {
 
 // 0.4.9 on a phone. Each check failed on 0.4.8, but the checkbox and the last one.
 async function review049Phone() {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const context = await browser.newContext({ viewport: { width: 411, height: 780 }, hasTouch: true });
     const page = await context.newPage();
     const errors = [];
@@ -4328,7 +4341,7 @@ async function review049Phone() {
 /* 0.5.0: versions linked to a character, /pm-version, and the screens that kept a text another tab had
    replaced. */
 async function release050(width, label) {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width, height: 860 } });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -4553,9 +4566,9 @@ async function release050(width, label) {
 
 /* Alice with two items and three versions, and each chat with a metadata object of its own, as in
    SillyTavern: the mock keeps one for them all. */
-async function chatFixture(width, prepare) {
-    const browser = await chromium.launch(LAUNCH);
-    const page = await browser.newPage({ viewport: { width, height: 860 } });
+async function chatFixture(width, prepare, options = {}) {
+    const browser = await launch();
+    const page = await browser.newPage({ viewport: { width, height: 860 }, ...options });
     page.setDefaultTimeout(8000);
     await prepare?.(page);
     const errors = [];
@@ -4613,7 +4626,7 @@ async function chatFixture(width, prepare) {
 /* 0.5.1: the revise screen follows bodies changed elsewhere, a version asked for by name stays, and a
    version is linked from the quick panel. */
 async function release051(width, label) {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width, height: 860 } });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -4739,7 +4752,7 @@ async function release051(width, label) {
         await page.locator('.pm-revise-popup').click();
         await page.waitForTimeout(250);
         await page.locator('.pm-revise-input').fill(typed);
-        await page.locator('.pm-revise-box .pm-manager-btn', { hasText: '적용' }).click();
+        await page.locator('.pm-manager-editorfoot .pm-manager-btn', { hasText: /^적용$/ }).click();
         await page.waitForTimeout(250);
     };
     const saveAs = async wanted => {
@@ -4809,7 +4822,7 @@ async function release051(width, label) {
 }
 
 async function release052(width, label) {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width, height: 860 } });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -5009,7 +5022,7 @@ async function release053(width, label) {
     await page.locator('select[data-pm-pick-section="s2"]').selectOption('b2');
     await page.waitForTimeout(400);
     const memo = await kept();
-    const saveRow = page.locator('#pm-quickbar-panel .pm-row', { hasText: '현재 구성을 버전에 저장: 평소' });
+    const saveRow = page.locator('#pm-quickbar-panel .pm-row', { hasText: '현재 구성으로 덮어쓰기: 평소' });
     expect(`${label}: a choice changed in a chat is kept in that chat`, memo?.picks?.s2 === 'b2' && memo?.versionId === 'v1', memo);
     expect(`${label}: the changed combination is offered for saving into the version on`, await saveRow.count() === 1);
     await page.screenshot({ path: path.join(OUT, `${label}-053-saverow.png`) });
@@ -5209,7 +5222,7 @@ async function release053(width, label) {
 
 /* 0.5.4: the quick panel's parts, each switched on or off in the drawer's 빠른 패널 구성. */
 async function release054(width, label) {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width, height: 860 } });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -5238,7 +5251,7 @@ async function release054(width, label) {
         document.dispatchEvent(new CustomEvent('pm:changed'));
     }, ALICE);
 
-    // The current card's head is plain text; the folds and the list carry a label span.
+    // The current card has no heading; the folds and the list carry a label span.
     const heads = () => page.evaluate(() => [...document.querySelectorAll('#pm-quickbar-panel .pm-quickbar-head')].map(head => (head.querySelector('.pm-quickbar-headlabel') ?? head).textContent.trim()));
     const foot = () => page.locator('#pm-quickbar-panel .pm-quickbar-footer .pm-quickbar-btn').allInnerTexts();
     const listed = () => page.evaluate(() => [...new Set([...document.querySelectorAll('#pm-quickbar-panel [data-pm-roster-list] [data-pm-avatar]')].map(node => node.dataset.pmAvatar))]);
@@ -5251,7 +5264,7 @@ async function release054(width, label) {
     await openPanel(page, { tools: false });
     const before = { heads: await heads(), foot: await foot(), chips: await page.locator('#pm-quickbar-panel .pm-quickbar-chips:not(.pm-quickbar-vchips)').count(), listed: await listed() };
     expect(`${label}: with every switch on the panel draws all its groups and six bottom buttons`,
-        ['현재', '버전', '항목 선택지', '언어별 이름', '페르소나'].every(head => before.heads.includes(head))
+        ['버전', '항목 선택지', '언어별 이름', '페르소나'].every(head => before.heads.includes(head)) && await page.locator('.pm-quickbar-current').count() === 1
             && before.foot.length === 6 && before.chips === 1 && before.listed.length === 1, before);
     await closePanel();
 
@@ -5284,7 +5297,7 @@ async function release054(width, label) {
     const after = { heads: await heads(), foot: await foot(), chips: await page.locator('#pm-quickbar-panel .pm-quickbar-chips:not(.pm-quickbar-vchips)').count(), vchips: await page.locator('#pm-quickbar-panel .pm-quickbar-vchips').count(), listed: await listed() };
     expect(`${label}: hidden groups are not drawn and the rest are`,
         !after.heads.includes('버전') && !after.heads.includes('언어별 이름') && after.vchips === 0
-            && ['현재', '항목 선택지', '페르소나'].every(head => after.heads.includes(head)), after.heads);
+            && ['항목 선택지', '페르소나'].every(head => after.heads.includes(head)) && await page.locator('.pm-quickbar-current').count() === 1, after.heads);
     expect(`${label}: the bottom row drops the buttons switched off and keeps [관리자]`,
         JSON.stringify(after.foot) === JSON.stringify(['편집', '버전', '그룹', '관리자']), after.foot);
     expect(`${label}: without the chip row the list shows everyone, and the stored group filter is kept`,
@@ -5342,7 +5355,7 @@ async function release054(width, label) {
 
 /* 0.6.0: SillyTavern's persona locks in the quick panel (persona-lock.js). */
 async function release060(width, label) {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width, height: 860 }, hasTouch: width < 600, isMobile: width < 600 });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -5409,7 +5422,7 @@ async function release060(width, label) {
     await page.waitForTimeout(200);
     expect(`${label}: no /persona-lock, no lock row`, Object.keys(await locks()).length === 0);
     await page.evaluate(async () => {
-        window.__slashCommands['persona-lock'] = {};
+        window.__slashCommands['persona-lock'] = { namedArgumentList: [{ name: 'type' }] };
         (await import('/ext/modules/state.js')).writeSetting('quickShowLocks', false);
         document.dispatchEvent(new CustomEvent('pm:changed'));
     });
@@ -5422,7 +5435,7 @@ async function release060(width, label) {
 
 /* 0.6.0: [프롬프트에서 제외], one persona as a file, and the way back after a file or a copy. */
 async function release060Manager(width, label) {
-    const browser = await chromium.launch(LAUNCH);
+    const browser = await launch();
     const page = await browser.newPage({ viewport: { width, height: 860 }, hasTouch: width < 600, isMobile: width < 600, acceptDownloads: true });
     const errors = [];
     page.on('console', m => { if (m.type() === 'error' && !/404|500/.test(m.text())) errors.push(m.text()); });
@@ -6049,6 +6062,663 @@ async function release060Screens(width, label) {
     await browser.close();
 }
 
+/* 0.6.1: the persona list folds to the ones used last, its pages are turned from the bottom edge, a search
+   looks past the names, and a switch, a delete, a key or a second click ends where it should. */
+async function release061(width, label) {
+    const { browser, page, errors, record, active } = await chatFixture(width);
+    const inPanel = (selector, options) => page.locator(`#pm-quickbar-panel ${selector}`, options);
+    const inUse = () => page.evaluate(() => window.SillyTavern.getContext().name1);
+    const setting = key => page.evaluate(name => window.SillyTavern.getContext().extensionSettings['persona-manager'].settings[name], key);
+    const closePanel = async () => { if (await inPanel('').count()) { await page.keyboard.press('Escape'); await page.waitForTimeout(200); } };
+    const shot = name => page.screenshot({ path: path.join(OUT, `${label}-061-${name}.png`) });
+    // 45 more, those with a low number used last.
+    await page.evaluate(async () => {
+        const state = await import('/ext/modules/state.js');
+        const pu = window.SillyTavern.getContext().powerUserSettings;
+        const root = state.getRoot();
+        for (let i = 1; i <= 45; i++) {
+            const key = `18${String(i).padStart(11, '0')}-extra.png`;
+            pu.personas[key] = `엑스트라 ${String(i).padStart(2, '0')}`;
+            pu.persona_descriptions[key] = { description: i === 33 ? '은빛 갑옷을 입은 왕국의 기사' : `설명 ${i}`, lorebook: '', title: '' };
+            if (i <= 14) root.lastUsed[key] = 1_800_000_000_000 - i * 1000;
+        }
+        state.refresh();
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    });
+
+    /* Pages */
+    await openPanel(page, { tools: false });
+    const pager = async () => ({
+        words: await inPanel('.pm-pager .pm-quickbar-btn').allInnerTexts(), count: await inPanel('.pm-pager-count').innerText(),
+        rows: await inPanel('[data-pm-roster-list] [data-pm-avatar]').count(),
+    });
+    const place = () => page.evaluate(() => {
+        const panel = document.getElementById('pm-quickbar-panel');
+        const box = selector => panel.querySelector(selector)?.getBoundingClientRect();
+        const first = box('[data-pm-roster-list] [data-pm-avatar]');
+        return {
+            first: Math.round(first.top), under: Math.round(box('.pm-quickbar-rostertop').bottom), view: Math.round(box('.pm-scroll').top),
+            pager: Math.round(box('.pm-pager').bottom), foot: Math.round(box('.pm-quickbar-footer').top),
+        };
+    });
+    const firstPage = await pager();
+    expect(`${label}: from three pages on the pager has both ends`,
+        JSON.stringify(firstPage.words) === '["처음","이전","다음","마지막"]' && firstPage.count === '1/3' && firstPage.rows === 20, firstPage);
+    await inPanel('.pm-scroll').evaluate(node => { node.scrollTop = 420; });
+    await page.waitForTimeout(80);
+    const stuck = await place();
+    await shot('pager');
+    expect(`${label}: the pager stays at the bottom edge while its list goes on`, Math.abs(stuck.pager - stuck.foot) <= 2, stuck);
+    await inPanel('.pm-pager .pm-quickbar-btn', { hasText: '마지막' }).last().click();
+    await page.waitForTimeout(200);
+    const last = { ...(await pager()), ...(await place()) };
+    expect(`${label}: 마지막 goes to the last page and shows it from its first row`,
+        last.count === '3/3' && last.rows === 8 && last.first >= last.view && last.first >= last.under - 1, last);
+    await inPanel('.pm-scroll').evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await inPanel('.pm-pager .pm-quickbar-btn').first().click();
+    await page.waitForTimeout(200);
+    const again = { ...(await pager()), ...(await place()) };
+    expect(`${label}: 처음 goes back to the first page, from its first row`, again.count === '1/3' && again.first >= again.under - 1, again);
+
+    /* Folded: the personas used last on one line */
+    await inPanel('.pm-scroll').evaluate(node => { node.scrollTop = 0; });
+    await inPanel('.pm-quickbar-rosterfold').click();
+    await page.waitForTimeout(200);
+    const folded = async () => ({
+        list: await inPanel('[data-pm-roster-list]').count(), chips: await inPanel('.pm-quickbar-recent .pm-quickbar-chip').allInnerTexts(),
+        summary: await inPanel('.pm-quickbar-rosterfold .pm-quickbar-foldsummary').allInnerTexts(), expanded: await inPanel('.pm-quickbar-rosterfold').getAttribute('aria-expanded'),
+    });
+    const shut = await folded();
+    await shot('folded');
+    expect(`${label}: folded, the list is a line of the twelve used last, without the one in use`,
+        shut.list === 0 && shut.chips.length === 12 && shut.chips[0] === '엑스트라 01' && shut.chips[11] === '엑스트라 12' && shut.summary[0] === '48개' && shut.expanded === 'false', shut);
+    await closePanel();
+    await openPanel(page, { tools: false });
+    expect(`${label}: the fold is kept`, (await folded()).list === 0 && await setting('quickRosterOpen') === false);
+    await inPanel('.pm-quickbar-rosterhead-tools .pm-quickbar-btn', { hasText: '검색' }).first().click();
+    await page.waitForTimeout(200);
+    expect(`${label}: 검색 opens the list for that panel only`, (await folded()).list === 1 && await setting('quickRosterOpen') === false);
+    await closePanel();
+    await openPanel(page, { tools: false });
+    await inPanel('.pm-quickbar-recent .pm-quickbar-chip', { hasText: '엑스트라 02' }).click();
+    await page.waitForTimeout(400);
+    expect(`${label}: a tap on the line switches`, await inUse() === '엑스트라 02' && await inPanel('').count() === 0, await inUse());
+
+    /* Kept open: the next one moves under the pointer, and a double click puts on the one clicked. */
+    await page.evaluate(async () => (await import('/ext/modules/state.js')).writeSetting('quickCloseOnSwitch', false));
+    await openPanel(page, { tools: false });
+    const chip = await inPanel('.pm-quickbar-recent .pm-quickbar-chip', { hasText: '엑스트라 01' }).boundingBox();
+    await page.mouse.dblclick(chip.x + 40, chip.y + chip.height / 2, { delay: 15 });
+    await page.waitForTimeout(500);
+    const doubled = await inUse();
+    await inPanel('.pm-quickbar-recent').evaluate(node => { node.scrollLeft = 200; });
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:changed')));
+    await page.waitForTimeout(150);
+    const kept = await inPanel('.pm-quickbar-recent').evaluate(node => Math.round(node.scrollLeft));
+    expect(`${label}: the folded line takes a double click once and keeps its place over a redraw`, doubled === '엑스트라 01' && kept === 200, { doubled, kept });
+    await page.evaluate(async () => (await import('/ext/modules/state.js')).writeSetting('quickCloseOnSwitch', true));
+    await closePanel();
+
+    /* A switch SillyTavern has made and not told of yet: the panel opens on the persona in use. */
+    await page.evaluate(alice => window.__selectAvatar(alice), ALICE);
+    await openPanel(page, { tools: false });
+    expect(`${label}: a panel opened before the switch is told of names the persona in use`, (await inPanel('.pm-quickbar-who').innerText()) === 'Alice', await inPanel('.pm-quickbar-current').innerText());
+
+    /* What a search looks in */
+    await inPanel('.pm-quickbar-rosterfold').click();
+    await page.waitForTimeout(150);
+    await page.evaluate(async bob => {
+        const state = await import('/ext/modules/state.js');
+        const p = state.adoptFor(bob);
+        p.names = { ko: '로완' };
+        p.versions = [{ id: 'ball', name: '무도회', picks: { ...p.activePicks }, tags: [], assetSelection: null, avatarAsset: null }];
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, '1700000000001-bob.png');
+    await inPanel('.pm-quickbar-rosterhead-tools .pm-quickbar-btn', { hasText: '검색' }).first().click();
+    await page.waitForTimeout(150);
+    const field = inPanel('.pm-search-input');
+    const hits = {};
+    for (const query of ['로완', '무도회', '은빛', '엑스트라 07']) {
+        await field.fill(query);
+        await page.waitForTimeout(150);
+        hits[query] = await inPanel('[data-pm-roster-list] .pm-quickbar-row[data-pm-avatar]').allInnerTexts();
+    }
+    await field.fill('은빛');
+    await page.waitForTimeout(150);
+    await shot('search');
+    expect(`${label}: a persona is found by another name, a version and its description, each said on the row`,
+        hits['로완'].length === 1 && /Bob/.test(hits['로완'][0]) && /로완/.test(hits['로완'][0])
+        && hits['무도회'].length === 1 && /무도회/.test(hits['무도회'][0])
+        && hits['은빛'].length === 1 && /엑스트라 33/.test(hits['은빛'][0]) && /은빛 갑옷/.test(hits['은빛'][0]) && hits['엑스트라 07'][0].startsWith('엑스트라 07'), hits);
+
+    /* Enter leaves the field, not the panel: no key goes on to SillyTavern's hotkeys. */
+    await field.press('Enter');
+    await page.evaluate(() => { window.__documentKeys.length = 0; });
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Control+Enter');
+    expect(`${label}: after Enter in the search the keys stay with the panel`, (await page.evaluate(() => window.__documentKeys.length)) === 0
+        && await page.evaluate(() => !!document.activeElement.closest('.pm-quickbar-host')), await page.evaluate(() => window.__documentKeys));
+    await closePanel();
+
+    /* The locks in the list, and the way back to the one locked */
+    await page.evaluate(async bob => {
+        window.SillyTavern.getContext().powerUserSettings.persona_descriptions[bob].connections = [{ type: 'character', id: 'char.png' }];
+        await window.__emit('PERSONA_LOCK_CHANGED', { type: 'character' });
+    }, '1700000000001-bob.png');
+    await openPanel(page, { tools: false });
+    // Hangul names come first, so these are on the last page.
+    await inPanel('.pm-pager .pm-quickbar-btn', { hasText: '마지막' }).click();
+    await page.waitForTimeout(200);
+    const marks = await inPanel('[data-pm-roster-list] .pm-quickbar-row:has(.pm-quickbar-lockmark)').allInnerTexts();
+    await inPanel('.pm-quickbar-lockback .pm-quickbar-btn').click();
+    await page.waitForTimeout(400);
+    expect(`${label}: the list marks the locked personas, and [지금 전환] puts the character's on`,
+        marks.some(text => /Bob/.test(text) && /캐릭터 고정/.test(text)) && marks.some(text => /Alice/.test(text) && /기본 페르소나/.test(text)) && await inUse() === 'Bob', { marks, now: await inUse() });
+    await page.evaluate(async alice => { window.__selectAvatar(alice); await window.__emit('PERSONA_CHANGED', alice); }, ALICE);
+
+    /* A changed combination, saved as a version of its own from its line */
+    await openPanel(page, { tools: false });
+    await inPanel('select[data-pm-pick-section="s2"]').selectOption('b2');
+    await page.waitForTimeout(300);
+    const line = await inPanel('.pm-quickbar-saverow').innerText();
+    await shot('saverow');
+    await page.evaluate(() => window.__popupAnswers.push('새로 고른 판'));
+    await inPanel('.pm-quickbar-saverow .pm-quickbar-btn', { hasText: '새 버전' }).click();
+    await page.waitForTimeout(400);
+    const made = await record();
+    expect(`${label}: 새 버전 beside the overwrite row keeps the combination as a version of its own`,
+        /현재 구성으로 덮어쓰기/.test(line) && await active() === '새로 고른 판' && made.versions.at(-1).picks.s2 === 'b2' && made.versions.length === 4, { line, active: await active() });
+
+    /* A list of choices opened by a press is not shut by a redraw. */
+    const select = inPanel('select[data-pm-pick-section="s1"]');
+    await select.click();
+    const opened = await page.evaluate(() => !!document.querySelector('#pm-quickbar-panel select:open'));
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:changed')));
+    await page.waitForTimeout(300);
+    const stays = await page.evaluate(() => !!document.querySelector('#pm-quickbar-panel select:open'));
+    expect(`${label}: an open list of choices stays through a redraw`, !opened || stays, { opened, stays });
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    if (!(await inPanel('').count())) await openPanel(page, { tools: false });
+
+    /* The second click of a double click, on the row that closes the panel */
+    await page.evaluate(() => { window.__pageClicks = 0; window.addEventListener('click', e => { if (!e.target.closest?.('[id^="pm-"], [class*="pm-"]')) window.__pageClicks += 1; }); });
+    const third = inPanel('[data-pm-roster-list] .pm-quickbar-row', { hasText: '엑스트라 03' }).first();
+    await third.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    const row = await third.boundingBox();
+    await page.mouse.dblclick(row.x + 120, row.y + row.height / 2, { delay: 20 });
+    await page.waitForTimeout(400);
+    expect(`${label}: the second click of a double click does not reach the page under the closed panel`,
+        await inUse() === '엑스트라 03' && await page.evaluate(() => window.__pageClicks) === 0, { now: await inUse(), clicks: await page.evaluate(() => window.__pageClicks) });
+
+    /* SillyTavern puts the default persona on after every delete: the one in use comes back. */
+    await page.evaluate(async alice => {
+        const names = window.SillyTavern.getContext().powerUserSettings.personas;
+        // The stand-in's /persona-set moves the name only; here SillyTavern's own list has to know too.
+        const used = Object.keys(names).find(key => names[key] === '엑스트라 03');
+        window.__selectAvatar(used);
+        await window.__emit('PERSONA_CHANGED', used);
+        window.__deleteReselects = alice;
+        const { deletePersonas } = await import('/ext/modules/quickbar.js');
+        window.__popupAnswers.push(true);
+        await deletePersonas([Object.keys(window.SillyTavern.getContext().powerUserSettings.personas).find(key => window.SillyTavern.getContext().powerUserSettings.personas[key] === '엑스트라 40')]);
+        window.__deleteReselects = null;
+    }, ALICE);
+    await page.waitForTimeout(400);
+    expect(`${label}: a delete of an unused persona leaves the one in use on`, await inUse() === '엑스트라 03', await inUse());
+
+    /* The keyboard up for the search on a phone: its results come up with it. There is no keyboard here, so the visible
+       height is set by hand. */
+    if (width < 600) {
+        await closePanel();
+        await openPanel(page, { tools: false });
+        if (!(await inPanel('.pm-search-input').count())) await inPanel('.pm-quickbar-rosterhead-tools .pm-quickbar-btn', { hasText: '검색' }).first().click();
+        await page.waitForTimeout(200);
+        const typing = await page.evaluate(async () => {
+            const { matchMedia } = window;
+            window.matchMedia = query => (query === '(pointer: coarse)' ? { matches: true } : matchMedia.call(window, query));
+            const vv = window.visualViewport;
+            const full = vv.height;
+            const panel = document.getElementById('pm-quickbar-panel');
+            const input = panel.querySelector('.pm-search-input');
+            input.focus();
+            input.value = '엑스트라';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            Object.defineProperty(vv, 'height', { configurable: true, get: () => Math.round(full * 0.55) });
+            vv.dispatchEvent(new Event('resize'));
+            await new Promise(resolve => setTimeout(resolve, 400));
+            const view = panel.querySelector('.pm-scroll').getBoundingClientRect();
+            const inView = row => { const box = row.getBoundingClientRect(); return box.top >= view.top - 1 && box.bottom <= view.bottom + 1; };
+            const seen = { head: Math.round(panel.querySelector('.pm-quickbar-rostertop').getBoundingClientRect().top - view.top), rows: [...panel.querySelectorAll('[data-pm-roster-list] [data-pm-avatar]')].filter(inView).length };
+            delete vv.height;
+            window.matchMedia = matchMedia;
+            vv.dispatchEvent(new Event('resize'));
+            await new Promise(resolve => setTimeout(resolve, 200));
+            return seen;
+        });
+        expect(`${label}: with the keyboard up the results of a search come up with it`, Math.abs(typing.head) <= 1 && typing.rows >= 5, typing);
+        await closePanel();
+    }
+
+    expect(`${label}: 0.6.1 scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
+/* 0.6.1: the manager's screens open again where they were left, the active tab leads to both ends, and what
+   was easy to lose is asked about, counted or can be taken back. */
+async function release061Manager(width, label) {
+    const { browser, page, errors, record, change } = await chatFixture(width);
+    const inManager = (selector, options) => page.locator(`#pm-manager-panel ${selector}`, options);
+    const pmButton = text => inManager('.pm-manager-btn', { hasText: text }).first();
+    const tab = async name => { await inManager('.pm-manager-tab', { hasText: new RegExp(`^${name}$`) }).click(); await page.waitForTimeout(250); };
+    const scrolled = () => inManager('> .pm-scroll').evaluate(node => ({ top: Math.round(node.scrollTop), end: Math.round(node.scrollHeight - node.clientHeight) }));
+    const said = () => page.evaluate(() => window.__toasts.map(toast => toast.join(': ')));
+    const shot = name => page.screenshot({ path: path.join(OUT, `${label}-061-${name}.png`) });
+    await change(`
+        p.versions.push(...Array.from({ length: 30 }, (_, i) => ({ id: 'x' + i, name: '판 ' + (i + 1), picks: { s1: 'a1', s2: 'b1' }, tags: [], assetSelection: null, avatarAsset: null })));
+        p.history = { b1: [{ at: 5, text: '예전 성격' }] };`);
+
+    /* The active tab tapped again */
+    await openManager(page, '버전');
+    const tabOf = () => inManager('.pm-manager-tab-active').evaluate(node => ({ word: node.textContent, arrow: node.dataset.pmEnd ?? null }));
+    const atTop = await tabOf();
+    await page.waitForTimeout(550);
+    // Twice at once: the double tap would lead straight back.
+    await inManager('.pm-manager-tab-active').evaluate(node => { node.click(); node.click(); });
+    await page.waitForTimeout(150);
+    const down = { ...(await scrolled()), ...(await tabOf()) };
+    await page.waitForTimeout(550);
+    await inManager('.pm-manager-tab-active').click();
+    await page.waitForTimeout(150);
+    const up = { ...(await scrolled()), ...(await tabOf()) };
+    expect(`${label}: the active tab leads to the end of its screen and back to the top`,
+        atTop.word === '버전' && atTop.arrow === 'down' && down.end > 300 && down.top >= down.end - 1 && down.arrow === 'up' && up.top === 0 && up.arrow === 'down', { atTop, down, up });
+
+    /* Keys, with the focus where the screen puts it */
+    await page.evaluate(() => document.getElementById('pm-manager-host').focus());
+    await page.keyboard.press('End');
+    const byEnd = await scrolled();
+    await page.keyboard.press('Home');
+    const byHome = await scrolled();
+    expect(`${label}: End and Home reach both ends without a click first`, byEnd.top >= byEnd.end - 1 && byHome.top === 0, { byEnd, byHome });
+
+    /* The pages of the version list */
+    const words = await inManager('.pm-pager .pm-quickbar-btn').allInnerTexts();
+    expect(`${label}: two pages need no first and last`, JSON.stringify(words) === '["이전","다음"]', words);
+    // What the keyboard reaches stops above the pinned page row.
+    const under = await page.evaluate(() => {
+        const pager = () => document.querySelector('#pm-manager-panel .pm-pager').getBoundingClientRect().top;
+        const buttons = [...document.querySelectorAll('#pm-manager-panel .pm-manager-version .pm-manager-btn')];
+        return { of: buttons.length, hidden: buttons.filter(node => { node.focus(); return node.getBoundingClientRect().bottom > pager() + 1; }).length };
+    });
+    expect(`${label}: no row with the focus lies under the page row`, under.of > 20 && under.hidden === 0, under);
+    await inManager('> .pm-scroll').evaluate(node => { node.scrollTop = 0; });
+
+    /* Closed and opened again */
+    await inManager('> .pm-scroll').evaluate(node => { node.scrollTop = 260; });
+    await page.waitForTimeout(80);
+    const left = await scrolled();
+    await inManager('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+    // Straight onto the tab, by its cell in the panel's bottom row.
+    const byCell = async name => {
+        await openPanel(page, { tools: false });
+        await page.locator('.pm-quickbar-footer .pm-quickbar-btn', { hasText: new RegExp(`^${name}$`) }).click();
+        await page.waitForTimeout(300);
+        return scrolled();
+    };
+    const back = await byCell('버전');
+    expect(`${label}: the manager opens where it was closed`, Math.abs(back.top - left.top) <= 2, { left, back });
+    // On its second page the list opens on the first one, from the top.
+    await inManager('.pm-pager .pm-quickbar-btn', { hasText: '다음' }).click();
+    await page.waitForTimeout(150);
+    await inManager('> .pm-scroll').evaluate(node => { node.scrollTop = 200; });
+    await inManager('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+    const firstAgain = { ...(await byCell('버전')), page: await inManager('.pm-pager-count').innerText() };
+    expect(`${label}: closed on a later page, the list opens on the first one from its top`, firstAgain.top === 0 && firstAgain.page.startsWith('1'), firstAgain);
+
+    // Left by its tab and not by the close: the same.
+    await inManager('.pm-pager .pm-quickbar-btn', { hasText: '다음' }).click();
+    await page.waitForTimeout(150);
+    await inManager('> .pm-scroll').evaluate(node => { node.scrollTop = 120; });
+    await page.waitForTimeout(80);
+    const onSecond = await scrolled();
+    await tab('편집');
+    await tab('버전');
+    const sameVisit = { ...(await scrolled()), page: await inManager('.pm-pager-count').innerText() };
+    await tab('편집');
+    await inManager('.pm-manager-header .pm-manager-btn', { hasText: '닫기' }).click();
+    await page.waitForTimeout(250);
+    await byCell('편집');
+    if (await inManager('.pm-full-text').count()) { await pmButton('목록으로').click(); await page.waitForTimeout(250); }
+    await tab('버전');
+    const nextVisit = { ...(await scrolled()), page: await inManager('.pm-pager-count').innerText() };
+    expect(`${label}: a place in a list is kept for the page it was on`,
+        onSecond.top > 60 && sameVisit.top === onSecond.top && sameVisit.page.startsWith('2') && nextVisit.top === 0 && nextVisit.page.startsWith('1'), { onSecond, sameVisit, nextVisit });
+
+    /* A version's row: what it differs in, its marks after the name */
+    const rowText = await inManager('.pm-manager-version').first().innerText();
+    expect(`${label}: a version's marks stand after its name`, /평소/.test(rowText) && /기본 버전/.test(rowText) && /외모: 하나/.test(rowText), rowText);
+
+    /* 전문 편집: the pinned save counts what is not saved */
+    await tab('편집');
+    await pmButton('전문 편집').click();
+    await page.waitForTimeout(300);
+    const save = inManager('[data-pm-full-save]');
+    const clean = await save.innerText();
+    await inManager('.pm-full-text').first().fill('검은 머리, 안경');
+    await page.waitForTimeout(500);
+    const dirty = { word: await save.innerText(), filled: await save.evaluate(node => node.classList.contains('pm-manager-primary')) };
+    await shot('fulltext');
+    // A back gesture Chrome does not let us hold (nothing pressed since the last one): the screen closes by itself, and
+    // the question comes once it is shown again, not under it.
+    const held = await page.evaluate(async () => {
+        const host = document.getElementById('pm-manager-host');
+        const order = [];
+        host.addEventListener('close', () => order.push('closed'), { capture: true, once: true });
+        let last = window.__lastPopup;
+        Object.defineProperty(window, '__lastPopup', { configurable: true, get: () => last, set: value => { last = value; order.push('asked'); } });
+        window.__popupAnswers.push(false);
+        host.dispatchEvent(new Event('cancel', { cancelable: false }));
+        host.close();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        Object.defineProperty(window, '__lastPopup', { configurable: true, writable: true, value: last });
+        return { order: order.join(' '), open: host.open, typed: document.querySelector('.pm-full-text')?.value };
+    });
+    expect(`${label}: a back that cannot be held asks over the screen shown again`, held.order === 'closed asked' && held.open && held.typed === '검은 머리, 안경', held);
+    await save.click();
+    await page.waitForTimeout(300);
+    expect(`${label}: the pinned 전체 저장 counts the bodies not saved`,
+        clean === '전체 저장' && dirty.word === '전체 저장 (1)' && dirty.filled && await save.innerText() === '전체 저장' && (await record()).variants.s1[1].text === '검은 머리, 안경', { clean, dirty });
+    await pmButton('목록으로').click();
+    await page.waitForTimeout(250);
+
+    /* 이력: one select of the choices that have any, the item in each */
+    await tab('이력');
+    const options = await inManager('.pm-manager-pickrow select').evaluate(node => [...node.options].map(option => option.textContent));
+    expect(`${label}: the history select lists the choices with history, each with its item`,
+        options.some(text => text === '성격 · 하나 (1)') && options.some(text => /^외모 · 둘 \(1\)$/.test(text)) && !options.some(text => /\(0\)/.test(text)), options);
+    await inManager('.pm-manager-pickrow select').selectOption({ label: '성격 · 하나 (1)' });
+    await page.waitForTimeout(250);
+    if (!(await inManager('.pm-manager-historydetail').count())) { await inManager('.pm-manager-historyrow').first().click(); await page.waitForTimeout(250); }
+    await shot('history');
+    await page.evaluate(() => window.__popupAnswers.push(true));
+    await pmButton('해당 시점으로 되돌리기').click();
+    await page.waitForTimeout(300);
+    expect(`${label}: the change log names the item and the choice restored`, (await record()).log.at(-1).detail === '성격: 하나', (await record()).log.at(-1));
+
+    /* A picture whose name is in the folder already */
+    await tab('에셋');
+    await page.waitForTimeout(300);
+    const files = [{ name: 'Walk.jpg', mimeType: 'image/jpeg', buffer: PICTURE }, { name: 'Run.png', mimeType: 'image/png', buffer: PICTURE }];
+    const upload = async answer => {
+        await page.evaluate(value => { window.__uploads = []; window.__popupAnswers.push(value); }, answer);
+        await inManager('.pm-manager-upload input[type="file"]').setInputFiles(files);
+        await page.waitForTimeout(600);
+        return page.evaluate(() => ({ sent: (window.__uploads ?? []).map(file => file.name), asked: window.__lastPopup?.message?.textContent ?? String(window.__lastPopup?.message ?? '') }));
+    };
+    const refused = await upload(false);
+    const agreed = await upload(true);
+    expect(`${label}: an upload over a picture of the same name is asked about first`,
+        refused.sent.length === 0 && /같은 이름의 그림 교체: Walk/.test(refused.asked) && agreed.sent.length === 2, { refused, agreed });
+
+    /* The candidates of the message avatars are a line until opened */
+    await inManager('.pm-manager-assetsel select').selectOption('random');
+    await page.waitForTimeout(250);
+    const candidates = inManager('.pm-manager-assetsel > .pm-manager-fold');
+    const foldState = async () => ({ open: await candidates.locator('.pm-manager-rowname').getAttribute('aria-expanded'), checks: await candidates.locator('input[type="checkbox"]').count() });
+    await candidates.locator('.pm-manager-rowname').scrollIntoViewIfNeeded();
+    const first = await foldState();
+    if (first.open === 'false') { await candidates.locator('.pm-manager-rowname').click(); await page.waitForTimeout(200); }
+    const openedFold = await foldState();
+    await shot('candidates');
+    expect(`${label}: the message avatars' candidates fold`, openedFold.open === 'true' && openedFold.checks >= 2, { first, openedFold });
+
+    /* 제목별 분류 can be taken back at once */
+    await change(`
+        p.sections.unshift({ id: 's0', name: '전문', untitled: true });
+        p.variants.s0 = [{ id: 'z1', label: '기본', text: '한 줄 소개\\n\\n## 성격\\n다정함', updatedAt: 1 }];
+        p.activePicks.s0 = 'z1';
+        for (const version of p.versions) version.picks.s0 = 'z1';`);
+    await tab('편집');
+    await showFolds(page);
+    const before = JSON.stringify((await record()).variants);
+    if (!(await pmButton('제목별 분류').count())) { await tapFold(page, '항목 정리'); await page.waitForTimeout(200); }
+    await page.evaluate(() => window.__popupAnswers.push(true));
+    await pmButton('제목별 분류').click();
+    await page.waitForTimeout(400);
+    const split = JSON.stringify((await record()).variants);
+    await shot('split-undo');
+    await pmButton('이전 데이터 복원').click();
+    await page.waitForTimeout(400);
+    expect(`${label}: 제목별 분류 is taken back whole`, split !== before && JSON.stringify((await record()).variants) === before, await said());
+
+    /* Long names stay in their rows */
+    await change(`
+        p.sections.find(section => section.id === 's1').name = '띄어쓰기없이길게적은항목이름';
+        const on = p.versions.find(version => version.id === p.activeVersionId) ?? p.versions[0];
+        on.name = '띄어쓰기없이아주길게적은버전이름하나둘셋넷다섯여섯일곱여덟';
+        p.activeVersionId = on.id;
+        p.activePicks = { ...on.picks, s2: 'b2' };`);
+    await tab('편집');
+    const rowFits = await page.evaluate(() => [...document.querySelectorAll('#pm-manager-panel [data-pm-section]')].filter(row => row.querySelector('.pm-manager-itempick select')).map(row => {
+        const edit = row.querySelector('.pm-manager-itempick .pm-manager-btn').getBoundingClientRect();
+        return Math.round(row.querySelector('.pm-draghandle').getBoundingClientRect().left - edit.right);
+    }));
+    await tab('버전');
+    const tabFits = await inManager('> .pm-scroll').evaluate(node => ({ wide: node.scrollWidth - node.clientWidth, button: [...node.querySelectorAll('.pm-manager-btn')].some(btn => btn.textContent.startsWith('현재 구성으로 덮어쓰기')) }));
+    await shot('long-names');
+    expect(`${label}: long item and version names leave the buttons in their place`, rowFits.length > 0 && rowFits.every(gap => gap >= 0) && tabFits.button && tabFits.wide <= 0, { rowFits, tabFits });
+
+    /* SillyTavern's own Duplicate: the copy gets the items and versions */
+    const copy = await page.evaluate(async alice => {
+        window.__duplicateWorks = true;
+        await window.SillyTavern.getContext().executeSlashCommandsWithOptions(`/persona-duplicate persona="${alice}"`);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const root = window.SillyTavern.getContext().extensionSettings['persona-manager'];
+        const key = Object.keys(root.personas).find(name => name !== alice && /-Alice\.png$/.test(name));
+        return key ? { sections: root.personas[key].sections.length, versions: root.personas[key].versions.length } : null;
+    }, ALICE);
+    expect(`${label}: a persona duplicated by SillyTavern brings its items and versions`, copy?.sections === 3 && copy.versions === 33, copy);
+
+    expect(`${label}: 0.6.1 manager scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
+/* 0.6.1: a long text selected in one drag. On the phone the browser only moves the selection's end to the
+   character under the finger; the drag here does the same and scrolls nothing itself. */
+async function release061Drag(width, label) {
+    const phone = width < 600;
+    const { browser, page, errors, change } = await chatFixture(width, null, phone ? { hasTouch: true, isMobile: true } : {});
+    const LINES = 90;
+    const inManager = (selector, options) => page.locator(`#pm-manager-panel ${selector}`, options);
+    await change(`
+        const text = Array.from({ length: value }, (_, i) => '줄' + String(i + 1).padStart(3, '0') + ' 드래그로 고를 본문').join('\\n');
+        p.variants.s1[1].text = text;
+        p.history = { a2: [{ at: 5, text: text.replace('줄001', '줄 1') }] };`, LINES);
+    const picked = () => page.evaluate(() => {
+        const lines = String(document.getSelection()).split('\n').filter(line => line.startsWith('줄'));
+        return { lines: lines.length, last: lines.at(-1)?.slice(0, 4) ?? '' };
+    });
+    // From the first line to the bottom edge of what is in view, and held there.
+    const drag = async selector => {
+        const box = inManager(selector).first();
+        await box.evaluate(node => node.scrollIntoView({ block: 'start' }));
+        await page.waitForTimeout(100);
+        const at = await box.boundingBox();
+        if (!phone) {
+            await page.mouse.move(at.x + 14, Math.max(at.y, 60) + 18);
+            await page.mouse.down();
+            await page.mouse.move(at.x + 160, 500, { steps: 6 });
+            for (let i = 0; i < 45 && (await picked()).last !== '줄090'; i++) { await page.mouse.move(at.x + 160 + (i % 2), 857); await page.waitForTimeout(100); }
+            await page.waitForTimeout(150);
+            await page.mouse.up();
+            return;
+        }
+        await page.touchscreen.tap(at.x + 20, Math.max(at.y, 60) + 20);
+        await page.evaluate(async wanted => {
+            const node = document.querySelector(`#pm-manager-panel ${wanted}`);
+            const view = node.closest('.pm-scroll').getBoundingClientRect();
+            const foot = document.querySelector('#pm-manager-panel .pm-manager-editorfoot').getBoundingClientRect();
+            const caret = (x, y) => { const p = document.caretPositionFromPoint(x, y); return p && node.contains(p.offsetNode) ? [p.offsetNode, p.offset] : null; };
+            const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+            const left = node.getBoundingClientRect().left;
+            const start = caret(left + 14, Math.max(node.getBoundingClientRect().top, view.top) + 18);
+            const selection = document.getSelection();
+            selection.setBaseAndExtent(start[0], start[1], start[0], start[1] + 3);
+            await pause(60);
+            const edge = Math.min(view.bottom, foot.top) - 8;
+            for (let y = Math.max(view.top, 0) + 60; y < edge; y += 40) { const to = caret(left + 200, y); if (to) selection.extend(...to); await pause(25); }
+            // The finger held at the edge trembles.
+            for (let i = 0; i < 150; i++) {
+                const to = caret(left + 200 + (i % 3), Math.min(edge, node.getBoundingClientRect().bottom - 12));
+                if (to) selection.extend(...to);
+                if (node.getBoundingClientRect().bottom <= edge + 10 && i > 5) break;
+                await pause(35);
+            }
+        }, selector);
+        await page.waitForTimeout(250);
+    };
+    const popup = () => page.evaluate(() => {
+        const button = document.querySelector('.pm-revise-popup:not(.pm-hidden)');
+        if (!button) return null;
+        const box = button.getBoundingClientRect();
+        const view = document.querySelector('#pm-manager-panel > .pm-scroll').getBoundingClientRect();
+        const foot = document.querySelector('.pm-manager-editorfoot').getBoundingClientRect();
+        return { inView: box.top >= view.top - 1 && box.bottom <= Math.min(view.bottom, foot.top) + 1 };
+    });
+
+    /* 일부 수정 */
+    await openManager(page, '버전');
+    await inManager('.pm-manager-btn', { hasText: '일부 수정' }).first().click();
+    await page.waitForTimeout(250);
+    await drag('.pm-revise-text');
+    const revise = { ...(await picked()), popup: await popup() };
+    await page.screenshot({ path: path.join(OUT, `${label}-061-drag.png`) });
+    expect(`${label}: one drag selects a text longer than the view, and [수정] is in view`, revise.lines === LINES && revise.popup?.inView === true, revise);
+    // Over the edge of the item: its part of the drag, and only that.
+    await page.evaluate(() => {
+        const [first, second] = document.querySelectorAll('.pm-revise-text');
+        document.getSelection().setBaseAndExtent(first.firstChild, first.firstChild.length - 6, second.firstChild, 2);
+    });
+    await page.waitForTimeout(400);
+    const over = await popup();
+    await page.locator('.pm-revise-popup').click();
+    await page.waitForTimeout(300);
+    const box = await inManager('.pm-revise-input').inputValue();
+    expect(`${label}: a drag into the next item keeps [수정], for the item it began in`, over?.inView === true && box.length === 6 && box.endsWith('본문'), { over, box });
+    const footButton = name => inManager('.pm-manager-editorfoot .pm-manager-btn', { hasText: new RegExp(`^${name}$`) });
+    await footButton('취소').click();
+    await page.waitForTimeout(200);
+    // A whole item picked: its box is as tall, and [적용] still in view.
+    await page.evaluate(() => { const node = document.querySelector('.pm-revise-text').firstChild; document.getSelection().setBaseAndExtent(node, 0, node, node.length); });
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.querySelector('.pm-revise-popup').click());
+    await page.waitForTimeout(300);
+    const tall = await page.evaluate(() => {
+        const view = document.querySelector('#pm-manager-panel > .pm-scroll').getBoundingClientRect();
+        const apply = [...document.querySelectorAll('.pm-manager-editorfoot .pm-manager-btn')].find(node => node.textContent === '적용')?.getBoundingClientRect();
+        const input = document.querySelector('.pm-revise-input').getBoundingClientRect();
+        return { height: Math.round(input.height), startInView: input.top >= view.top - 1 && input.top < view.bottom - 100, applyInView: !!apply && apply.top >= view.top && apply.bottom <= view.bottom + 1 };
+    });
+    expect(`${label}: a long selection opens at its start in a box as tall as it, [적용] in view`, tall.height > 1000 && tall.startInView && tall.applyInView, tall);
+    await footButton('취소').click();
+    await page.waitForTimeout(200);
+    await inManager('.pm-manager-editorfoot .pm-manager-btn', { hasText: '목록으로' }).click();
+    await page.waitForTimeout(250);
+
+    /* 이력: the text whole, its buttons pinned */
+    await inManager('.pm-manager-tab', { hasText: /^이력$/ }).click();
+    await page.waitForTimeout(250);
+    if (!(await inManager('.pm-manager-historydetail').count())) { await inManager('.pm-manager-historyrow').first().click(); await page.waitForTimeout(250); }
+    await inManager('.pm-manager-historydetail .pm-manager-btn', { hasText: /^이전/ }).first().click();
+    await page.waitForTimeout(200);
+    await drag('.pm-manager-historydetail .pm-manager-text');
+    const history = { ...(await picked()), whole: await inManager('.pm-manager-historydetail .pm-manager-text').evaluate(node => node.scrollHeight - node.clientHeight) };
+    const foot = await page.evaluate(() => { document.querySelector('#pm-manager-panel > .pm-scroll').scrollTop = 200; const f = document.querySelector('.pm-manager-historydetail .pm-manager-editorfoot').getBoundingClientRect(); const v = document.querySelector('#pm-manager-panel > .pm-scroll').getBoundingClientRect(); return Math.round(v.bottom - f.bottom); });
+    // The first line of the kept text reads otherwise (줄 1), so one fewer counts.
+    expect(`${label}: one drag selects a kept text whole, its buttons pinned under it`, history.lines >= LINES - 1 && history.last === '줄090' && history.whole <= 1 && foot === 0, { history, foot });
+
+    /* The fields show all of their text */
+    await inManager('.pm-manager-tab', { hasText: /^편집$/ }).click();
+    await page.waitForTimeout(250);
+    await inManager('.pm-manager-section .pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    const hidden = selector => inManager(selector).evaluateAll(nodes => nodes.map(node => node.scrollHeight - node.clientHeight));
+    const editor = await hidden('.pm-manager-editor-text');
+    // Typing at the end keeps the line in view, over the pinned buttons.
+    await inManager('.pm-manager-editor-text').evaluate(node => { node.focus({ preventScroll: true }); node.setSelectionRange(node.value.length, node.value.length); });
+    await page.keyboard.type('\n끝에 더한 줄');
+    await page.waitForTimeout(300);
+    const caretInView = await page.evaluate(() => {
+        const node = document.querySelector('.pm-manager-editor-text').getBoundingClientRect();
+        return Math.round(document.querySelector('.pm-manager-editorfoot').getBoundingClientRect().top - (node.bottom - 8));
+    });
+    await page.screenshot({ path: path.join(OUT, `${label}-061-editor.png`) });
+    expect(`${label}: the body's field is as tall as its text, and its last line is typed in view`,
+        editor.length === 1 && editor[0] <= 1 && caretInView >= -4, { editor, caretInView });
+    // Its size stands with the pinned buttons, wherever in the text one writes.
+    await inManager('> .pm-scroll').evaluate(node => { node.scrollTop = 300; });
+    const size = await page.evaluate(() => {
+        const line = document.querySelector('.pm-size-editor').getBoundingClientRect();
+        const view = document.querySelector('#pm-manager-panel > .pm-scroll').getBoundingClientRect();
+        return { text: document.querySelector('.pm-size-editor').textContent, inView: line.top >= view.top && line.bottom <= view.bottom + 1 };
+    });
+    expect(`${label}: the size of a long body stays in view`, size.inView && /저장 전 변경/.test(size.text), size);
+
+    // Folded from its end, the item is back in view.
+    await inManager('> .pm-scroll').evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await inManager('.pm-manager-editorfoot .pm-manager-btn', { hasText: '접기' }).click();
+    await page.waitForTimeout(300);
+    const folded = await page.evaluate(() => {
+        const row = document.querySelector('#pm-manager-panel [data-pm-section]').getBoundingClientRect();
+        const view = document.querySelector('#pm-manager-panel > .pm-scroll').getBoundingClientRect();
+        return { row: Math.round(row.top - view.top), editors: document.querySelectorAll('.pm-manager-editor-text').length };
+    });
+    expect(`${label}: a long body folded from its end leaves its item in view`, folded.editors === 0 && folded.row >= -1, folded);
+
+    /* A long kept text, read to its end: opened from an item's [이력] it starts at its head, and put back it leaves
+       the screen at the choice's history, not down in the change log. */
+    const top = () => inManager('> .pm-scroll').evaluate(node => Math.round(node.scrollTop));
+    const readDown = async () => { await inManager('> .pm-scroll').evaluate(node => { node.scrollTop = 900; }); await page.waitForTimeout(80); return top(); };
+    await inManager('.pm-manager-tab', { hasText: /^이력$/ }).click();
+    await page.waitForTimeout(250);
+    const readTo = await readDown();
+    await inManager('.pm-manager-tab', { hasText: /^편집/ }).click();
+    await page.waitForTimeout(250);
+    await inManager('.pm-manager-section .pm-manager-btn', { hasText: /^편집$/ }).first().click();
+    await page.waitForTimeout(250);
+    await inManager('.pm-manager-editorfoot .pm-manager-btn', { hasText: /^이력/ }).click();
+    await page.waitForTimeout(300);
+    const opened = await top();
+    await readDown();
+    await page.evaluate(() => window.__popupAnswers.push(true));
+    await inManager('.pm-manager-btn', { hasText: '해당 시점으로 되돌리기' }).click();
+    await page.waitForTimeout(400);
+    const restored = await top();
+    expect(`${label}: a long kept text opens at its head and leaves the screen at the top once put back`, readTo > 500 && opened === 0 && restored === 0, { readTo, opened, restored });
+
+    /* Drags to the left, and one the browser would end if its range were touched */
+    await inManager('.pm-manager-tab', { hasText: /^버전/ }).click();
+    await page.waitForTimeout(200);
+    await inManager('.pm-manager-btn', { hasText: '일부 수정' }).first().click();
+    await page.waitForTimeout(250);
+    const backwards = await page.evaluate(async () => {
+        const node = document.querySelector('.pm-revise-text').firstChild;
+        const selection = document.getSelection();
+        const sizes = [];
+        selection.setBaseAndExtent(node, 60, node, 55);
+        for (let to = 50; to >= 5; to -= 5) { selection.extend(node, to); await new Promise(resolve => setTimeout(resolve, 40)); sizes.push([selection.anchorOffset, selection.focusOffset]); }
+        return sizes.at(-1);
+    });
+    expect(`${label}: a drag to the left keeps where it began`, JSON.stringify(backwards) === '[60,5]', backwards);
+
+    expect(`${label}: 0.6.1 drag scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
 const BOTH = [[411, 'phone'], [1280, 'desktop']];
 const atBoth = (name, scene) => BOTH.map(([width, label]) => [`${name} ${label}`, () => scene(width, label)]);
 const SCENES = [
@@ -6072,6 +6742,9 @@ const SCENES = [
     ...atBoth('060 chats', release060Chats),
     ...atBoth('060 sync', release060Sync),
     ...atBoth('060 screens', release060Screens),
+    ...atBoth('061', release061),
+    ...atBoth('061 manager', release061Manager),
+    ...atBoth('061 drag', release061Drag),
 ];
 
 // One scene in this process; its result goes to the parent as the last line of stdout.

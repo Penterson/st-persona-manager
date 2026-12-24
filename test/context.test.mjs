@@ -43,12 +43,12 @@ test('a fresh chat with a short greeting is still decided by the card', () => {
 
 test('macros, markup and links do not vote', () => {
     assert.equal(stripMarkup('{{user}}에게 <b>인사</b> https://x.y/z').trim().replace(/\s+/g, ' '), '에게 인사');
-    const { lang } = contextLanguage({ user: '{{user}} {{char}} <img src="a.png"> 응 그래 알았어 고마워 정말로' });
+    const lang = contextLanguage({ user: '{{user}} {{char}} <img src="a.png"> 응 그래 알았어 고마워 정말로' });
     assert.equal(lang, 'ko');
 });
 
 test('thin evidence answers null, and system messages never count', () => {
-    assert.equal(contextLanguage({ user: 'ok' }).lang, null);
+    assert.equal(contextLanguage({ user: 'ok' }), null);
     const sources = chatSources([{ is_system: true, mes: 'System text in English' }, { is_user: false, mes: '첫 인사' }]);
     assert.equal(sources.greeting, '첫 인사');
     assert.deepEqual(sources.user, []);
@@ -91,7 +91,8 @@ test('a folder written this session gets a fresh address for every file', () => 
     assert.equal(before, '/characters/f/a.png');
     markFolderChanged('f');
     const after = normalizeListing([{ label: 'a', path: '/characters/f/a.png?t=1' }], 'f')[0].path;
-    assert.match(after, /^\/characters\/f\/a\.png\?t=1&pmv=\d+$/);
+    // Ours comes first: SillyTavern takes what follows the last = of an avatar's address for its file.
+    assert.match(after, /^\/characters\/f\/a\.png\?pmv=\d+&t=1$/);
     resetAssetProbes();
 });
 
@@ -103,13 +104,12 @@ test('greeting {{user}} sync: only untouched greetings, every swipe, exact name'
         swipes: ['Hi Alice!', 'Hello Alice, welcome.', 'Alicea is not Alice.'],
     };
     const chat = [message];
-    assert.equal(greetingNeedsUserSync(chat, 0), true);
+    assert.equal(greetingNeedsUserSync(chat), true);
     const changed = syncGreetingUser(message, 'Alice', 'Bob');
     assert.equal(changed, true);
     assert.deepEqual(message.swipes, ['Hi Bob!', 'Hello Bob, welcome.', 'Alicea is not Bob.']);
     assert.equal(message.mes, 'Hello Bob, welcome.');
     assert.equal(syncGreetingUser(message, 'Bob', 'Bob'), false);
     // Once the user has spoken, the greeting is history and is left alone.
-    assert.equal(greetingNeedsUserSync([message, { is_user: true, mes: 'hi' }], 0), false);
-    assert.equal(greetingNeedsUserSync(chat, 1), false);
+    assert.equal(greetingNeedsUserSync([message, { is_user: true, mes: 'hi' }]), false);
 });

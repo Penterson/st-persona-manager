@@ -1,4 +1,5 @@
 // Which persona is active. getContext() has no user_avatar, so this is a fallback chain.
+import { MODULE_NAME } from './store.js';
 
 // The only getContext() caller. Its result copies name1, chat and characterId by value and its
 // chatMetadata is replaced on chat change, so call at the point of use and never keep it.
@@ -8,6 +9,52 @@ export function freshContext() {
 
 export function saveSettings() {
     freshContext()?.saveSettingsDebounced?.();
+}
+
+// Saves and waits until SillyTavern says the settings are on the server, three seconds at most.
+const SETTINGS_WAIT_MS = 3000;
+export function settingsSaved() {
+    const ctx = freshContext();
+    const type = ctx?.event_types?.SETTINGS_UPDATED;
+    saveSettings();
+    if (!type || typeof ctx.eventSource?.removeListener !== 'function') return Promise.resolve();
+    return new Promise(resolve => {
+        const done = () => {
+            clearTimeout(timer);
+            ctx.eventSource.removeListener(type, done);
+            resolve();
+        };
+        const timer = setTimeout(done, SETTINGS_WAIT_MS);
+        ctx.eventSource.on(type, done);
+    });
+}
+
+/* The open chat's file saved at once: SillyTavern drops a save still waiting when another chat is opened, and a
+   version put on in the second before was not kept. One at a time, as it also gives up on a save that waits
+   for another over a second: what changes meanwhile goes with the next one. Behind a save of its own it gives up
+   without a word, so one that took just that second is asked for again, a few times. A save can hang (a chat
+   that failed to load), so the wait for it ends. */
+const CHAT_SAVE_WAIT_MS = 5000;
+const GAVE_UP_MS = [1000, 1300];
+const CHAT_SAVE_TRIES = 3;
+let chatSaving = false;
+let chatChanged = false;
+export function saveChatNow(ctx, tries = CHAT_SAVE_TRIES) {
+    /* Only on builds that refuse a save asked for another chat or while one loads: 1.20 on, the ones with
+       ctx.isGenerating. Before, a save asked for just before another chat was opened wrote that one's file empty. */
+    if (typeof ctx.saveMetadata !== 'function' || typeof ctx.isGenerating !== 'function') { ctx.saveMetadataDebounced?.(); return; }
+    if (chatSaving) { chatChanged = true; return; }
+    chatSaving = true;
+    const asked = performance.now();
+    const saved = Promise.resolve(ctx.saveMetadata()).catch(e => console.warn(`[${MODULE_NAME}] chat save failed`, e));
+    void Promise.race([saved, new Promise(resolve => setTimeout(resolve, CHAT_SAVE_WAIT_MS))]).then(() => {
+        chatSaving = false;
+        const took = performance.now() - asked;
+        const left = chatChanged ? CHAT_SAVE_TRIES : took >= GAVE_UP_MS[0] && took < GAVE_UP_MS[1] ? tries - 1 : 0;
+        chatChanged = false;
+        const now = left > 0 ? freshContext() : null;
+        if (now) saveChatNow(now, left);
+    });
 }
 
 // A direct source need only name a persona SillyTavern has: its list name may differ from name1 on

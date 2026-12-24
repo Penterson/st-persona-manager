@@ -42,7 +42,7 @@ test('a revised version saves what its screen showed, whatever was picked meanwh
     // An item blank when the screen opened stays blank in the version.
     const q = persona();
     q.variants.s2[0].text = '';
-    const all = buildReplaceBlocks(q, true);
+    const all = buildReplaceBlocks(q);
     q.activePicks = { ...q.activePicks, s2: 'b2' };
     const blank = makeReplaceVersion(q, all, ['a-old edited', ''], 'v', undefined, 1);
     assert.equal(composePicked(q, blank.version.picks).text, 'a-old edited');

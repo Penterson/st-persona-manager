@@ -46,6 +46,13 @@ export function disable(node) {
     node.classList.add('pm-disabled');
 }
 
+// A part of a screen out of use while something runs, for the keyboard and a screen reader as well. The one with
+// the focus takes no taps, but keeps the focus: inert would throw it out to the page.
+export function holdPart(node, on) {
+    node.classList.toggle('pm-disabled', on);
+    node.inert = on && !node.contains(document.activeElement);
+}
+
 // A native select over [value, label] pairs: Android's picker beats a custom list.
 export function selectOf(className, options, value, onChange) {
     const select = el('select', className);
@@ -244,10 +251,12 @@ export function showHost(host) {
 
 /* Builds, shows and focuses a host. ESC and Android back fire cancel, routed to onCancel;
    without showModal there is no cancel, so an ESC pressed inside stands in. */
-export function openHost(id, className, children, onCancel) {
+export function openHost(id, className, label, children, onCancel) {
     const host = document.createElement('dialog');
     host.id = id;
     host.className = className;
+    // On the dialog itself, which takes the focus: a screen reader read it out nameless.
+    host.setAttribute('aria-label', label);
     host.tabIndex = -1;
     blockDrawerClose(host);
     blockHotkeys(host);
@@ -255,10 +264,12 @@ export function openHost(id, className, children, onCancel) {
         // A file picker backed out of fires a bubbling cancel on its input, which is inside.
         if (e.target !== host) return;
         e.preventDefault();
-        onCancel();
+        onCancel(e);
     });
     host.append(...children);
     document.body.append(host);
+    holdStrayKeys(host);
+    scrollByKeys(host);
     // Per open, so a theme change is picked up.
     for (const child of children) if (child?.classList?.contains('pm-panel')) applyGround(child);
     const modal = showHost(host);
@@ -271,10 +282,12 @@ export function openHost(id, className, children, onCancel) {
 export function closeHost(id) {
     const host = document.getElementById(id);
     if (!host) return;
-    // Closed by a tap: a second tap of the same double tap would land on SillyTavern under the screen.
-    if (lastTap && typeof performance !== 'undefined' && performance.now() - lastTap.at < 250) lastTap.closed = true;
+    // Closed by a tap: a second tap of the same double tap would land on SillyTavern under the screen. Counted
+    // from when the tap was handled, which a page busy with a long chat does late.
+    if (lastTap && performance.now() - lastTap.handled < 250) lastTap.closed = true;
     try { if (typeof host.close === 'function') host.close(); } catch { /* already closed */ }
     host.remove();
+    strayKeys.get(host)?.();
 }
 
 // Android fires scroll, not resize, when it pans a focused field into view.
@@ -286,22 +299,26 @@ export function trackViewport(cleanups, onChange) {
 
 /* Focus across a redraw. A rebuilt control takes the focus with it and leaves it on the page
    behind the screen, where Tab starts over and a key reaches SillyTavern's hotkeys. The control that
-   reads the same gets it back when it was held by keyboard; otherwise the dialog itself, which shows
-   nothing and opens no keyboard. Text fields keep their own rules (typingHold). */
+   reads the same (or is marked the same, data-pm-focus, where its words change with its press) gets it back
+   when it was held by keyboard; otherwise the dialog itself, which shows nothing and opens no keyboard.
+   Text fields keep their own rules (typingHold). */
 export function keepingFocus(panel, rebuild) {
     const held = document.activeElement;
     const inside = !!held && held !== panel && !!panel?.contains(held);
     const like = inside ? `${held.tagName.toLowerCase()}${held.classList[0] ? `.${held.classList[0]}` : ''}` : '';
-    const name = inside ? controlName(held) : '';
-    const same = () => [...panel.querySelectorAll(like)].filter(node => controlName(node) === name);
+    const nameOf = node => node.dataset.pmFocus ?? controlName(node);
+    const name = inside ? nameOf(held) : '';
+    const same = () => [...panel.querySelectorAll(like)].filter(node => nameOf(node) === name);
     const nth = inside && held.matches(':focus-visible') && !isTextEntry(held) ? same().indexOf(held) : -1;
-    const answer = rebuild();
+    rebuild();
     if (inside && !held.isConnected && document.activeElement === document.body) {
         const again = nth === -1 ? null : same();
         const target = again?.[nth] ?? again?.at(-1) ?? null;
+        // A part put on hold gives the focus no place (holdPart).
+        const part = target?.closest('[inert]');
+        if (part) part.inert = false;
         (target && !target.disabled ? target : panel.closest('dialog'))?.focus?.({ preventScroll: true });
     }
-    return answer;
 }
 
 /* Images carried across a redraw */
@@ -434,13 +451,30 @@ export function typingRoom(panel, vv, refit) {
     return typing;
 }
 
+// Whether a select in the panel has its list of choices on screen. A browser that cannot say answers no.
+function choicesShown(panel) {
+    const node = document.activeElement;
+    if (node?.tagName !== 'SELECT' || !panel.contains(node)) return false;
+    try { return node.matches(':open'); } catch { return false; }
+}
+
+// How long until a draw held by an open list asks again: closing one without a choice says nothing.
+const CHOICES_ASK_MS = 250;
+
 /* Redraws held while the user types: rebuilding a focused field drops a hangul composition in
    progress, so a draw waits for the blur, then for the gesture that caused it. */
 export function typingHold(scheduleDraw) {
+    let asking = false;
+    let field = null;
     return {
         held: false,
         // Whether the draw must wait; arms one release on the field's blur.
         wait(panel) {
+            // A list of choices closes with its select: a picture or a token count arriving shut it.
+            if (choicesShown(panel)) {
+                if (!asking) { asking = true; setTimeout(() => { asking = false; scheduleDraw(); }, CHOICES_ASK_MS); }
+                return true;
+            }
             let active = document.activeElement;
             // iOS keeps the focus in a field when a button is tapped, which held every draw until the
             // keyboard was put away: a button pressed in the panel leaves the field, as a mouse does.
@@ -449,9 +483,13 @@ export function typingHold(scheduleDraw) {
                 // Read again: a wait armed on a field already left would never end.
                 active = document.activeElement;
             }
+            // The field went with a list rebuilt in place, which Safari and Firefox tell nobody: the wait for its
+            // blur never ended, and the screen stood still until it was closed.
+            if (this.held && field && !field.isConnected) this.held = false;
             if (this.held) return true;
             if (!active || !panel.contains(active) || !isTextEntry(active)) return false;
             this.held = true;
+            field = active;
             active.addEventListener('blur', () => afterGesture(() => { this.held = false; scheduleDraw(); }), { once: true });
             return true;
         },
@@ -507,6 +545,43 @@ export function blockDrawerClose(node) {
    select swiped it, and the Escape that closes the screen also stopped a reply being written. */
 function blockHotkeys(node) {
     for (const type of ['keydown', 'keyup']) node.addEventListener(type, e => e.stopPropagation());
+}
+
+/* The focus starts on the dialog itself (openHost), outside the box that scrolls, so the keys that move
+   through a page moved nothing until something in the box had been clicked. */
+const LINE_PX = 40;
+
+function scrollByKeys(host) {
+    host.addEventListener('keydown', e => {
+        if (e.target !== host || e.ctrlKey || e.altKey || e.metaKey) return;
+        const scroll = host.querySelector('.pm-scroll');
+        if (!scroll) return;
+        const page = scroll.clientHeight * 0.9;
+        const by = { Home: -Infinity, End: Infinity, PageUp: -page, PageDown: page, ' ': e.shiftKey ? -page : page, ArrowUp: -LINE_PX, ArrowDown: LINE_PX }[e.key];
+        if (by === undefined) return;
+        e.preventDefault();
+        scroll.scrollTop = Math.min(scroll.scrollHeight, Math.max(0, scroll.scrollTop + by));
+    });
+}
+
+/* The focus also leaves an open screen without a tap elsewhere: a field put away with Enter, a control
+   a redraw replaced under a question. It is then on the page behind, where blockHotkeys hears nothing: an
+   arrow key swiped the reply, Ctrl+Enter wrote it anew. Such a key goes no further, and the focus comes back
+   to the screen. A key inside any other open dialog (SillyTavern's popup) is that dialog's. */
+const strayKeys = new WeakMap();
+
+function holdStrayKeys(host) {
+    const hold = e => {
+        // Put aside for a popup drawn as a plain div (quickbar.js dropHost), the screen has no say.
+        if (!host.open || (e.target !== document.body && e.target !== document.documentElement)) return;
+        e.stopPropagation();
+        if (e.type === 'keydown') host.focus?.({ preventScroll: true });
+    };
+    for (const type of ['keydown', 'keyup']) globalThis.addEventListener?.(type, hold, true);
+    strayKeys.set(host, () => {
+        strayKeys.delete(host);
+        for (const type of ['keydown', 'keyup']) globalThis.removeEventListener?.(type, hold, true);
+    });
 }
 
 // A hangul composition commits with an Enter whose keyCode is 229.
@@ -610,8 +685,13 @@ function onFocusIn(e) {
     if (isTextEntry(e?.target)) focusSeq = ++eventSeq;
 }
 
+// The field a Hangul (or other) composition is under way in.
+let composingIn = null;
+function onCompose(e) { composingIn = e?.type === 'compositionstart' ? e.target : null; }
+export const isComposingIn = field => !!field && composingIn === field;
+
 function onPointerDown(e) {
-    lastPress = { target: e?.target ?? null, at: Date.now(), seq: ++eventSeq };
+    lastPress = { target: e?.target ?? null, at: Date.now(), seq: ++eventSeq, type: e?.pointerType ?? '' };
     if (releaseTimer) clearTimeout(releaseTimer);
     releaseTimer = 0;
     press = {
@@ -643,8 +723,10 @@ function onPointerUp(e) {
 /* The second tap of a double tap lands where the redraw of the first one put something else: two
    quick taps on a version's chip applied the version and then pressed the restore row that had taken
    its place, and on a group chip renamed the persona. Such a tap is dropped. The same control tapped
-   again is meant (an undo, a page), though a count or a check mark in its label changed. Fingers
-   only. The click a label passes on to its checkbox, at the same moment, belongs to the label's tap. */
+   again is meant (an undo, a page), though a count or a check mark in its label changed. A mouse says
+   itself which click is the second (detail): one on a persona's row pressed what lay under the panel
+   that had closed, one on the send row's icon opened the manager. The click a label passes on to its
+   checkbox, at the same moment, belongs to the label's tap. */
 const DOUBLE_TAP_MS = 350;
 const DOUBLE_TAP_PX = 24;
 let lastTap = null;
@@ -652,26 +734,32 @@ let lastTap = null;
 // What a control reads, letters only.
 const controlName = node => (node ? `${node.tagName} ${node.classList[0] ?? ''} ${(node.dataset?.pmTap || node.getAttribute('aria-label') || node.textContent || '').replace(/[^\p{L}]+/gu, '')}` : '');
 
-function isStrayTap(e) {
+function isStrayTap(e, type) {
     const control = e.target?.closest?.(PRESSABLE) ?? null;
     const before = lastTap;
     if (before?.control?.tagName === 'LABEL' && before.control !== control && before.control.contains(control)) return false;
     // Rows of one kind read alike (버전 1, 버전 2): whose row it is tells them apart.
-    const owner = control?.closest('[data-pm-version]')?.dataset.pmVersion ?? '';
-    const tap = { at: e.timeStamp, x: e.clientX, y: e.clientY, control, name: control ? `${controlName(control)} ${owner}` : '' };
-    lastTap = tap;
+    const owned = control?.closest('[data-pm-version], [data-pm-avatar]')?.dataset;
+    const owner = owned?.pmVersion ?? owned?.pmAvatar ?? '';
+    const tap = { at: e.timeStamp, x: e.clientX, y: e.clientY, control, name: control ? `${controlName(control)} ${owner}` : '', handled: performance.now() };
+    const doubled = !!before && (type === 'mouse' ? e.detail > 1
+        : tap.at - before.at < DOUBLE_TAP_MS && Math.hypot(tap.x - before.x, tap.y - before.y) < DOUBLE_TAP_PX);
     // The tap before closed one of our screens: this one is its double tap, wherever it lands
     // (a swipe arrow, a Quick Reply, the send button).
-    if (before?.closed && tap.at - before.at < DOUBLE_TAP_MS && Math.hypot(tap.x - before.x, tap.y - before.y) < DOUBLE_TAP_PX) return true;
-    return !!before?.name && !!control?.closest('.pm-panel') && before.name !== tap.name
-        && tap.at - before.at < DOUBLE_TAP_MS && Math.hypot(tap.x - before.x, tap.y - before.y) < DOUBLE_TAP_PX;
+    const stray = doubled && (!!before.closed || (!!before.name && !!control?.closest('.pm-panel') && before.name !== tap.name));
+    // A third tap is compared with the one that counted: with the dropped one, it passed.
+    if (stray) Object.assign(before, { at: tap.at, x: tap.x, y: tap.y });
+    else lastTap = tap;
+    return stray;
 }
 
 // One task after the click, so its own handlers run on the controls it was aimed at. From here
 // the press holds nothing: the click is delivered, and its handlers may redraw what it hit. A
 // click from a script (element.click()) is no release.
 function onClick(e) {
-    if (e?.pointerType === 'touch' && isStrayTap(e)) {
+    // The press says what it was: Safari calls a tap's click a mouse's, or says nothing.
+    const type = (e?.isTrusted && lastPress?.type) || e?.pointerType;
+    if ((type === 'touch' || type === 'mouse') && isStrayTap(e, type)) {
         e.preventDefault();
         e.stopImmediatePropagation();
     }
@@ -703,6 +791,8 @@ export function installGestureTracking() {
     document.addEventListener('click', onClick, true);
     document.addEventListener('change', onChange, true);
     document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('compositionstart', onCompose, true);
+    document.addEventListener('compositionend', onCompose, true);
 }
 
 // Not installing the tracker itself: boot does (index.js), and a call arriving after teardown
@@ -743,7 +833,10 @@ export function resetGestureTracking() {
         document.removeEventListener('click', onClick, true);
         document.removeEventListener('change', onChange, true);
         document.removeEventListener('focusin', onFocusIn, true);
+        document.removeEventListener('compositionstart', onCompose, true);
+        document.removeEventListener('compositionend', onCompose, true);
     }
+    composingIn = null;
     if (releaseTimer) clearTimeout(releaseTimer);
     if (limitTimer) clearTimeout(limitTimer);
     releaseTimer = 0;

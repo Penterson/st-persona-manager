@@ -91,6 +91,9 @@ export const STRINGS = deepFreeze({
             const two = n => String(n).padStart(2, '0');
             return `외부 수정 ${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
         },
+        openManagerFailed: '관리자 화면 열기 실패',
+        // A persona created under the file name of one deleted in SillyTavern (index.js markDeleted).
+        recordRetired: name => `"${name}" 새 페르소나로 인식. 파일 이름이 같은 삭제된 페르소나의 관리 데이터 제거`,
         newVersionName: '새 버전 이름',
         // A name box confirmed blank; a cancel stays silent.
         nameRequired: '이름 입력 필요',
@@ -107,7 +110,7 @@ export const STRINGS = deepFreeze({
         // The combination a version apply replaced, when it was not a saved version (quickbar-pure.js
         // rememberCombo). The version's picture is not part of it.
         restorePrevious: label => `직전 구성 복원: ${label}`,
-        saveToVersion: name => `현재 구성을 버전에 저장: ${name}`,
+        saveToVersion: name => `현재 구성으로 덮어쓰기: ${name}`,
         restoreDone: '직전 구성 복원 완료. 이미지는 유지',
         restoreGone: '직전 구성 복원 불가. 삭제된 선택지 포함',
         // A switch that leaves the screen open.
@@ -141,8 +144,11 @@ export const STRINGS = deepFreeze({
         search: '검색',
         searchClose: '검색 닫기',
         searchNoHits: '검색 결과 없음',
+        pagerAria: '페이지 이동',
+        pageFirst: '처음',
         pagePrev: '이전',
         pageNext: '다음',
+        pageLast: '마지막',
         pageOf: (page, pages) => `${page}/${pages}`,
         // The detected languages, keyed by detectLanguage's answers.
         languageNames: {
@@ -187,7 +193,8 @@ export const STRINGS = deepFreeze({
             tilesNamed: '타일+이름',
         },
         autoNameApplied: name => `대화 언어에 맞춰 이름 변경: ${name}`,
-        headCurrent: '현재',
+        panelAria: '빠른 패널',
+        currentAria: '현재 페르소나',
         currentTokens: tokens => `토큰 ${num(tokens)}`,
         // SillyTavern's own persona locks (persona-lock.js), one switch each.
         headLocks: '고정',
@@ -203,11 +210,18 @@ export const STRINGS = deepFreeze({
         lockFailed: '페르소나 고정 변경 실패',
         // Another persona is locked where this one is only switched to.
         lockReopens: (name, why) => `채팅을 다시 열면 ${name} 페르소나로 전환 (${why})`,
+        // Also the marks of the persona lists.
         lockReasons: { chat: '채팅 고정', character: '캐릭터 고정', group: '그룹 채팅 고정', default: '기본 페르소나' },
+        // Beside that line: the way back to the persona locked here.
+        lockSwitch: '지금 전환',
+        lockSwitchAria: name => `고정된 페르소나로 지금 전환: ${name}`,
+        // The search of the persona lists, and what it found a persona by when its name does not show it.
+        searchPersonas: '이름, 버전, 태그, 설명문',
+        foundName: language => `${language} 이름`,
+        foundIn: { tags: '태그', versions: '버전', description: '설명문' },
         headVersion: '버전',
         headItems: '항목 선택지',
         headPersona: '페르소나',
-        headAdopt: '관리 시작',
         unknownName: '(미확인)',
         adoptRow: '현재 페르소나 관리 시작',
         // Under a disabled 관리 시작: SillyTavern has no persona this panel can name.
@@ -250,6 +264,9 @@ export const STRINGS = deepFreeze({
         confirmNameClash: name => `이름 "${name}" 적용 (대화 속 동명 인물 있음)`,
         namesNeedWritable: '현재 상태에서 이름 변경 불가',
         saveCurrentAsVersion: '+ 현재 구성을 버전으로 저장',
+        // Beside 현재 구성으로 덮어쓰기: the same combination as a version of its own.
+        newVersion: '새 버전',
+        newVersionAria: '현재 구성을 새 버전으로 저장',
         // [⋯] beside a version row: the screen reader hears which version's tools.
         versionToolsAria: name => `버전 "${name}" 관리`,
         chipAll: '전체',
@@ -299,7 +316,6 @@ export const STRINGS = deepFreeze({
         foldCount: n => `${n}개`,
         foldAuto: '자동',
         switching: '전환 중',
-        managerMissing: '관리자 화면 미구현',
         stateUnread: '상태 미확인',
         // name: the first doubled name, when known.
         ambiguous: name => (name
@@ -329,6 +345,8 @@ export const STRINGS = deepFreeze({
             assets: '에셋',
             labels: '그룹',
         },
+        // What the arrow on the active tab says a second tap does.
+        tabEnds: { up: '맨 위로 이동', down: '맨 아래로 이동' },
         // Keyed by the stored log kind, which never changes; only these labels may.
         logKinds: {
             import: '관리 시작',
@@ -394,7 +412,6 @@ export const STRINGS = deepFreeze({
             expired: n => `${n}건 정리`,
             // A lowered per-choice cap: the byte budget's kind, with its own reason.
             trimmed: n => `보관 개수 상한으로 이력 ${n}건 정리`,
-            restored: n => `${n}번째 이력으로 복원`,
             linked: (version, name) => `${version}: ${name} 연결`,
             unlinked: (version, name) => `${version}: ${name} 연결 해제`,
             imported: '기존 설명문 그대로',
@@ -458,9 +475,9 @@ export const STRINGS = deepFreeze({
         // Rebuild the sections from the description's own, keeping their names and title style.
         ownSplit: '원래 항목으로 재구성',
         ownSplitTitle: '본문이 이미 제목으로 나뉘어 있으면 그 제목 이름 그대로 항목을 다시 구성',
-        confirmOwnSplit: (n, names) => `항목 ${n}개로 다시 구성: ${names}`.slice(0, 60),
+        confirmOwnSplit: (n, names) => `항목 ${n}개로 다시 구성: ${names}`.slice(0, 60) + '\n기존 항목·선택지와 빈 선택지의 이력 삭제. 직후 [이전 데이터 복원] 가능',
         ownSplitNothing: '같은 모양의 제목 줄 2개 미만. 재구성 불가',
-        ownSplitNotOnly: '본문이 한 항목에만 있을 때 사용 가능. 지금은 여러 항목에 본문 있음',
+        ownSplitNotOnly: '본문이 한 항목의 활성 선택지에만 있을 때 사용 가능',
         ownSplitNotExact: '원래 형식 재현 불가로 재구성 취소 (본문 없는 제목, 같은 모양을 다르게 쓴 제목 등)',
         ownSplitDone: n => `항목 ${n}개로 다시 구성 완료. 이전 본문은 이력 탭에서 복구 가능`,
         ownSplitDoneNoHistory: n => `항목 ${n}개로 다시 구성 완료. 이력 보관 개수 0으로 이전 본문 미보관`,
@@ -516,6 +533,8 @@ export const STRINGS = deepFreeze({
         defaultChoiceLabel: '기본',
         // A choice made for a saved version that has no text in an item (classify.js applyResplit).
         emptyChoiceLabel: '빈 본문',
+        // What 미사용 is called once it has a text (store.js keepLeftOut).
+        writtenChoiceLabel: '새 선택지',
         newChoiceName: '새 선택지 이름',
         choiceName: '선택지 이름',
         choiceGone: '삭제된 선택지',
@@ -584,6 +603,7 @@ export const STRINGS = deepFreeze({
         fullTextNoSections: '항목 없음',
         fullTextAria: name => `${name} 본문`,
         fullTextSave: '전체 저장',
+        fullTextSaveCount: n => `전체 저장 (${n})`,
         fullTextSaved: n => `항목 ${n}개 저장 완료`,
         fullTextSkipped: names => `편집 중 활성 선택지 변경으로 저장 제외: ${names}`,
         fullTextConfirmLeave: n => `수정 ${n}건 버리고 나가기`,
@@ -683,7 +703,11 @@ export const STRINGS = deepFreeze({
         duplicateUnsafeKey: '커맨드로 지정할 수 없는 파일 이름이라 복제 불가. 해당 페르소나로 전환 후 다시 복제',
         duplicateNotFound: '새 페르소나 확인 불가. SillyTavern 페르소나 목록 확인 필요',
         duplicateManyFound: '새 페르소나가 여럿 늘어 판별 불가. 관리자 구성 복사 취소',
+        // A duplicate or a new persona whose picture SillyTavern could not store.
+        mintPictureFailed: 'SillyTavern에서 페르소나 이미지 저장 실패. 새 페르소나 생성 취소',
         duplicateDone: name => `${name}${euRo(name)} 복제 완료`,
+        // Duplicated by SillyTavern itself.
+        duplicateFollowed: name => `SillyTavern에서 복제한 페르소나에 항목과 버전 복사: ${name}`,
         // New persona: the create command, or the duplicate command where only that exists (the
         // refusals above apply there). The confirm names the surprises.
         createPersona: '새 페르소나 생성',
@@ -743,8 +767,11 @@ export const STRINGS = deepFreeze({
         linkRemove: '연결 해제',
         linkGone: '(삭제된 캐릭터·그룹)',
         linkNoChat: '열린 채팅 없음',
-        linkHint: '연결한 캐릭터나 그룹의 채팅을 열 때 해당 버전 자동 적용. 페르소나마다 캐릭터 하나에 버전 하나만 연결 가능',
+        linkHint: '연결한 캐릭터나 그룹의 채팅을 현재 페르소나로 열 때 해당 버전 자동 적용. 페르소나마다 캐릭터 하나에 버전 하나만 연결 가능',
         linkAdded: name => `${name} 연결 완료. 다음에 채팅을 열 때부터 적용`,
+        // No lock says which persona the character's chats open with.
+        linkAddedLoose: name => `${name} 연결 완료. 현재 페르소나로 채팅을 열 때부터 적용`,
+        linkAddedOther: (name, other, why) => `${name} 연결 완료. 채팅을 열면 ${other} 페르소나로 전환되어 연결한 버전 미적용 (${why})`,
         linkMoved: (name, from) => `${name} 연결 완료. 버전 "${from}"의 연결은 해제`,
         linkRemoved: name => `${name} 연결 해제 완료`,
         // Per-version persona image. Missing and unknown are separate facts: an asset
@@ -780,10 +807,12 @@ export const STRINGS = deepFreeze({
         framingConfirmLeave: '고른 이미지 버리고 닫기',
         framingConfirmReplace: '고른 이미지 버리고 다른 이미지 열기',
         framingConfirmSwitch: '고른 이미지 버리고 다른 페르소나로 이동',
+        framingConfirmImport: '고른 이미지 버리고 파일에서 가져오기',
         // A version's picture written to the avatar; the upload can take seconds after the tap.
         // The first write backs up the old avatar into the asset folder, which is announced.
         imageApplied: '버전 이미지 적용 완료',
         imageAppliedWithBackup: '버전 이미지 적용 완료. 기존 이미지는 에셋으로 보관',
+        imageAppliedSmallBackup: '버전 이미지 적용 완료. 기존 이미지는 원본을 읽을 수 없어 축소판으로 보관',
         imageBackupFailed: detail => `기존 이미지 보관 실패로 교체 취소: ${detail}`,
         imageListingFailed: detail => `에셋 목록 읽기 실패: ${detail}`,
         imageAssetMissing: label => `지정된 에셋 없음: ${label}`,
@@ -833,12 +862,14 @@ export const STRINGS = deepFreeze({
         reviseSkipped: names => `삭제된 항목이라 반영 실패: ${names}`,
 
         /* History tab */
-        evictionNotice: '이력 총량 상한 초과. 오래된 기록 자동 정리. 설정에서 상한 조정 가능',
+        evictionNotice: '이력 보관 한도에 따라 오래된 이력 자동 정리. 설정에서 개수, 총량, 기간 조정 가능',
         historyChoiceLabel: '선택지',
         historyChoicePlaceholder: '선택지 고르기',
         historyChoiceAria: '이력을 볼 선택지',
         historyPickFirst: '이력을 볼 선택지 고르기',
         historyEmpty: '해당 선택지에 저장된 이력 없음',
+        // No choice of the persona has any.
+        historyNone: '저장된 이력 없음',
         // From a choice's editor or drawer straight to its history.
         historyOpen: n => `이력 (${n})`,
         restoreDone: '이전 본문으로 되돌리기 완료',
@@ -870,6 +901,7 @@ export const STRINGS = deepFreeze({
         assetRefresh: '목록 새로고침',
         assetUpload: '이미지 업로드',
         assetUploadBusy: '이미지 업로드 중',
+        confirmReplaceAssets: names => `같은 이름의 그림 교체: ${names}. 기존 그림 복구 불가`,
         assetDeleteBusy: '삭제 중',
         assetUploadAria: '올릴 이미지 파일',
         assetNone: '등록된 이미지 없음',
@@ -880,7 +912,7 @@ export const STRINGS = deepFreeze({
         assetDeleteFailed: error => `지우기 실패: ${error}`,
         confirmDropAsset: label => `에셋 "${label}" 삭제 (서버 파일 삭제)`,
         // The bound-version count leads, since the asset row cannot show it.
-        confirmDropAssetBound: (label, n) => `에셋 "${label}" 삭제 (버전 ${n}개 그림 해제 · 서버 파일 삭제)`,
+        confirmDropAssetBound: (label, n) => `에셋 "${label}" 삭제 (버전 ${n}개에서 사용 중 · 서버 파일 삭제)`,
         // Added under either question when the file is a message avatar candidate.
         confirmDropAssetCycleNote: '메시지 아바타 후보 이미지. 해당 이미지로 보낸 메시지의 아바타 표시 불가',
         targetMovedNotDeleted: '대상 페르소나 변경으로 삭제 취소',
@@ -897,6 +929,7 @@ export const STRINGS = deepFreeze({
         cycleAria: '메시지 아바타 방식',
         cycleModes: { off: '없음', random: '메시지마다 무작위', shuffle: '메시지마다 셔플', chat: '채팅마다 하나' },
         cycleOwnPicture: '페르소나 이미지',
+        cycleCandidates: '후보 이미지',
         cycleNoCandidates: '후보 이미지 없음',
         cycleNoChat: '열린 채팅 없음',
         cycleChatNone: '현재 채팅의 이미지: 다음 메시지를 보낼 때 선택',
@@ -939,10 +972,10 @@ export const STRINGS = deepFreeze({
         pickPersonaHere: '위에서 페르소나 고르기',
         personasUnavailable: 'SillyTavern 페르소나 목록 응답 없음',
         notAdoptedTag: '관리 전',
-        confirmAdopt: '관리 시작 (기존 설명문 보존)',
+        confirmAdopt: result => `관리 시작 (${result})`,
         adoptButton: '관리 시작',
-        // The edit tab's top row: shows the persona's four setting rows under it.
         itemSelectEnd: '선택 종료',
+        // The edit tab's top row: shows the persona's four setting rows under it.
         composeSettings: '설정',
         composeSettingsAria: '페르소나 설정',
         targetMovedNotAdopted: '대상 페르소나 변경으로 관리 시작 취소',
@@ -1109,7 +1142,6 @@ export const STRINGS = deepFreeze({
         clearLogsDone: n => `변경 기록 ${n}줄 삭제 완료`,
         clearLogsNothing: '지울 변경 기록 없음',
         openManager: '관리자 열기',
-        openManagerFailed: '관리자 화면 열기 실패',
         exportRegex: '정규식으로 내보내기',
         exportSettings: '설정 내보내기',
         importSettings: '설정 가져오기',

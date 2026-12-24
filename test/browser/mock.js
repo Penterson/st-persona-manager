@@ -45,7 +45,7 @@
     ];
     let name1 = 'Alice';
     const macros = {};
-    const slashCommands = window.__slashCommands = { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {}, 'persona-lock': {} };
+    const slashCommands = window.__slashCommands = { 'persona-set': {}, 'persona-update': {}, 'persona-duplicate': {}, 'persona-delete': {}, 'persona-create': {}, 'persona-lock': { namedArgumentList: [{ name: 'type' }, { name: 'state' }] } };
     const popupAnswers = window.__popupAnswers = [];
     const saveCalls = window.__saveCalls = [];
     const slash = window.__slash = [];
@@ -106,6 +106,12 @@
             delete powerUserSettings.persona_descriptions[key];
             if (name1 === name) window.__selectAvatar(Object.keys(powerUserSettings.personas)[0]);
             await eventSource.emit(event_types.PERSONA_DELETED, { avatarId: key, name });
+            // On request: deletePersona ends on loadPersonaForCurrentChat, which puts the locked or default persona
+            // on whoever was deleted.
+            if (window.__deleteReselects) {
+                window.__selectAvatar(window.__deleteReselects);
+                await eventSource.emit(event_types.PERSONA_CHANGED, window.__deleteReselects);
+            }
             return;
         }
         // mode=temp is setNameCallback's setUserName(name): the name alone, no lookup.
@@ -159,7 +165,6 @@
     };
     // The open chat's metadata, one object for the chat as SillyTavern's chat_metadata is.
     const chatMetadata = window.__chatMetadata = {};
-    window.__metadataSaves = 0;
     const thumbnailUrl = (type, file) => `/thumb/${type}/${encodeURIComponent(file)}`;
     // The chat file on the "server": what the last save wrote, and a reload reads back.
     const saveChatFile = () => {
@@ -198,6 +203,7 @@
         if (node) node.textContent = first.mes;
         await eventSource.emit(event_types.MESSAGE_SWIPED, 0);
     };
+    let savedSoon = 0;
     // The home screen on request (window.__homeScreen): no character, the neutral assistant's name.
     const ctxOf = () => ({
         eventSource, event_types, isGenerating: () => !!window.__generating, powerUserSettings, extensionSettings, chat, name1,
@@ -205,13 +211,18 @@
         characters, characterId: window.__homeScreen ? undefined : 0, chatId: window.__chatId ?? 'Char - 2026-12-06',
         chatMetadata,
         // Saved at once here; SillyTavern's saves the whole chat a moment later.
-        saveMetadataDebounced() { window.__metadataSaves++; saveChatFile(); },
+        saveMetadataDebounced() { saveChatFile(); },
         updateMessageBlock(index, message) {
             const node = document.querySelector(`#chat [mesid="${index}"] .mes_text`);
             if (node) node.textContent = message.mes;
         },
-        async saveChat() { window.__chatSaves = (window.__chatSaves ?? 0) + 1; saveChatFile(); },
-        saveSettingsDebounced() { saveCalls.push(Date.now()); },
+        async saveMetadata() { window.__chatSaves = (window.__chatSaves ?? 0) + 1; saveChatFile(); },
+        // On the server, and said so, sooner than SillyTavern's second.
+        saveSettingsDebounced() {
+            saveCalls.push(Date.now());
+            clearTimeout(savedSoon);
+            savedSoon = setTimeout(() => void eventSource.emit(event_types.SETTINGS_UPDATED), 60);
+        },
         uuidv4() { return 'u-' + Math.random().toString(36).slice(2, 10); },
         getThumbnailUrl: thumbnailUrl,
         getRequestHeaders() { return { 'Content-Type': 'application/json' }; },

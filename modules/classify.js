@@ -463,7 +463,6 @@ export function seedOwnSections(persona, split, makeIdFn, now = Date.now()) {
     for (const part of split.parts) appendSection(persona, { name: part.name }, makeIdFn, part.body, now);
     persona.headingFormat = 'own';
     persona.headingTemplate = { open: split.template.open, close: split.template.close ?? '' };
-    return persona.sections.length;
 }
 
 // Line-for-line equality ignoring blank lines and trailing spaces, which the prompt does

@@ -4,6 +4,7 @@ import { applyVersionPicks } from './manager-pure.js';
 import { livingLabels, filterByLabel, sortEntries } from './roster.js';
 import { STRINGS } from './strings.js';
 import { chatSources, contextLanguage } from './search-pure.js';
+import { isSet } from './version-link.js';
 
 // Persona-switch slash commands in preference order, all taking (unnamed: persona name, named: mode).
 const PERSONA_COMMAND_NAMES = Object.freeze(['persona-set', 'persona', 'name']);
@@ -346,11 +347,14 @@ export function comboIsVersion(persona, combo) {
     return !!version && picksEqual(version.picks, combo.picks, livingSections(persona));
 }
 
-/* A kept combination as it stands for the persona now. An item added since takes the choice its version
-   has for it (store.js pickInEveryVersion), else the one on, or putting the combination back would drop
-   the item's text; a version deleted since is none. null with nothing of it left. */
+/* A kept combination as it stands for the persona now. A version kept as it stood (saved) is what the
+   version holds now: put back by its old choices, a version changed since came back marked modified, and
+   after a split by title with another version's text in it. An item added since takes the choice its
+   version has for it (store.js pickInEveryVersion), else the one on, or putting the combination back
+   would drop the item's text; a version deleted since is none. null with nothing of it left. */
 export function completeCombo(persona, combo) {
     const version = findVersion(persona, combo?.versionId);
+    if (version && combo.saved) return { picks: { ...version.picks }, versionId: version.id, saved: true };
     const living = livingSections(persona);
     if (!version && !living.some(id => combo?.picks?.[id])) return null;
     const picks = { ...combo.picks };
@@ -440,7 +444,7 @@ export function buildRosterView({ personas, descriptions } = {}, root, collator)
         collator,
     });
 
-    return { chips, entries, activeLabelId };
+    return { chips, entries, activeLabelId, total: allEntries.length };
 }
 
 // A roster row's version info: badge (count beside the name) and line (names below), each
@@ -504,8 +508,6 @@ export function switchLanded({ avatar, wanted, name1, apiAvatar } = {}) {
 /* Whether a character or group chat is open. On the home screen SillyTavern still fills name2
    ("Assistant", "SillyTavern System") and the chat (its English welcome message), which are no
    conversation to follow. */
-const isSet = id => id !== undefined && id !== null && id !== '';
-
 export function chatIsOpen(ctx) {
     return isSet(ctx?.groupId) || isSet(ctx?.characterId);
 }
@@ -546,7 +548,7 @@ export function languageContextOf(ctx) {
 
 // The language the persona's name should follow right now, or null.
 export function conversationLanguage(ctx) {
-    return contextLanguage(languageContextOf(ctx)).lang;
+    return contextLanguage(languageContextOf(ctx));
 }
 
 // How many of the latest messages nameCollides reads.

@@ -283,7 +283,7 @@ function doClearLogs() {
 }
 
 function openManagerScreen() {
-    if (!requestManager('compose')) notify('error', STRINGS.settings.openManagerFailed);
+    if (!requestManager('compose')) notify('error', STRINGS.common.openManagerFailed);
 }
 
 /* Export and import */

@@ -29,6 +29,7 @@ test('a kept combination takes in items added since: from its version, else the 
     assert.deepEqual(completeCombo(persona, { picks: { a: 'a1' }, versionId: 'v' }).picks, { a: 'a1', b: 'b2' });
 });
 
+// A % is encoded once more: SillyTavern decodes the addresses of a user's files twice (src/users.js).
 test('a sprite address with # or ? already encoded by SillyTavern 1.20 is encoded once', () => {
     resetAssetProbes();
     const [older, newer, literal, percent] = normalizeListing([
@@ -40,8 +41,8 @@ test('a sprite address with # or ? already encoded by SillyTavern 1.20 is encode
     assert.deepEqual(newer, older);
     assert.equal(newer.label, 'a #2');
     assert.equal(newer.path, '/characters/f/a%20%232.png?t=1');
-    assert.equal(literal.path, '/characters/f/b%2523.png?t=1');
-    assert.equal(percent.path, '/characters/f/50%25.png?t=1');
+    assert.equal(literal.path, '/characters/f/b%252523.png?t=1');
+    assert.equal(percent.path, '/characters/f/50%2525.png?t=1');
 });
 
 test('an image tag finds a file named with separate Hangul letters', () => {
@@ -118,7 +119,7 @@ test('the joined view keeps an untitled item apart from the items above it, empt
         variants: { a: [variant('a1', '이름: 지우')], w: [variant('w1', '검은 머리')] },
         activePicks: { a: 'a1', w: 'w1' },
     };
-    const blocks = buildReplaceBlocks(persona, true);
+    const blocks = buildReplaceBlocks(persona);
     const whole = '## 기본 정보\n이름: 지우\n\n## 전문\n검은 머리';
     assert.equal(joinedText(persona, blocks, null), whole);
     // Everything cleared, then the whole text typed back.

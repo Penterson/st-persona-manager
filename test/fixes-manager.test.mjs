@@ -46,7 +46,7 @@ function persona() {
 
 function setup() {
     const p = persona();
-    const blocks = buildReplaceBlocks(p, true);
+    const blocks = buildReplaceBlocks(p);
     const texts = blocks.map(block => block.text);
     const join = list => composeFrom(p, blocks, list);
     const divide = (raw, fallback) => splitFullText(p, blocks, raw, fallback);

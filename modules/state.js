@@ -1,19 +1,20 @@
 // Which persona is active and what its data is; everything the UI needs goes through here.
 import {
-    MODULE_NAME, migrate, getPersona, ensurePersona, liveVariant, findSection, usageBytes, textSignature, makeId, ADOPT_MODES,
+    MODULE_NAME, migrate, getPersona, ensurePersona, liveVariant, keepLeftOut, findSection, findVersion, usageBytes, textSignature, makeId, ADOPT_MODES,
     appendSection, DEFAULT_SETTINGS, normalizeSetting,
 } from './store.js';
 import {
     resolveAvatar, findDuplicateNames, loadPreciseApi, freshContext, selectedAvatarFromDom, paintPersonaScreen,
 } from './ctx.js';
-import { writeDescription, hasDiverged, compose, markComposed, baselineSignature, planAbsorb, saysTheSame } from './compose.js';
-import { addLog, snapshot, capHistory } from './history.js';
+import { writeDescription, hasDiverged, compose, composePicked, markComposed, composesAsBefore, planAbsorb, saysTheSame } from './compose.js';
+import { addLog, snapshot, keepNextSave, capHistory } from './history.js';
 import { splitDescription, seedFromSplit, splitOwnSections, seedOwnSections, sameText } from './classify.js';
 import { STRINGS } from './strings.js';
 import { clearSearchCaches } from './search-pure.js';
 import { resolveFolderKey, listAssets, pinAssetSelections } from './assets.js';
 import { recordUse } from './roster.js';
 import { keepingUndo } from './manager-pure.js';
+import { versionApplicable } from './quickbar-pure.js';
 
 let preciseApi = null;
 let cache = null;
@@ -261,15 +262,13 @@ function keepDescription(ctx, persona) {
     return { text, missing, kept: true };
 }
 
-const unchangedSinceWrite = persona => textSignature(compose(persona).text) === baselineSignature(persona);
-
 /* A keep kind claims the text did not change, so it is checked: a changed composition is
    written unless an outside edit is pending. A text taken in from SillyTavern's box may hold its
    titles differently (an emptied item's title left standing, a line typed above the title); while
    its bodies are the items' it stays as typed, until an item itself changes. */
 function mustWrite(ctx, avatarId, persona, write) {
     if (write) return true;
-    if (unchangedSinceWrite(persona)) return false;
+    if (composesAsBefore(persona)) return false;
     if (hasDiverged(ctx, avatarId, persona)) return false;
     return !saysTheSame(persona, ctx.powerUserSettings?.persona_descriptions?.[avatarId]?.description ?? '');
 }
@@ -277,7 +276,7 @@ function mustWrite(ctx, avatarId, persona, write) {
 /* While an outside edit is pending, a write that would only restore what SillyTavern was last
    given is skipped. Applying a version passes force. */
 function leaveOutsideEdit(ctx, avatarId, persona, outside, force) {
-    return outside === 'keep' && !force && unchangedSinceWrite(persona) && hasDiverged(ctx, avatarId, persona);
+    return outside === 'keep' && !force && composesAsBefore(persona) && hasDiverged(ctx, avatarId, persona);
 }
 
 /* An outside edit is never overwritten without a copy: it is kept, unpicked, as a new choice in
@@ -297,8 +296,9 @@ function keepOutsideText(ctx, avatarId, persona) {
     return { section: section.name ?? '', sectionId: section.id, variant };
 }
 
-/* Told of every save of a record, kept text or written (quickbar.js rememberChatCombo): every write
-   path comes through writeOrKeep. One listener, set at boot. */
+/* Told of every save of a record, kept text or written (quickbar.js rememberChatCombo): each comes through
+   writeOrKeep, but for a new record's first one (createRecord, which tells of itself) and an edit taken in
+   from SillyTavern's box, which changes no pick. One listener, set at boot. */
 let written = null;
 export function onWritten(fn) { written = typeof fn === 'function' ? fn : null; }
 
@@ -391,11 +391,14 @@ export function applyAbsorb(root, persona, plan, now, force = false) {
         const section = findSection(persona, write.sectionId);
         const variant = section ? liveVariant(persona, section) : null;
         if (!variant || (variant.text ?? '') === write.text) continue;
-        // A function decides per changed choice (the automatic pass).
+        keepLeftOut(persona, section.id, variant, write.text, provider()?.uuidv4, now);
+        // A function decides per changed choice (the automatic pass, false within a typing run).
         const forced = typeof force === 'function' ? !!force(variant, write.text) : force;
-        if (snapshot(persona, variant.id, variant.text ?? '', now, root.settings, { force: forced })) grew = true;
+        if (snapshot(persona, variant.id, variant.text ?? '', now, root.settings, { force: forced, run: !forced })) grew = true;
         variant.text = write.text;
         variant.updatedAt = now;
+        // Saved over in the manager minutes later (a draft kept from before), it was gone for good.
+        keepNextSave(persona, variant.id);
         changed.push(section.name ?? '');
     }
     // The caps measure every persona's history: run only when it grew, not on every typing pause
@@ -429,6 +432,30 @@ function planFromBefore(persona, before, text) {
     if (!plan.ok) return plan;
     const written = new Map(plan.writes.map(write => [write.sectionId, write.text]));
     return { ok: true, writes: before.filter(([, body]) => body !== null).map(([sectionId, body]) => ({ sectionId, text: written.get(sectionId) ?? body })) };
+}
+
+/* A persona just put on whose text in SillyTavern is, whole, that of another of its versions: brought back from
+   SillyTavern's own backup, made while that version was on. The version goes on. Taken in as an edit, the text
+   replaced the choices in use, and two versions read the same. */
+export function putOnMatchingVersion() {
+    const ctx = provider();
+    const root = getRoot();
+    const active = ctx ? resolveActive(ctx) : null;
+    const persona = root && !root.readOnly && !active?.ambiguous && active?.avatar ? getPersona(root, active.avatar) : null;
+    if (!persona || !hasDiverged(ctx, active.avatar, persona)) return;
+    const text = ctx.powerUserSettings?.persona_descriptions?.[active.avatar]?.description ?? '';
+    if (!text.trim() || sameText(compose(persona).text, text)) return;
+    // Of two that read the same, the one whose combination was changed.
+    const on = findVersion(persona, persona.activeVersionId);
+    const version = [on, ...(persona.versions ?? [])].find(entry => entry && versionApplicable(persona, entry.id)
+        && sameText(composePicked(persona, entry.picks).text, text));
+    if (!version) return;
+    persona.activeVersionId = version.id;
+    persona.activePicks = { ...version.picks };
+    markComposed(persona, text, compose(persona).text);
+    addLog(persona, 'version-apply', version.name ?? '', Date.now());
+    ctx.saveSettingsDebounced?.();
+    refreshWith(ctx);
 }
 
 const refusalKey = refusal => (refusal ? `${refusal.avatar}\u0000${refusal.sig}` : '');
@@ -511,18 +538,18 @@ let listingSeq = 0;
 
 export async function refreshAssets() {
     const ctx = provider();
-    if (!ctx) return [];
+    if (!ctx) return;
     const before = getState();
-    if (!before?.avatar) return [];
+    if (!before?.avatar) return;
     const avatar = before.avatar;
     const key = resolveFolderKey(before.root, avatar);
     const seq = ++listingSeq;
     try {
         const list = await listAssets(ctx, key);
-        if (seq !== listingSeq) return list;
+        if (seq !== listingSeq) return;
         // Published only if the (replaced) cache is still on this listing's persona.
         const after = getState();
-        if (!after || after.avatar !== avatar) return list;
+        if (!after || after.avatar !== avatar) return;
         after.assetNames = list.map(a => a.label);
         after.assetPaths = new Map(list.map(a => [a.label, a.path]));
         after.assetError = null;
@@ -532,17 +559,15 @@ export async function refreshAssets() {
             && keepingUndo(avatar, after.persona, () => pinAssetSelections(after.persona, after.assetNames))) {
             provider()?.saveSettingsDebounced?.();
         }
-        return list;
     } catch (e) {
         const after = getState();
         if (seq === listingSeq && after && after.avatar === avatar) {
             // The last listing stays: emptied, one failed request left the next prompt without the
             // picture names.
             after.assetsListed = false;
-            // Shown in the asset tab, since a phone has no console.
+            // The asset tab, whose own listing says what went wrong, and the next chat ask again.
             after.assetError = String(e?.message ?? e);
         }
-        return [];
     }
 }
 

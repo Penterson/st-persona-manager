@@ -247,9 +247,9 @@ test('previewText and historyView', () => {
     const v = p.variants[p.sections[0].id][0];
     p.history = { [v.id]: [{ at: 1, text: 'old' }, { at: 2, text: 'newer' }] };
     const view = historyView(p, v.id);
-    assert.equal(view[0].variants[0].count, 2);
-    assert.deepEqual(view[0].variants[0].snapshots.map(s => s.index), [1, 0]);
-    assert.deepEqual(historyView(p, null)[0].variants[0].snapshots, []);
+    assert.equal(view[0].count, 2);
+    assert.deepEqual(view[0].snapshots.map(s => s.index), [1, 0]);
+    assert.deepEqual(historyView(p, null)[0].snapshots, []);
 });
 
 test('clampSetting and parseImportedRoot', () => {
@@ -271,8 +271,7 @@ test('full text and revise planning', () => {
     p.sections = p.sections.slice(0, 2);
     const [s0, s1] = p.sections;
     p.variants[s0.id][0].text = 'one';
-    assert.equal(buildReplaceBlocks(p).length, 1);
-    const blocks = buildReplaceBlocks(p, true);
+    const blocks = buildReplaceBlocks(p);
     assert.equal(blocks.length, 2);
     const plan = planFullTextSave(p, blocks, ['one', 'two']);
     assert.equal(plan.writes.length, 1);

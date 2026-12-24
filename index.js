@@ -1,17 +1,17 @@
 // Entry point. Wires events and exposes a destroy hook.
 import { MODULE_NAME } from './modules/store.js';
-import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced, onWritten } from './modules/state.js';
+import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced, putOnMatchingVersion, onWritten } from './modules/state.js';
 import { freshContext, saveSettings } from './modules/ctx.js';
 import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
     listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath, assetClass,
 } from './modules/assets.js';
 import {
-    mountQuickbar, unmountQuickbar, notify, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, followChatRename, runVersionCommand, rememberChatCombo,
-    runChoiceCommand,
+    mountQuickbar, unmountQuickbar, notify, personaImageChanged, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, followChatRename, runVersionCommand, rememberChatCombo,
+    runChoiceCommand, forgetPersona,
 } from './modules/quickbar.js';
 import { STRINGS } from './modules/strings.js';
-import { mountManager, unmountManager } from './modules/manager.js';
+import { mountManager, unmountManager, followDuplicate } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced, pressedWithin } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
@@ -51,8 +51,8 @@ function needsHold(avatar) {
    SillyTavern awaits each listener in turn (EventEmitter.emit), so a handler still waiting on the
    network held up SillyTavern and every extension after this one (a persona switch waited up to
    10 s for the asset listing). A listener now holds SillyTavern for at most holdMs; the rest of
-   the handler runs on its own, failures logged. */
-function on(typeName, fn, holdMs = 0) {
+   the handler runs on its own, failures logged. first: ahead of the listeners already there. */
+function on(typeName, fn, holdMs = 0, first = false) {
     const ctx = freshContext();
     const type = ctx?.event_types?.[typeName];
     if (!type) { console.warn(`[${MODULE_NAME}] event ${typeName} is unavailable on this build`); return; }
@@ -67,7 +67,8 @@ function on(typeName, fn, holdMs = 0) {
         const limit = new Promise(resolve => { timer = setTimeout(resolve, holdMs); });
         return Promise.race([settled, limit]).finally(() => clearTimeout(timer));
     };
-    ctx.eventSource.on(type, listener);
+    if (first && typeof ctx.eventSource.makeFirst === 'function') ctx.eventSource.makeFirst(type, listener);
+    else ctx.eventSource.on(type, listener);
     listeners.push([type, listener]);
 }
 
@@ -342,10 +343,46 @@ function forgetWrittenPicture(avatar) {
     saveSettings();
 }
 
-// Its own picture control sends no event of the change (personas.js changeUserAvatar).
+/* What an avatar file shows is known for this session's own writes only: a page closed in the middle of one, or
+   another device, changed it unseen, and a tap on the version it was said to show did nothing. */
+function forgetPictures() {
+    const root = getState()?.root;
+    if (!root || root.readOnly) return;
+    for (const persona of Object.values(root.personas)) if (persona?.avatarWritten) persona.avatarWritten = null;
+}
+
+/* A persona deleted on SillyTavern's own screen keeps its record, for a restore from SillyTavern's backup, which
+   tells nobody. One created under the same file name afterwards (a character converted again) is another
+   persona: it came with the old versions, and the old default one replaced its text. The mark says the delete
+   was seen, as a record that came with imported settings waits for its persona too. */
+function markDeleted(avatar) {
+    const root = getState()?.root;
+    const persona = root && !root.readOnly && avatar ? root.personas?.[avatar] : null;
+    if (!persona) return;
+    persona.deletedAt = Date.now();
+    saveSettings();
+}
+
+// Listed again without having been created: restored.
+function unmarkRestored() {
+    const root = getState()?.root;
+    if (!root || root.readOnly) return;
+    const listed = freshContext()?.powerUserSettings?.personas ?? {};
+    for (const [avatar, persona] of Object.entries(root.personas)) if (persona?.deletedAt && Object.hasOwn(listed, avatar)) delete persona.deletedAt;
+}
+
+// Its own picture control sends no event of the change (personas.js changeUserAvatar), but clears its form
+// once the picture is on the server.
+let pickedPicture = null;
 const onPicturePicked = event => {
     if (event.target?.id !== 'avatar_upload_file' || !event.target.files?.length) return;
-    forgetWrittenPicture(document.getElementById('avatar_upload_overwrite')?.value);
+    pickedPicture = document.getElementById('avatar_upload_overwrite')?.value || null;
+    forgetWrittenPicture(pickedPicture);
+};
+const onPictureSent = event => {
+    if (event.target?.id !== 'form_upload_avatar' || !pickedPicture) return;
+    personaImageChanged(pickedPicture);
+    pickedPicture = null;
 };
 
 /* SillyTavern's persona box saves and emits PERSONA_UPDATED on every keystroke
@@ -374,6 +411,7 @@ async function init() {
     if (!freshContext()) { console.warn(`[${MODULE_NAME}] getContext unavailable, extension disabled`); return; }
 
     refresh();
+    forgetPictures();
     noteUserName();
     // Before any screen mounts, so the first tap is already tracked (see afterGesture in dom.js).
     installGestureTracking();
@@ -429,12 +467,19 @@ async function init() {
         lastView = view;
         return !same;
     };
+    // The listing under way for lastAvatar.
+    let listingNow = null;
     const onPersona = async origin => {
         refresh();
-        absorbIfDiverged();
-        if (origin !== 'settings') { greetingSync.schedule(); linkSync.schedule(); }
         const avatar = getState()?.avatar ?? null;
-        if (avatar !== lastAvatar) {
+        const moved = avatar !== lastAvatar;
+        // Before the pass below: what SillyTavern holds for a persona just put on is not being typed.
+        if (moved) putOnMatchingVersion();
+        absorbIfDiverged();
+        // SillyTavern before 1.17 tells of a switch in no other way.
+        if (moved || origin !== 'settings') { greetingSync.schedule(); linkSync.schedule(); }
+        unmarkRestored();
+        if (moved) {
             lastAvatar = avatar;
             // The persona switched to inside an open chat has its own name in the chat's language.
             scheduleAutoName();
@@ -448,14 +493,17 @@ async function init() {
                 }
                 // Tags unresolved under the previous persona may resolve now.
                 renderAll();
-            });
+            }).finally(() => { if (listingNow === listing) listingNow = null; });
+            listingNow = listing;
             if (needsHold(avatar)) await listing;
             else {
                 // The screens show the listing when it lands.
                 void listing.then(() => document.dispatchEvent(new CustomEvent('pm:changed')),
                     e => console.error(`[${MODULE_NAME}] asset listing failed`, e));
             }
-        }
+        // With SillyTavern's auto-lock on, the lock is told before the switch it belongs to, and that event
+        // held nothing: the next prompt had no picture names.
+        } else if (listingNow && origin !== 'settings' && needsHold(avatar)) await listingNow;
         if (!viewChanged() && origin === 'settings') return;
         document.dispatchEvent(new CustomEvent('pm:changed'));
     };
@@ -469,11 +517,19 @@ async function init() {
     on('PERSONA_UPDATED', onPersona, EVENT_HOLD_MS);
     on('PERSONA_RENAMED', onPersona, EVENT_HOLD_MS);
     on('PERSONA_CREATED', async created => {
+        if (getState()?.root?.personas?.[created?.avatarId]?.deletedAt) {
+            forgetPersona(created.avatarId);
+            notify('info', STRINGS.common.recordRetired(created.name ?? ''));
+        }
         // A character turned into a persona again overwrites the picture of the one it made before.
         forgetWrittenPicture(created?.avatarId);
+        followDuplicate(created);
         await onPersona();
     }, EVENT_HOLD_MS);
-    on('PERSONA_DELETED', onPersona, EVENT_HOLD_MS);
+    on('PERSONA_DELETED', async gone => {
+        markDeleted(gone?.avatarId);
+        await onPersona();
+    }, EVENT_HOLD_MS);
     // Newer builds only. Without it the next SETTINGS_UPDATED shows a character or default lock.
     if (early?.event_types?.PERSONA_LOCK_CHANGED) on('PERSONA_LOCK_CHANGED', () => onPersona('settings'));
     on('CHAT_CHANGED', async () => {
@@ -514,6 +570,7 @@ async function init() {
     document.addEventListener('pm:assets-changed', onAssetsChanged);
     document.addEventListener('pm:chat-name', onChatName);
     document.addEventListener('change', onPicturePicked, true);
+    document.addEventListener('reset', onPictureSent, true);
     document.addEventListener('pm:changed', restyleImages);
 
     await initPrecise();
@@ -546,6 +603,7 @@ function destroy() {
     document.removeEventListener('pm:assets-changed', onAssetsChanged);
     document.removeEventListener('pm:chat-name', onChatName);
     document.removeEventListener('change', onPicturePicked, true);
+    document.removeEventListener('reset', onPictureSent, true);
     document.removeEventListener('pm:changed', restyleImages);
     unmountQuickbar();
     unmountManager();
@@ -583,8 +641,9 @@ function boot() {
         try { previous(); } catch (e) { console.warn(`[${MODULE_NAME}] previous instance teardown`, e); }
     }
     globalThis.__personaManagerDestroy = destroy;
-    // Through on() so destroy() can remove it.
-    if (freshContext()?.event_types?.APP_READY) on('APP_READY', init);
+    // Through on() so destroy() can remove it. First: Quick Reply runs its startup scripts on the same event,
+    // and one with /pm-version in it was refused whole, as the command came after.
+    if (freshContext()?.event_types?.APP_READY) on('APP_READY', init, 0, true);
     else init().catch(logFailure('init'));
 }
 

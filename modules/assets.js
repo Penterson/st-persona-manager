@@ -84,19 +84,23 @@ export function labelOf(filename) {
     return String(filename ?? '').replace(/\.[^.]*$/, '');
 }
 
-/* The asset's real name: the file name without extension, from an address (a listing's encoded
-   path, an <img> src). The server's own label is lowercased and cut at the first dash or dot
-   (grouping for the expressions extension), so it is no identity. */
-export function assetNameFromPath(path) {
+/* One name in the address of a user's file. SillyTavern decodes these addresses twice (src/users.js
+   createRouteHandler), so a name's own % is encoded twice: asked for 100% Mia, it answered with an error. */
+const inAddress = name => encodeURIComponent(name.replace(/%/g, '%25'));
+
+// The file name an address ends in (a listing's encoded path, an <img> src); null without one.
+export function fileNameOfPath(path) {
     const raw = String(path ?? '').split('?')[0];
     const file = raw.slice(raw.lastIndexOf('/') + 1);
     if (!file) return null;
-    let decoded = file;
-    // normalizeListing encodes each segment, so a # is %23 here and never a fragment.
-    if (/%[0-9a-f]{2}/i.test(file)) {
-        try { decoded = decodeURIComponent(file); } catch { decoded = file; }
-    }
-    return labelOf(decoded) || null;
+    try { return decodeURIComponent(file).replace(/%25/g, '%'); } catch { return file; }
+}
+
+/* The asset's real name: the file name without extension, from an address. The server's own label is
+   lowercased and cut at the first dash or dot (grouping for the expressions extension), so it is no
+   identity. */
+export function assetNameFromPath(path) {
+    return labelOf(fileNameOfPath(path)) || null;
 }
 
 // SillyTavern's grouping of a file name, for names that 0.2.0 and earlier saved under it.
@@ -116,9 +120,12 @@ export function selectedNames(selection, allNames, exactOnly = false) {
     const out = new Set();
     for (const entry of Array.isArray(selection) ? selection : []) {
         const wanted = String(entry ?? '').toLowerCase();
-        const covers = exactOnly || exact.has(wanted)
-            ? name => name.toLowerCase() === wanted
-            : name => groupLabelOf(name) === wanted;
+        const covers = exactOnly && names.includes(entry)
+            // As written, where a file has just that name: Smile.png and smile.png are two on a server that tells them apart.
+            ? name => name === entry
+            : exactOnly || exact.has(wanted)
+                ? name => name.toLowerCase() === wanted
+                : name => groupLabelOf(name) === wanted;
         for (const name of names) if (covers(name)) out.add(name);
     }
     return out;
@@ -190,6 +197,9 @@ const BACKUP_PREFIX = 'pm-backup-';
 // Written by 0.1.12 to 0.1.14.
 const LEGACY_BACKUP_PREFIX = 'pm-원본-';
 
+// Its name ends in the time it was made.
+const backupTime = label => Number(/\d+$/.exec(label)?.[0] ?? 0);
+
 function isBackupLabel(label) {
     const name = String(label ?? '');
     return name.startsWith(BACKUP_PREFIX) || name.startsWith(LEGACY_BACKUP_PREFIX);
@@ -227,9 +237,12 @@ export function markFolderChanged(folderKey) {
     if (folderKey) folderStamps.set(folderKey, Date.now());
 }
 
-// Our cache-busting query parameter, appended to an address.
+// Our cache-busting query parameter, put first in the address: SillyTavern takes the file of a tapped
+// avatar from what follows the last = (script.js, the .mes .avatar click), and opened a broken picture
+// while the token stood there.
 export function withToken(url, token) {
-    return `${url}${url.includes('?') ? '&' : '?'}pmv=${token}`;
+    const at = url.indexOf('?');
+    return at < 0 ? `${url}?pmv=${token}` : `${url.slice(0, at)}?pmv=${token}&${url.slice(at + 1)}`;
 }
 
 export function normalizeListing(data, folderKey) {
@@ -248,7 +261,7 @@ export function normalizeListing(data, folderKey) {
         const query = cut < 0 ? '' : entry.path.slice(cut);
         const label = labelOf(bare.slice(bare.lastIndexOf('/') + 1)) || (entry.label ? String(entry.label) : null);
         if (!label) continue;
-        const address = bare.split('/').map(encodeURIComponent).join('/') + query;
+        const address = bare.split('/').map(inAddress).join('/') + query;
         out.push({ label, serverLabel, path: stamp ? withToken(address, stamp) : address });
     }
     return out;
@@ -345,7 +358,7 @@ export function findTags(text) {
     const hits = [];
     for (const m of String(text ?? '').matchAll(TAG_RE)) {
         const parsed = parseTag(m[1]);
-        if (parsed) hits.push({ raw: m[0], start: m.index, end: m.index + m[0].length, parsed });
+        if (parsed) hits.push({ start: m.index, end: m.index + m[0].length, parsed });
     }
     return hits;
 }
@@ -394,8 +407,7 @@ function rememberSize(img, path) {
 // No "already processed" flag: SillyTavern replaces .mes_text innerHTML on edit, bringing raw
 // tags back on the same element, and a rendered tag no longer matches.
 export function renderInElement(el, resolvePath, style) {
-    if (!el) return 0;
-    let replaced = 0;
+    if (!el) return;
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     const targets = [];
     while (walker.nextNode()) {
@@ -430,9 +442,7 @@ export function renderInElement(el, resolvePath, style) {
             frag.append(img);
         }
         node.replaceWith(frag);
-        replaced += plan.resolved;
     }
-    return replaced;
 }
 
 /* Per-version persona images: bytes between our sprite folder and SillyTavern's avatar file.
@@ -451,7 +461,7 @@ function avatarUrls(ctx, avatarId) {
     try { thumb = ctx?.getThumbnailUrl?.('persona', avatarId) ?? null; } catch { /* the file alone */ }
     // raw: the address SillyTavern draws the picture from (getUserAvatar), unencoded, whose cache
     // entry differs from full's for names with characters such as & + , = @ $ ; :.
-    return { full: `User Avatars/${encodeURIComponent(avatarId)}`, raw: `User Avatars/${avatarId}`, thumb };
+    return { full: `User Avatars/${inAddress(avatarId)}`, raw: `User Avatars/${avatarId}`, thumb };
 }
 
 // A served sprite turned back into a File, so it can be posted as an avatar.
@@ -529,23 +539,23 @@ export function pendingImageKey(avatarId) {
     return latestAny.get(avatarId)?.key ?? null;
 }
 
-// The picked picture onto the avatar, crop optional; onWritten runs inside the queue turn.
-export function replacePersonaAvatar(ctx, avatarId, file, crop, onWritten) {
+/* The picked picture onto the avatar, crop optional. onWriting, here and below, runs inside the queue turn right
+   before the avatar's file is written, to drop the record of what it shows: a page closed in the middle left one
+   that was not true, and the version it named was never put on again. */
+export function replacePersonaAvatar(ctx, avatarId, file, crop, onWriting) {
     const ticket = claimWrite(avatarId, OTHER_PICTURE);
     return queueImageWrite(async () => {
         try {
-            const result = await uploadPersonaAvatar(ctx, avatarId, file, crop);
-            if (result?.ok) onWritten?.();
-            return result;
+            onWriting?.();
+            return await uploadPersonaAvatar(ctx, avatarId, file, crop);
         } finally {
             releaseWrite(avatarId, ticket);
         }
     });
 }
 
-// The backed-up original onto the avatar; onWritten runs inside the queue turn, so a version
-// picture queued behind it sees the avatar as it is.
-export async function restoreAvatarBackup({ ctx, root, avatarId, label, onWritten }) {
+// The backed-up original onto the avatar.
+export async function restoreAvatarBackup({ ctx, root, avatarId, label, onWriting }) {
     if (!label) return { error: 'missing', detail: '' };
     const ticket = claimWrite(avatarId, OTHER_PICTURE);
     return queueImageWrite(async () => {
@@ -559,10 +569,9 @@ export async function restoreAvatarBackup({ ctx, root, avatarId, label, onWritte
             if (!hit) return { error: 'missing', detail: label };
             const file = await fetchAssetFile(hit.path, label);
             if (!file) return { error: 'fetch', detail: label };
+            onWriting?.();
             const wrote = await uploadPersonaAvatar(ctx, avatarId, file);
-            if (!wrote.ok) return { error: 'upload', detail: wrote.detail ?? wrote.reason };
-            onWritten?.();
-            return { ok: true };
+            return wrote.ok ? { ok: true } : { error: 'upload', detail: wrote.detail };
         } catch (e) {
             return { error: 'upload', detail: String(e?.message ?? e) };
         } finally {
@@ -579,25 +588,19 @@ export function cropTypeOf(name) {
     return (ext && Object.hasOwn(CROP_TYPES, ext)) ? CROP_TYPES[ext] : null;
 }
 
-// The file name a listed path ends in, decoded; null without one.
-export function fileNameOfPath(path) {
-    const raw = String(path ?? '').split('?')[0];
-    const file = raw.slice(raw.lastIndexOf('/') + 1);
-    if (!file) return null;
-    try { return decodeURIComponent(file); } catch { return file; }
-}
-
 /* A picture cut to crop ({ x, y, width, height } in its own pixels), as a file of the same name
-   and format: the sprite endpoint has no crop of its own. Null when the browser cannot. */
+   and format: the sprite endpoint has no crop of its own. The whole picture is read and the part drawn
+   from it: asked of createImageBitmap itself, the part of a photo a phone stored turned (EXIF) came from
+   that place in the file, not in the picture shown. Null when the browser cannot. */
 export async function cropImageFile(source, crop, name, type) {
     if (!source || !crop || typeof document === 'undefined' || typeof globalThis.createImageBitmap !== 'function') return null;
-    const bitmap = await globalThis.createImageBitmap(source, crop.x, crop.y, crop.width, crop.height);
+    const bitmap = await globalThis.createImageBitmap(source);
     const canvas = document.createElement('canvas');
     canvas.width = crop.width;
     canvas.height = crop.height;
     const pen = canvas.getContext('2d');
     if (!pen) { bitmap.close?.(); return null; }
-    pen.drawImage(bitmap, 0, 0);
+    pen.drawImage(bitmap, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height);
     bitmap.close?.();
     const blob = await new Promise(resolve => canvas.toBlob(resolve, type, 0.92));
     return blob ? new File([blob], name, { type }) : null;
@@ -627,9 +630,10 @@ export async function imageSize(file) {
 
 /* Puts a version's bound asset onto the avatar file. Never throws (callers run it with void), so
    a picture that fails to move cannot undo a version apply. Answers skipped, an error code or
-   ok; every answer past the backup step carries backup. onWritten runs inside the queue turn,
-   right after the upload, so the next queued write already reads the new avatarWritten. */
-export async function applyBoundImage({ ctx, root, persona, avatarId, label, exact = false, crop, force, known, now, onWritten }) {
+   ok; every answer past the backup step carries backup. onBackup is waited for: the original's backup is on
+   record before its file is written over. onWritten runs inside the queue turn, right after the upload, so
+   the next queued write already reads the new avatarWritten. */
+export async function applyBoundImage({ ctx, root, persona, avatarId, label, exact = false, crop, force, known, now, onBackup, onWriting, onWritten }) {
     if (!label) return { skipped: 'none' };
     // Keyed on label and crop: the same picture framed anew is written again. The latest request
     // is asked first: a second tap while this picture uploads is the same write.
@@ -656,20 +660,37 @@ export async function applyBoundImage({ ctx, root, persona, avatarId, label, exa
             if (!hit) return { error: 'missing', detail: label };
 
             /* Back up the current picture once, before the first overwrite, refusing the write
-               if that fails. The record is returned for the caller, which owns the root. */
-            if (!persona?.avatarBackup && !backedUpThisSession.has(avatarId)) {
+               if that fails. The record is returned for the caller, which owns the root. A record whose
+               file is not in this folder came with another server's settings: nothing is kept here yet, unless
+               the picture shown is one of ours already. */
+            const recorded = persona?.avatarBackup;
+            const kept = !!recorded && (!!persona.avatarWritten || !!findAsset(list, recorded.label, true));
+            if (!kept && !backedUpThisSession.has(avatarId)) {
                 backedUpThisSession.add(avatarId);
-                const captured = await captureAvatarFile(ctx, avatarId, now);
-                if (!captured) { backedUpThisSession.delete(avatarId); return { error: 'backup', detail: 'capture' }; }
-                try {
-                    // Saved at once, so the claimed key survives a later failure on this path.
-                    const folder = claimFolderKey(root, avatarId, ctx?.saveSettingsDebounced);
-                    await uploadAsset(ctx, folder, captured.file);
-                } catch (e) {
-                    backedUpThisSession.delete(avatarId);
-                    return { error: 'backup', detail: String(e?.message ?? e) };
+                /* A backup in the folder that is on no record: its save never landed, or another device made it. The
+                   first of them holds the original, and the picture shown now is one put on since. The screen's
+                   listing can be older than such a file. One from before 관리 시작 belongs to a record deleted since:
+                   the picture shown now may be the user's own. */
+                const fresh = known ? await listAssets(ctx, key).catch(() => list) : list;
+                const begun = persona?.log?.find(line => line?.kind === 'import')?.at ?? 0;
+                const left = fresh.map(item => item.label).filter(label => isBackupLabel(label) && backupTime(label) >= begun)
+                    .sort((a, b) => backupTime(a) - backupTime(b))[0];
+                if (left) {
+                    backup = { label: left, source: 'original' };
+                } else {
+                    const captured = await captureAvatarFile(ctx, avatarId, now);
+                    if (!captured) { backedUpThisSession.delete(avatarId); return { error: 'backup', detail: 'capture' }; }
+                    try {
+                        // Saved at once, so the claimed key survives a later failure on this path.
+                        const folder = claimFolderKey(root, avatarId, ctx?.saveSettingsDebounced);
+                        await uploadAsset(ctx, folder, captured.file);
+                    } catch (e) {
+                        backedUpThisSession.delete(avatarId);
+                        return { error: 'backup', detail: String(e?.message ?? e) };
+                    }
+                    backup = { label: captured.label, source: captured.source };
                 }
-                backup = { label: captured.label, at: now, source: captured.source };
+                await onBackup?.(backup);
             }
 
             // From here the backup is on the server and must be recorded whatever happens.
@@ -684,8 +705,9 @@ export async function applyBoundImage({ ctx, root, persona, avatarId, label, exa
                 cropPx = fitted ? cropPixels(fitted, size.width, size.height) : null;
                 if (!cropPx) return { error: 'decode', detail: label, backup };
             }
+            onWriting?.();
             const wrote = await uploadPersonaAvatar(ctx, avatarId, file, cropPx);
-            if (!wrote.ok) return { error: 'upload', detail: wrote.detail ?? wrote.reason, backup };
+            if (!wrote.ok) return { error: 'upload', detail: wrote.detail, backup };
             onWritten?.();
             return { ok: true, backup };
         } catch (e) {
@@ -766,7 +788,7 @@ async function uploadPersonaAvatar(ctx, avatarId, file, crop) {
     // SillyTavern list it as a persona without a name.
     const personas = ctx?.powerUserSettings?.personas;
     if (personas && !Object.hasOwn(personas, avatarId)) {
-        return { ok: false, reason: 'gone', detail: STRINGS.manager.refusalUnknownPersona };
+        return { ok: false, detail: STRINGS.manager.refusalUnknownPersona };
     }
     const body = new FormData();
     // An empty overwrite_name would create a persona instead of replacing one.
@@ -785,9 +807,9 @@ async function uploadPersonaAvatar(ctx, avatarId, file, crop) {
             signal: timeLimit(UPLOAD_TIMEOUT_MS),
         });
     } catch (e) {
-        return { ok: false, reason: 'network', detail: String(e?.message ?? e) };
+        return { ok: false, detail: String(e?.message ?? e) };
     }
-    if (!res.ok) return { ok: false, reason: 'http', status: res.status, detail: `HTTP ${res.status}` };
+    if (!res.ok) return { ok: false, status: res.status, detail: `HTTP ${res.status}` };
     await bustPersonaImage(ctx, avatarId);
     return { ok: true };
 }
