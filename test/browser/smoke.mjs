@@ -108,7 +108,8 @@ const versionAct = (page, name) => page.locator(`#pm-quickbar-panel [data-pm-act
 // second tap in a later scene would close what the first one opened.
 async function ensureOpen(page, title) {
     const head = foldOf(page, title);
-    if ((await head.getAttribute('aria-expanded')) !== 'true') {
+    // From its line a group folds once more before it opens.
+    for (let tap = 0; tap < 2 && (await head.getAttribute('aria-expanded')) !== 'true'; tap++) {
         await head.click();
         await page.waitForTimeout(100);
     }
@@ -121,9 +122,9 @@ async function adopt(page) {
     if (await row.count()) { await row.click(); await page.waitForTimeout(150); }
     const head = foldOf(page, '버전');
     if (!(await head.count())) return;
-    // After a start the rows show for that panel only; a tap on the head closes them, the next
+    // After a start the rows show for that panel only; a tap or two on the head close them, the next
     // stores them open.
-    for (let tap = 0; tap < 2; tap++) {
+    for (let tap = 0; tap < 3; tap++) {
         const stored = await page.evaluate(() => window.SillyTavern.getContext().extensionSettings['persona-manager'].settings.quickVersionOpen === true);
         if (stored) break;
         await head.click();
@@ -3200,7 +3201,7 @@ async function redesign045() {
     expect('a tap on the line applies that version',
         applied.text.includes('검은 머리') && JSON.stringify(applied.names) === '[["평상시","true"],["변장","false"]]'
         && applied.select !== 'other-body' && applied.open, applied);
-    await foldOf(page, '버전').click();
+    await ensureOpen(page, '버전');
     await page.waitForTimeout(150);
     expect('unfolded, the version group is its rows with their tools again',
         await page.locator('.pm-quickbar-vrow').count() === 2 && await page.locator('.pm-quickbar-vchips').count() === 0
@@ -4071,6 +4072,29 @@ async function review049() {
     }, ALICE);
     expect('a language name the list already has is put on the chat too', named.chat === '앨리스' && named.list === '앨리스', named);
 
+    /* Folded, the names stand on one line like the versions, one shared by two languages once; a tap applies one. */
+    const nameChips = () => page.locator('.pm-quickbar-nchips .pm-quickbar-chip').evaluateAll(chips => chips.map(chip => [chip.textContent, chip.getAttribute('aria-pressed'), chip.title]));
+    await page.evaluate(alice => {
+        window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice].names = { ko: '앨리스', ja: '愛莉', zh: '愛莉', en: 'Alice' };
+        document.dispatchEvent(new CustomEvent('pm:changed'));
+    }, ALICE);
+    await foldOf(page, '언어별 이름').click();
+    await page.waitForTimeout(200);
+    const folded = { chips: await nameChips(), rows: await page.locator('.pm-quickbar-namerow').count() };
+    await page.screenshot({ path: path.join(OUT, 'review049-name-line.png') });
+    await page.locator('.pm-quickbar-nchips .pm-quickbar-chip', { hasText: 'Alice' }).click();
+    await page.waitForTimeout(700);
+    const tapped = { chips: await nameChips(), chat: await page.evaluate(() => window.SillyTavern.getContext().name1) };
+    await page.locator('.pm-quickbar-nchips .pm-quickbar-chip', { hasText: '앨리스' }).click();
+    await page.waitForTimeout(700);
+    expect('the folded names are one line, the one in use filled, and a tap applies another',
+        JSON.stringify(folded.chips) === '[["앨리스","true","한국어: 앨리스"],["愛莉","false","일본어, 중국어: 愛莉"],["Alice","false","영어: Alice"]]' && folded.rows === 0
+        && tapped.chat === 'Alice' && JSON.stringify(tapped.chips.map(chip => chip[1])) === '["false","false","true"]'
+        && await page.evaluate(() => window.SillyTavern.getContext().name1) === '앨리스', { folded, tapped });
+    await page.evaluate(alice => { window.SillyTavern.getContext().extensionSettings['persona-manager'].personas[alice].names = { ko: '앨리스' }; }, ALICE);
+    await ensureOpen(page, '언어별 이름');
+    await page.waitForTimeout(150);
+
     /* Placement: a value SillyTavern never stored is shown as none, not as a blank select. */
     await page.evaluate(alice => { delete window.SillyTavern.getContext().powerUserSettings.persona_descriptions[alice].position; }, ALICE);
     await openManager(page);
@@ -4901,8 +4925,10 @@ async function release052(width, label) {
     await page.waitForTimeout(120);
     const middle = await foldTap();
     await page.waitForTimeout(250);
-    const after = await foldOf(page, '버전').getAttribute('aria-expanded');
-    expect(`${label}: a second quick tap on a fold head counts`, before === 'true' && middle === 'false' && after === 'true', { before, middle, after });
+    // The first left the line of versions, the second takes it away.
+    const after = await foldOf(page, '버전').locator('.pm-quickbar-toolfoldmark').innerText();
+    expect(`${label}: a second quick tap on a fold head counts`, before === 'true' && middle === 'false' && after === '+' && await page.locator('.pm-quickbar-vchips').count() === 0, { before, middle, after });
+    await ensureOpen(page, '버전');
 
     /* The second click of a double click on the icon does not shut the panel it just opened. */
     const doubled = await page.evaluate(() => {
@@ -6227,7 +6253,7 @@ async function release061(width, label) {
     expect(`${label}: a panel opened before the switch is told of names the persona in use`, (await inPanel('.pm-quickbar-who').innerText()) === 'Alice', await inPanel('.pm-quickbar-current').innerText());
 
     /* What a search looks in */
-    await foldOf(page, '페르소나').click();
+    await ensureOpen(page, '페르소나');
     await page.waitForTimeout(150);
     await page.evaluate(async bob => {
         const state = await import('/ext/modules/state.js');
@@ -7731,6 +7757,69 @@ async function release062Opening(width, label) {
     await browser.close();
 }
 
+/* 0.6.3: a folded group folds once more, its line gone too. */
+async function release063(width, label) {
+    const { browser, page, errors, change } = await chatFixture(width);
+    const setting = key => page.evaluate(name => window.SillyTavern.getContext().extensionSettings['persona-manager'].settings[name], key);
+    const shot = name => page.screenshot({ path: path.join(OUT, `${label}-063-${name}.png`) });
+    const tap = async title => { await foldOf(page, title).click(); await page.waitForTimeout(250); };
+    // What is seen of a group: its rows, its line, its mark, and what aria says.
+    const seen = (title, rows, line) => page.evaluate(([name, inRows, inLine]) => {
+        const panel = document.getElementById('pm-quickbar-panel');
+        const head = panel.querySelector(`[data-pm-tap="${name}"]`);
+        return [panel.querySelectorAll(inRows).length > 0, panel.querySelectorAll(inLine).length > 0, head.querySelector('[aria-hidden]').textContent, head.getAttribute('aria-expanded')].join();
+    }, [title, rows, line]);
+    const GROUPS = {
+        '버전': ['.pm-quickbar-vrow', '.pm-quickbar-vchips', 'quickVersion'],
+        '언어별 이름': ['.pm-quickbar-namerow', '.pm-quickbar-nchips', 'quickNames'],
+        '페르소나': ['[data-pm-roster-list]', '.pm-quickbar-recent', 'quickRoster'],
+    };
+    await change("p.names = { ko: '앨리스', en: 'Alice' };");
+    await page.evaluate(async bob => {
+        const state = await import('/ext/modules/state.js');
+        state.getRoot().lastUsed = { [bob]: Date.now() };
+        for (const key of ['quickVersionOpen', 'quickNamesOpen', 'quickRosterOpen']) state.writeSetting(key, true);
+    }, '1700000000001-bob.png');
+    await openPanel(page, { tools: false });
+    for (const [title, [rows, line, key]] of Object.entries(GROUPS)) {
+        const steps = [await seen(title, rows, line)];
+        for (let i = 0; i < 3; i++) { await tap(title); steps.push(await seen(title, rows, line)); }
+        // The recent personas stand over an open list as well, in a line of their own.
+        const open = `true,${title === '페르소나'},−,true`;
+        expect(`${label}: ${title} folds to its line, then to its title, and opens whole`,
+            JSON.stringify(steps) === JSON.stringify([open, 'false,true,−,false', 'false,false,+,false', open]), steps);
+        await tap(title);
+        await tap(title);
+        expect(`${label}: ${title} folded to its title is stored so`, await setting(`${key}Open`) === false && await setting(`${key}Line`) === false);
+    }
+    await shot('titles');
+    const tall = () => page.evaluate(() => { const box = document.querySelector('#pm-quickbar-panel > .pm-scroll'); return { needs: box.scrollHeight, chips: box.querySelectorAll('.pm-quickbar-chips .pm-quickbar-chip').length }; });
+    const small = await tall();
+    // Shut and opened again, and drawn anew, the lines stay away.
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    await openPanel(page, { tools: false });
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('pm:changed')));
+    await page.waitForTimeout(200);
+    const again = await tall();
+    expect(`${label}: groups folded to their titles stay so when the panel opens again`, small.chips === 0 && again.chips === 0 && again.needs === small.needs, { small, again });
+    // 검색 opens the list for this panel, whatever is stored.
+    await page.locator('#pm-quickbar-panel .pm-quickbar-rostertop button', { hasText: /^검색$/ }).click();
+    await page.waitForTimeout(250);
+    expect(`${label}: 검색 opens a list folded to its title`, await page.locator('[data-pm-roster-list]').count() === 1 && await setting('quickRosterLine') === false);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    if (await page.locator('#pm-quickbar-panel').count()) await page.keyboard.press('Escape');
+    // With nothing for a line there is no step for it.
+    await change('p.names = {};');
+    await openPanel(page, { tools: false });
+    const empty = [];
+    for (let i = 0; i < 3; i++) { empty.push(await foldOf(page, '언어별 이름').getAttribute('aria-expanded')); await tap('언어별 이름'); }
+    expect(`${label}: a group without names opens and folds in one tap each`, empty.join() === 'false,true,false', empty);
+    expect(`${label}: 0.6.3 scenes raise no console or page errors`, errors.length === 0, errors);
+    await browser.close();
+}
+
 /* The rest of what 0.6.2 changed: on the screens, around chats and deletes, and with a readable personas.js */
 async function release062Screens(width, label) {
     const { browser, page, errors, record, active, described, change, openChat, kept } = await chatFixture(width);
@@ -8396,6 +8485,7 @@ const SCENES = [
     ...atBoth('062 screens', release062Screens),
     ...atBoth('062 events', release062Events),
     ['062 api', () => release062Api(411, 'phone')],
+    ...atBoth('063', release063),
 ];
 
 // One scene in this process; its result goes to the parent as the last line of stdout.

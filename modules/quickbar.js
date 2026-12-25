@@ -2450,33 +2450,40 @@ async function setLock(type, on, avatar = panelAvatar) {
 
 /* A folding group whose open state is a stored preference; the override lets a read-only root
    still fold, since folding changes no data. No save of its own: a save posts every extension's
-   settings, and the value rides along with the next one. */
-function foldState(key, group) {
-    let override = null;
-    const isOpen = s => override ?? !!s?.settings[key];
+   settings, and the value rides along with the next one.
+   With a lineKey the group folds in two steps: to one line of what it holds, then to its title alone. */
+function foldState(key, group, lineKey = null) {
+    let override = {};
+    const isOpen = s => override[key] ?? !!s?.settings[key];
+    const hasLine = s => !!lineKey && (override[lineKey] ?? !!s?.settings[lineKey]);
     return {
         isOpen,
-        reset() { override = null; },
+        // Whether the line stays while the group is folded.
+        hasLine,
+        reset() { override = {}; },
         // Open for this panel only; the stored preference is left alone.
-        show() { override = true; },
-        toggle() {
+        show() { override = { [key]: true }; },
+        // line: whether there is anything to put on the line now; without it the step is left out.
+        toggle(line = false) {
             const s = getState();
-            const next = !isOpen(s);
+            const next = isOpen(s) ? { [key]: false, ...(line ? { [lineKey]: true } : {}) }
+                : line && hasLine(s) ? { [lineKey]: false } : { [key]: true };
             if (rosterWritable(s)) {
-                writeSetting(key, next, { quiet: true });
-                override = null;
+                for (const [name, value] of Object.entries(next)) writeSetting(name, value, { quiet: true });
+                override = {};
             } else {
-                override = next;
+                override = { ...override, ...next };
             }
             if (!redrawGroup(group)) scheduleDraw();
         },
     };
 }
 
-const versionFold = foldState('quickVersionOpen', 'version');
-const namesFold = foldState('quickNamesOpen', 'names');
+const versionFold = foldState('quickVersionOpen', 'version', 'quickVersionLine');
+const namesFold = foldState('quickNamesOpen', 'names', 'quickNamesLine');
 const picksFold = foldState('quickPicksOpen', 'picks');
-const rosterFold = foldState('quickRosterOpen', 'roster');
+// Its line is that of the personas used last, at the panel's top (recentGroup).
+const rosterFold = foldState('quickRosterOpen', 'roster', 'quickRosterLine');
 
 /* One group or one row, redrawn in place: a fold, a version's [⋯] and a select-mode tick rebuild
    only their own group or row, unless a full draw is queued or held, or the persona changed
@@ -2559,11 +2566,12 @@ function markSelection(avatarId) {
 /* The head itself is the control: a button around the title pushed it out of line with the
    roster head's. The mark is + and −. Closed,
    the head says what is inside (summary). */
-function foldHead(title, open, onToggle, summary) {
+// line: folded, with its line still there. The mark says what the next tap does: − folds a step more, + opens.
+function foldHead(title, open, onToggle, summary, line = false) {
     const head = el('div', 'pm-quickbar-head pm-quickbar-foldhead');
     head.append(el('span', 'pm-quickbar-headlabel', title));
     if (!open && summary) head.append(el('span', 'pm-quickbar-foldsummary', summary));
-    head.append(foldMark('pm-quickbar-foldmark', open));
+    head.append(foldMark('pm-quickbar-foldmark', open || line));
     head.setAttribute('aria-expanded', open ? 'true' : 'false');
     // Its text changes with the fold (the summary), so a second tap is told by this name (dom.js isStrayTap).
     head.dataset.pmTap = title;
@@ -2571,19 +2579,19 @@ function foldHead(title, open, onToggle, summary) {
 }
 
 // Seen only: aria-expanded says it.
-function foldMark(className, open) {
-    const mark = el('span', className, open ? '−' : '+');
+function foldMark(className, folds) {
+    const mark = el('span', className, folds ? '−' : '+');
     mark.setAttribute('aria-hidden', 'true');
     return mark;
 }
 
 // The heading of a group with buttons at its right end: the word folds the group, its mark right after it.
-function headWithTools(title, open, summary, onToggle, tools) {
+function headWithTools(title, open, summary, onToggle, tools, line = false) {
     const head = el('div', 'pm-quickbar-head pm-quickbar-toolhead');
     const fold = el('span', 'pm-quickbar-toolfold');
     fold.append(el('span', 'pm-quickbar-headlabel', title));
     if (!open) fold.append(el('span', 'pm-quickbar-foldsummary', summary));
-    fold.append(foldMark('pm-quickbar-toolfoldmark', open));
+    fold.append(foldMark('pm-quickbar-toolfoldmark', open || line));
     fold.setAttribute('aria-expanded', open ? 'true' : 'false');
     fold.dataset.pmTap = title;
     const right = el('div', 'pm-quickbar-headtools');
@@ -2617,6 +2625,7 @@ function versionGroup(s, writable) {
     const open = versionFold.isOpen(s);
     const list = s.persona.versions;
     const count = list.length;
+    const lined = !open && !!count && versionFold.hasLine(s);
     const character = characterKey(freshContext());
     /* In the heading's own line, which is as tall without them: as rows of their own over the versions they pushed the
        choices below down from under the finger that had just changed one. */
@@ -2627,11 +2636,11 @@ function versionGroup(s, writable) {
         btn.dataset.pmAct = name;
         return btn;
     });
-    box.append(headWithTools(STRINGS.quick.headVersion, open, count ? STRINGS.quick.foldCount(count) : STRINGS.common.none, () => versionFold.toggle(), tools));
+    box.append(headWithTools(STRINGS.quick.headVersion, open, count ? STRINGS.quick.foldCount(count) : STRINGS.common.none, () => versionFold.toggle(!!count), tools, lined));
     /* Folded: the versions on one line, a tap applying one, so the most used action needs no
        unfolding. The rows, with their tools and the save row, are the unfolded group. */
     if (!open) {
-        if (!count) return box;
+        if (!lined) return box;
         const line = el('div', 'pm-quickbar-chips pm-quickbar-vchips');
         for (const version of list) {
             // Filled only while the combination in use is this version's: once a choice moved
@@ -2888,10 +2897,24 @@ function namesGroup(s, writable) {
     const summary = listed.length
         ? STRINGS.quick.foldCount(listed.length) + (s.settings.autoLocalName ? STRINGS.common.dotSeparator + STRINGS.quick.foldAuto : '')
         : STRINGS.common.none;
-    box.append(foldHead(STRINGS.quick.headNames, open, () => namesFold.toggle(), summary));
-    if (!open) return box;
+    const lined = !open && !!listed.length && namesFold.hasLine(s);
+    box.append(foldHead(STRINGS.quick.headNames, open, () => namesFold.toggle(!!listed.length), summary, lined));
     // Trimmed like the registered names it is compared with.
     const current = String(freshContext()?.powerUserSettings?.personas?.[s.avatar] ?? '').trim();
+    // Folded like the versions: the names on one line, a tap applying one. A name two languages share stands once.
+    if (!open) {
+        if (!lined) return box;
+        const line = el('div', 'pm-quickbar-chips pm-quickbar-nchips');
+        for (const name of new Set(listed.map(entry => entry.name))) {
+            const langs = listed.filter(entry => entry.name === name).map(entry => entry.lang);
+            const chip = chipButton(name, name === current, () => applyLocalName(langs[0], name), writable);
+            chip.title = `${langs.map(lang => STRINGS.common.languageNames[lang] ?? lang).join(', ')}: ${name}`;
+            chip.setAttribute('aria-label', chip.title);
+            line.append(chip);
+        }
+        box.append(line);
+        return box;
+    }
     if (!listed.length) {
         box.append(el('div', 'pm-quickbar-note', STRINGS.quick.noLocalNames));
         box.append(rowOf(STRINGS.quick.localNamesElsewhere, () => {
@@ -3520,9 +3543,12 @@ function personaTile(ctx, entry, s, named) {
 // a scroll down the whole list. A tap switches, as on a row.
 const RECENT_SHOWN = 12;
 
+const usedBefore = (ctx, s) => Object.entries(personaNames(ctx)).filter(([avatar]) => avatar !== s.avatar && Object.hasOwn(s.root.lastUsed, avatar));
+
 function recentGroup(ctx, s) {
-    const listed = Object.entries(personaNames(ctx)).filter(([avatar]) => avatar !== s.avatar && Object.hasOwn(s.root.lastUsed, avatar));
-    if (!listed.length) return null;
+    const listed = usedBefore(ctx, s);
+    // Gone with the list's second fold.
+    if (!listed.length || !(rosterFold.isOpen(s) || rosterFold.hasLine(s))) return null;
     const box = el('div', 'pm-quickbar-group');
     box.setAttribute('role', 'group');
     box.setAttribute('aria-label', STRINGS.quick.recentAria);
@@ -3765,6 +3791,8 @@ function rosterGroup(ctx, s, writable) {
 
     const box = el('div', 'pm-quickbar-group');
     const open = rosterFold.isOpen(s);
+    const recent = usedBefore(ctx, s).length > 0;
+    const lined = !open && recent && rosterFold.hasLine(s);
     /* The heading line carries what the list is used with every time: search, and [⋯] for the
        rest (sort, view, select, group assignment), which sat above the list at all times. It stays at
        the top while the list scrolls under it (style.css). */
@@ -3776,9 +3804,9 @@ function rosterGroup(ctx, s, writable) {
         if (open && headStuck(scroll)) { scroll.scrollTop = 0; return; }
         // Folding ends what runs on the list, as shutting [⋯] does.
         if (open) leaveRosterModes();
-        else raiseRoster = true;
-        rosterFold.toggle();
-    }, [searchToggleButton(), rosterToolsButton(toolsShown)]));
+        else if (!lined) raiseRoster = true;
+        rosterFold.toggle(recent);
+    }, [searchToggleButton(), rosterToolsButton(toolsShown)], lined));
     box.append(top);
     if (!open) return box;
     if (toolsShown) {
@@ -3881,9 +3909,10 @@ function drawPanel() {
     const listTop = () => panel.querySelector('[data-pm-roster-list]')?.getBoundingClientRect().top;
     // For a persona tapped in the list alone: from the top of the panel, its own buttons stay in view.
     const listAt = switched && scrollTop && Date.now() - listTapAt < LIST_TAP_MS ? listTop() : undefined;
-    const GROUP_CHIPS = '.pm-quickbar-chips:not(.pm-quickbar-vchips, .pm-quickbar-recent, .pm-filter-chips)';
+    const GROUP_CHIPS = '.pm-quickbar-chips:not(.pm-quickbar-vchips, .pm-quickbar-nchips, .pm-quickbar-recent, .pm-filter-chips)';
     const chipsLeft = panel.querySelector(GROUP_CHIPS)?.scrollLeft ?? 0;
     const versionsLeft = panel.querySelector('.pm-quickbar-vchips')?.scrollLeft ?? 0;
+    const namesLeft = panel.querySelector('.pm-quickbar-nchips')?.scrollLeft ?? 0;
     const recentLeft = switched ? 0 : (panel.querySelector('.pm-quickbar-recent')?.scrollLeft ?? 0);
     // Typed text too: a tap on Add blurs the field, and the released redraw can rebuild it empty
     // before the click submits it.
@@ -3948,6 +3977,8 @@ function drawPanel() {
     if (chips) chips.scrollLeft = chipsLeft;
     const versionLine = panel.querySelector('.pm-quickbar-vchips');
     if (versionLine && versionsLeft) versionLine.scrollLeft = versionsLeft;
+    const nameLine = panel.querySelector('.pm-quickbar-nchips');
+    if (nameLine && namesLeft) nameLine.scrollLeft = namesLeft;
     // Not after a switch: the line begins anew with the persona left.
     const recent = panel.querySelector('.pm-quickbar-recent');
     if (recent && recentLeft) recent.scrollLeft = recentLeft;

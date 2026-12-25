@@ -80,6 +80,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
     // The quick panel's item selects and its persona list, open until the user folds them.
     quickPicksOpen: true,
     quickRosterOpen: true,
+    // What stays of a folded group, on one line, until it is folded once more (quickbar.js foldState).
+    quickVersionLine: true,
+    quickNamesLine: true,
+    quickRosterLine: true,
     // The quick panel's parts, each hidden from the drawer (quickbar-pure.js QUICK_GROUP_KEYS,
     // QUICK_FOOT_KEYS). 관리 시작 and [관리자] have no switch: they always show.
     quickShowCurrent: true,
