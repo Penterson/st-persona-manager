@@ -1,25 +1,26 @@
 // Entry point. Wires events and exposes a destroy hook.
 import { MODULE_NAME } from './modules/store.js';
-import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced, putOnMatchingVersion, onWritten } from './modules/state.js';
-import { freshContext, saveSettings } from './modules/ctx.js';
+import { initPrecise, refresh, refreshAssets, getState, resetState, autoAbsorbAnnounced, putOnMatchingVersion, onWritten, writableRecord, logFor } from './modules/state.js';
+import { freshContext, saveSettings, noteChatEvent, doubtChat } from './modules/ctx.js';
 import {
     resolveFolderKey, renderInElement, registerAssetMacros, unregisterAssetMacros,
     listAssets, assetLookup, lookupLabel, resetAssetProbes, assetNameFromPath, assetClass,
 } from './modules/assets.js';
 import {
-    mountQuickbar, unmountQuickbar, notify, personaImageChanged, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, followChatRename, runVersionCommand, rememberChatCombo,
-    runChoiceCommand, forgetPersona,
+    mountQuickbar, unmountQuickbar, notify, personaImageChanged, scheduleAutoName, uiSwitchRunning, applyLinkedVersion, chatIsAnother, noteChatTold, noteLastWritten, followChatRename, runVersionCommand, rememberChatCombo,
+    runChoiceCommand, forgetPersona, finishLateDelete, notePersonaArrived, noteDeleteTold,
 } from './modules/quickbar.js';
 import { STRINGS } from './modules/strings.js';
-import { mountManager, unmountManager, followDuplicate } from './modules/manager.js';
+import { mountManager, unmountManager, followDuplicate, settingsSent } from './modules/manager.js';
 import { mountSettings, unmountSettings } from './modules/settings-ui.js';
 import { installGestureTracking, resetGestureTracking, debounced, pressedWithin } from './modules/dom.js';
 import { syncGreetingInContext } from './modules/greeting.js';
 import {
     renameCharacterLinks, forgetCharacterLinks, registerVersionCommand, unregisterVersionCommand, registerChoiceCommand, namedAmong,
 } from './modules/version-link.js';
+import { changeInUndo, keepOwnName } from './modules/manager-pure.js';
 import { lockSignature } from './modules/persona-lock.js';
-import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing } from './modules/avatar-cycle.js';
+import { pictureForMessage, keepChatKey, keptChatKey, cycleAwaitsListing, CHAT_METADATA_KEY } from './modules/avatar-cycle.js';
 
 const listeners = [];
 let chatObserver = null;
@@ -51,8 +52,8 @@ function needsHold(avatar) {
    SillyTavern awaits each listener in turn (EventEmitter.emit), so a handler still waiting on the
    network held up SillyTavern and every extension after this one (a persona switch waited up to
    10 s for the asset listing). A listener now holds SillyTavern for at most holdMs; the rest of
-   the handler runs on its own, failures logged. first: ahead of the listeners already there. */
-function on(typeName, fn, holdMs = 0, first = false) {
+   the handler runs on its own, failures logged. place: 'makeFirst' or 'makeLast' among the listeners already there. */
+function on(typeName, fn, holdMs = 0, place = 'on') {
     const ctx = freshContext();
     const type = ctx?.event_types?.[typeName];
     if (!type) { console.warn(`[${MODULE_NAME}] event ${typeName} is unavailable on this build`); return; }
@@ -67,7 +68,7 @@ function on(typeName, fn, holdMs = 0, first = false) {
         const limit = new Promise(resolve => { timer = setTimeout(resolve, holdMs); });
         return Promise.race([settled, limit]).finally(() => clearTimeout(timer));
     };
-    if (first && typeof ctx.eventSource.makeFirst === 'function') ctx.eventSource.makeFirst(type, listener);
+    if (typeof ctx.eventSource[place] === 'function') ctx.eventSource[place](type, listener);
     else ctx.eventSource.on(type, listener);
     listeners.push([type, listener]);
 }
@@ -138,6 +139,8 @@ function renderAll() {
    is the one already kept for the persona in use, and the saves are debounced. */
 // The swap of the message being sent, settled once it is drawn (settleMessageAvatar).
 let pendingSwap = null;
+// Where each persona's shuffle stands, for this page.
+const rounds = new Map();
 
 function cycleMessageAvatar(messageIndex) {
     pendingSwap = null;
@@ -152,14 +155,11 @@ function cycleMessageAvatar(messageIndex) {
     // SillyTavern's stamp stays for this one message.
     if (cycleAwaitsListing(s.persona.avatarCycle, s.assetsListed)) return;
     const chosen = pictureForMessage(s.persona.avatarCycle, {
-        paths: s.assetPaths, ownUrl, chatMetadata: ctx.chatMetadata, avatar: s.avatar,
+        paths: s.assetPaths, ownUrl, chatMetadata: ctx.chatMetadata, avatar: s.avatar, round: rounds.get(s.avatar),
     });
     if (!chosen) return;
     message.force_avatar = chosen.url;
-    if (chosen.deck) {
-        s.persona.avatarCycle = { ...s.persona.avatarCycle, ...chosen.deck };
-        saveSettings();
-    }
+    if (chosen.round) rounds.set(s.avatar, chosen.round);
     if (chosen.chatKey !== undefined) keepChatKey(ctx.chatMetadata, s.avatar, chosen.chatKey);
     pendingSwap = { index, url: chosen.url, stamp: ownUrl, avatar: s.avatar, chatKey: chosen.chatKey, chatId: ctx.chatId };
 }
@@ -327,8 +327,10 @@ function syncGreeting() {
 const greetingSync = debounced(() => syncGreeting(), 120);
 
 /* The version linked to the opened chat's character (quickbar.js). After a pause: SillyTavern switches to
-   the persona locked to the chat on the same event, and the link is that persona's. */
+   the persona locked to the chat on the same event, and the link is that persona's. Behind a chat opened the pause
+   begins once every extension is through with it, or after a while where one never is. */
 const linkSync = debounced(() => applyLinkedVersion(), 250);
+const CHAT_HELD_MS = 3000;
 
 // The chat took a name no persona event tells of (quickbar.js runSwitch).
 const onChatName = () => greetingSync.schedule();
@@ -336,8 +338,7 @@ const onChatName = () => greetingSync.schedule();
 /* A persona picture changed by SillyTavern itself: which picture the avatar file holds is no longer
    known, so the next version writes its own again. */
 function forgetWrittenPicture(avatar) {
-    const root = getState()?.root;
-    const persona = root && !root.readOnly && avatar ? root.personas?.[avatar] : null;
+    const persona = writableRecord(avatar);
     if (!persona?.avatarWritten) return;
     persona.avatarWritten = null;
     saveSettings();
@@ -356,10 +357,32 @@ function forgetPictures() {
    persona: it came with the old versions, and the old default one replaced its text. The mark says the delete
    was seen, as a record that came with imported settings waits for its persona too. */
 function markDeleted(avatar) {
-    const root = getState()?.root;
-    const persona = root && !root.readOnly && avatar ? root.personas?.[avatar] : null;
+    const persona = writableRecord(avatar);
     if (!persona) return;
     persona.deletedAt = Date.now();
+    // Its picture file went with it: restored, the persona comes back with another one.
+    persona.avatarWritten = null;
+    saveSettings();
+}
+
+/* A new name given by hand, here or in SillyTavern, is that of the language whose name it had: with the former one kept
+   there, the automatic rule put it back with the next reply. A name registered already is that rule's own rename, or a
+   choice among them, and the one left behind is kept for its own language. */
+function followRename({ avatarId, oldName, newName } = {}) {
+    const root = getState()?.root;
+    const persona = root && !root.readOnly ? root.personas?.[avatarId] : null;
+    const names = persona?.names ?? {};
+    const [from, to] = [oldName, newName].map(name => String(name ?? '').trim());
+    const languagesOf = name => Object.keys(names).filter(lang => String(names[lang]).trim() === name);
+    if (!from || !to) return;
+    const was = languagesOf(from);
+    if (languagesOf(to).length) {
+        const own = was.length ? null : keepOwnName(persona, from);
+        if (own) logFor(avatarId, 'name-local', `${STRINGS.common.languageNames[own] ?? own}: ${from}`);
+        return;
+    }
+    if (!was.length) return;
+    for (const lang of was) names[lang] = to;
     saveSettings();
 }
 
@@ -473,13 +496,15 @@ async function init() {
         refresh();
         const avatar = getState()?.avatar ?? null;
         const moved = avatar !== lastAvatar;
-        // Before the pass below: what SillyTavern holds for a persona just put on is not being typed.
-        if (moved) putOnMatchingVersion();
+        // Before the pass below: what SillyTavern holds for a persona just put on, or for one just made anew
+        // from its character, is not being typed.
+        if (moved || origin === 'created') putOnMatchingVersion();
         absorbIfDiverged();
         // SillyTavern before 1.17 tells of a switch in no other way.
         if (moved || origin !== 'settings') { greetingSync.schedule(); linkSync.schedule(); }
         unmarkRestored();
         if (moved) {
+            if (lastAvatar !== null) notePersonaArrived();
             lastAvatar = avatar;
             // The persona switched to inside an open chat has its own name in the chat's language.
             scheduleAutoName();
@@ -513,9 +538,12 @@ async function init() {
     /* Subscribed before the awaits: SillyTavern no longer waits for this handler (see on), so a
        chat it opens while the listing below is in flight must already reach these. */
     on('PERSONA_CHANGED', onPersona, EVENT_HOLD_MS);
-    on('SETTINGS_UPDATED', () => onPersona('settings'));
+    on('SETTINGS_UPDATED', () => { settingsSent(); return onPersona('settings'); });
     on('PERSONA_UPDATED', onPersona, EVENT_HOLD_MS);
-    on('PERSONA_RENAMED', onPersona, EVENT_HOLD_MS);
+    on('PERSONA_RENAMED', async renamed => {
+        followRename(renamed);
+        await onPersona();
+    }, EVENT_HOLD_MS);
     on('PERSONA_CREATED', async created => {
         if (getState()?.root?.personas?.[created?.avatarId]?.deletedAt) {
             forgetPersona(created.avatarId);
@@ -524,10 +552,11 @@ async function init() {
         // A character turned into a persona again overwrites the picture of the one it made before.
         forgetWrittenPicture(created?.avatarId);
         followDuplicate(created);
-        await onPersona();
+        await onPersona('created');
     }, EVENT_HOLD_MS);
     on('PERSONA_DELETED', async gone => {
-        markDeleted(gone?.avatarId);
+        noteDeleteTold();
+        if (!finishLateDelete(gone?.avatarId)) markDeleted(gone?.avatarId);
         await onPersona();
     }, EVENT_HOLD_MS);
     // Newer builds only. Without it the next SETTINGS_UPDATED shows a character or default lock.
@@ -536,15 +565,26 @@ async function init() {
         // Outside any render loop, so failed listings (cached as empty) are retried here.
         folders.clear();
         mendGreeting = true;
-        await onPersona();
+        const through = onPersona();
+        noteChatTold();
+        // SillyTavern waits for this listener and has put on the chat's persona by now: a message sent as a chat begins
+        // (from its home screen) goes out with the version. One used before waits (linkSync): on the way to a new chat,
+        // or to one of its recent list, SillyTavern opens the character's last one, whose persona and version are not
+        // for the chat meant. So does one that may only have been renamed, for the event that says so.
+        const { chat, chatMetadata } = freshContext();
+        if (chatIsAnother() && !chat.some(message => message?.is_user) && !chatMetadata[CHAT_METADATA_KEY]) applyLinkedVersion();
+        linkSync.schedule(CHAT_HELD_MS);
+        await through;
         // Our own folder too: onPersona refetches only when the persona changed.
         if (getState()?.assetError) await refreshAssets();
         renderAll();
         onChatText();
     }, EVENT_HOLD_MS);
+    on('CHAT_CHANGED', () => linkSync.schedule(), 0, 'makeLast');
     on('CHARACTER_RENAMED', (before, after) => {
         const root = getState()?.root;
         if (root && !root.readOnly && renameCharacterLinks(root, before, after)) saveSettings();
+        changeInUndo(held => renameCharacterLinks(held, before, after));
         followChatRename('character', before, after);
     });
     // Newer builds only. It comes once the renamed chat is loaded again, with file names.
@@ -553,8 +593,14 @@ async function init() {
     }
     on('CHARACTER_DELETED', deleted => {
         const root = getState()?.root;
-        if (root && !root.readOnly && forgetCharacterLinks(root, deleted?.character?.avatar)) saveSettings();
+        const key = deleted?.character?.avatar;
+        if (root && !root.readOnly && forgetCharacterLinks(root, key)) saveSettings();
+        changeInUndo(held => forgetCharacterLinks(held, key));
     });
+    // A script that opens a chat and asks for a reply (/go, then /trigger) is faster than the wait. SillyTavern counts a
+    // prompt's tokens by a run without a reply too (dryRun).
+    on('GENERATION_STARTED', (type, options, dryRun) => (dryRun ? undefined : linkSync.flush()), EVENT_HOLD_MS);
+    for (const event of ['CHAT_CHANGED', 'MESSAGE_SENT', 'MESSAGE_RECEIVED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_DELETED']) on(event, () => { noteChatEvent(event); noteLastWritten(); });
     on('MESSAGE_SENT', i => cycleMessageAvatar(i));
     on('USER_MESSAGE_RENDERED', i => { settleMessageAvatar(i); renderOne(i); });
     on('CHARACTER_MESSAGE_RENDERED', i => { renderOne(i); onChatText(); });
@@ -571,6 +617,8 @@ async function init() {
     document.addEventListener('pm:chat-name', onChatName);
     document.addEventListener('change', onPicturePicked, true);
     document.addEventListener('reset', onPictureSent, true);
+    document.addEventListener('visibilitychange', doubtChat);
+    window.addEventListener('focus', doubtChat);
     document.addEventListener('pm:changed', restyleImages);
 
     await initPrecise();
@@ -604,6 +652,8 @@ function destroy() {
     document.removeEventListener('pm:chat-name', onChatName);
     document.removeEventListener('change', onPicturePicked, true);
     document.removeEventListener('reset', onPictureSent, true);
+    document.removeEventListener('visibilitychange', doubtChat);
+    window.removeEventListener('focus', doubtChat);
     document.removeEventListener('pm:changed', restyleImages);
     unmountQuickbar();
     unmountManager();
@@ -618,6 +668,7 @@ function destroy() {
     listeners.length = 0;
     folders.clear();
     emptyFolders.clear();
+    rounds.clear();
     greetingSync.cancel();
     linkSync.cancel();
     onWritten(null);
@@ -643,7 +694,7 @@ function boot() {
     globalThis.__personaManagerDestroy = destroy;
     // Through on() so destroy() can remove it. First: Quick Reply runs its startup scripts on the same event,
     // and one with /pm-version in it was refused whole, as the command came after.
-    if (freshContext()?.event_types?.APP_READY) on('APP_READY', init, 0, true);
+    if (freshContext()?.event_types?.APP_READY) on('APP_READY', init, 0, 'makeFirst');
     else init().catch(logFailure('init'));
 }
 

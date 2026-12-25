@@ -115,6 +115,26 @@ test('nextVersionName offers the lowest free 버전 N', () => {
     assert.equal(nextVersionName({ versions: [{ name: '버전 1' }, { name: '버전 2' }, { name: '버전 3' }] }), '버전 4');
 });
 
+test('nextVersionName offers the choices changed off the version on, unless they say nothing', () => {
+    const persona = picks => ({
+        sections: [{ id: 'a' }, { id: 'b' }],
+        variants: { a: [{ id: 'a1', label: '평상복' }, { id: 'a2', label: '운동복' }], b: [{ id: 'b1', label: '기본' }, { id: 'b2', label: '취중' }] },
+        versions: [{ id: 'v', name: '평소', picks: { a: 'a1', b: 'b1' } }], activeVersionId: 'v', activePicks: picks,
+    });
+    assert.equal(nextVersionName(persona({ a: 'a2', b: 'b1' })), '운동복');
+    assert.equal(nextVersionName(persona({ a: 'a2', b: 'b2' })), '운동복 · 취중');
+    // Nothing changed, no version on, or a change back to 기본: a number.
+    assert.equal(nextVersionName(persona({ a: 'a1', b: 'b1' })), '버전 1');
+    assert.equal(nextVersionName({ ...persona({ a: 'a2', b: 'b1' }), activeVersionId: null }), '버전 1');
+    const back = persona({ a: 'a1', b: 'b1' });
+    back.versions[0].picks.b = 'b2';
+    assert.equal(nextVersionName(back), '버전 1');
+    // Taken already.
+    const again = persona({ a: 'a2', b: 'b1' });
+    again.versions.push({ id: 'w', name: '운동복', picks: {} });
+    assert.equal(nextVersionName(again), '버전 1');
+});
+
 test('nextVersionName skips versions whose name is not a string', () => {
     const persona = { versions: [{ name: 1 }, { name: null }, {}, null, { name: '버전 1' }] };
     assert.equal(nextVersionName(persona), '버전 2');

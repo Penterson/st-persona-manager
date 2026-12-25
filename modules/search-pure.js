@@ -86,10 +86,11 @@ function mixedPatterns(qn) {
         const vowel = Math.floor(((last - SYL_FIRST) % 588) / 28);
         return [[...slots, { open: [vowel, ...(VOWELS_AFTER[vowel] ?? [])].map(to => last + (to - vowel) * 28) }]];
     }
-    const patterns = [[...slots, { eq: String.fromCharCode(last - jong + split[0]) }, { cho: split[1] }]];
-    const grown = finalsAfter(jong);
-    if (grown.length) patterns.push([...slots, { one: grown.map(to => String.fromCharCode(last - jong + to)) }]);
-    return patterns;
+    return [
+        [...slots, { eq: String.fromCharCode(last - jong + split[0]) }, { cho: split[1] }],
+        // As typed too: after an initial (ㅊ서준) the query stands nowhere in the text as it is.
+        [...slots, { one: [jong, ...finalsAfter(jong)].map(to => String.fromCharCode(last - jong + to)) }],
+    ];
 }
 
 function fits(slot, have) {
@@ -100,11 +101,17 @@ function fits(slot, have) {
     return code >= SYL_FIRST && code <= SYL_LAST && slot.open.includes(code - ((code - SYL_FIRST) % 28));
 }
 
-// Where a list of slots first fits the text, or -1.
+// Where a list of slots first fits the text, or -1. The browser's own search finds the places of a character
+// taken as typed; tried at every letter, the descriptions of a long list held up each keystroke.
 function placeOf(t, slots) {
-    outer: for (let i = 0; i + slots.length <= t.length; i++) {
-        for (let k = 0; k < slots.length; k++) if (!fits(slots[k], t[i + k])) continue outer;
-        return i;
+    const typed = slots.findIndex(slot => slot.eq !== undefined);
+    for (let i = 0; i + slots.length <= t.length; i++) {
+        if (typed !== -1) {
+            const at = t.indexOf(slots[typed].eq, i + typed);
+            if (at === -1) return -1;
+            i = at - typed;
+        }
+        if (i + slots.length <= t.length && slots.every((slot, k) => fits(slot, t[i + k]))) return i;
     }
     return -1;
 }
@@ -180,7 +187,7 @@ function chosungOf(p) {
     return p.tc;
 }
 
-// The position table, needed only by highlights (names, never bodies); built from p.t,
+// The position table, needed only by highlights and a description's excerpt; built from p.t,
 // so the two cannot describe different strings.
 function mapOf(p) {
     if (p.map === null) p.map = buildMap(p.src, p.t);
@@ -321,7 +328,8 @@ export function textContains(text, term) {
     const q = prepQuery(term);
     if (!q.qn) return false;
     if (p.t.includes(q.qn)) return true;
-    if (q.mixed && mixedHit(p.t, q.mixed)) return true;
+    // A query with a syllable in it is matched place by place only: 김ㅊ read as ㄱㅊ stands in most prose.
+    if (q.mixed) return !!mixedHit(p.t, q.mixed);
     return JAMO_RE.test(q.qn) && chosungOf(p).includes(q.qc);
 }
 
@@ -361,7 +369,8 @@ export function excerptOf(text, query) {
     const to = Math.min(src.length, end + 1 + EXCERPT_AFTER);
     // A cut through a surrogate pair would leave half a character.
     const piece = src.slice(from, to).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '').replace(/\s+/g, ' ').trim();
-    return `${from > 0 ? '…' : ''}${piece}${to < src.length ? '…' : ''}`;
+    // The end of the sentence before says nothing: '…. 다음 문장'.
+    return `${from > 0 ? '…' : ''}${from > 0 ? piece.replace(/^[.,!?…]+ /, '') : piece}${to < src.length ? '…' : ''}`;
 }
 
 /* Language detection */
@@ -406,10 +415,13 @@ const FULL_AT = Object.freeze({ user: 30, reply: 40, greeting: 60, card: 80, nam
 const MIN_EVIDENCE = 1;
 
 // Only tag shapes go (a letter right after < or </): a bare <[^>]*> would also eat
-// prose between a "<3" and a later "->".
+// prose between a "<3" and a later "->". With all that is in them go the blocks nobody reads: comments, styles, and the
+// model's thinking, in English before a Korean reply and hidden by a regex script, also where a stop cut it off.
 export function stripMarkup(text) {
     return String(text ?? '')
         .replace(/\{\{[^{}]*\}\}/g, ' ')
+        .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+        .replace(/<(think(?:ing)?|reasoning|style|script)\b[^<>]*>[\s\S]*?(?:<\/\1>|$)/gi, ' ')
         .replace(/<\/?[a-z][^<>]*>/gi, ' ')
         .replace(/https?:\/\/\S+/g, ' ')
         .replace(/```[\s\S]*?```/g, ' ');
@@ -468,10 +480,10 @@ const weightedLetters = ({ hangul, kana, han, latin }) => (hangul + kana + han) 
 
 /* ko/ja/zh/en from scriptCounts, or null, weighing CJK characters as three Latin letters: raw
    counts let a few Latin names outvote a Korean sentence. Kana at a twentieth of the letters
-   means Japanese, which is mostly kanji. */
+   means Japanese, which is mostly kanji, but not in a Korean text with some Japanese words in it. */
 function languageOf({ hangul, kana, han, latin, letters }) {
     if (!letters) return null;
-    if (kana > 0 && kana * 20 >= letters) return 'ja';
+    if (kana > 0 && kana * 20 >= letters && kana + han >= hangul) return 'ja';
     const ko = hangul * CJK_LETTER_WEIGHT;
     const zh = han * CJK_LETTER_WEIGHT;
     if (hangul > 0 && ko >= zh && ko >= latin) return 'ko';
@@ -481,7 +493,7 @@ function languageOf({ hangul, kana, han, latin, letters }) {
 }
 
 /* sources: { user, reply, greeting, card, name, persona }, each a string or array; a
-   missing one does not vote. Returns { lang, scores }, lang null on thin evidence. */
+   missing one does not vote. Returns the language, null on thin evidence. */
 export function contextLanguage(sources = {}) {
     const scores = {};
     for (const [key, weight] of Object.entries(LANGUAGE_WEIGHTS)) {

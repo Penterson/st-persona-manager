@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { latestHistoryVariant, firstSnapshotIndex, shortTime } from '../modules/manager-pure.js';
+import { latestHistoryVariant, newestKept, shortTime } from '../modules/manager-pure.js';
 import { STRINGS } from '../modules/strings.js';
 
 const persona = history => ({
@@ -42,11 +42,11 @@ test('latestHistoryVariant: the history of a deleted choice is not counted', () 
     assert.equal(latestHistoryVariant(persona({ gone: [{ at: 900, text: 'x' }] })), null);
 });
 
-test('firstSnapshotIndex: the storage index of the newest snapshot, null without one', () => {
+test('newestKept: the newest snapshot itself, null without one', () => {
     const p = persona({ a: [{ at: 100, text: 'x' }, { at: 300, text: 'y' }, { at: 500, text: 'z' }] });
-    assert.equal(firstSnapshotIndex(p, 'a'), 2);
-    assert.equal(firstSnapshotIndex(p, 'b'), null);
-    assert.equal(firstSnapshotIndex(p, 'gone'), null);
+    assert.equal(newestKept(p, 'a'), p.history.a[2]);
+    assert.equal(newestKept(p, 'b'), null);
+    assert.equal(newestKept(p, 'gone'), null);
 });
 
 test('shortTime: month, day, hour and minute within the same year, no seconds', () => {
@@ -120,8 +120,7 @@ test('manager.js: absorbing an outside edit asks about working copies before it 
     assert.match(bodyOf('revertOutsideTarget'), /outside: 'keep', force: true/);
 });
 
-test('manager.js: the old locale time is gone and the save button leads the versions tab', () => {
-    assert.equal(manager.includes('formatTime'), false);
+test('manager.js: the save button leads the versions tab', () => {
     const tab = bodyOf('versionsTab');
     assert.ok(tab.indexOf('saveCurrentAsVersion') < tab.indexOf('reviseOpen'));
     assert.ok(tab.indexOf('reviseOpen') < tab.indexOf('fillVersionList'));

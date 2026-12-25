@@ -1,6 +1,6 @@
 // Pure logic behind the quick panel; the DOM half is quickbar.js.
-import { findVersion } from './store.js';
-import { applyVersionPicks } from './manager-pure.js';
+import { findVersion, liveVariant } from './store.js';
+import { applyVersionPicks, blankChoice } from './manager-pure.js';
 import { livingLabels, filterByLabel, sortEntries } from './roster.js';
 import { STRINGS } from './strings.js';
 import { chatSources, contextLanguage } from './search-pure.js';
@@ -307,7 +307,7 @@ export function rememberCombo(avatar, persona) {
     lastCombo = {
         avatar,
         versionId: persona.activeVersionId ?? null,
-        picks: { ...(persona.activePicks ?? {}) },
+        picks: comboToKeep(persona).picks,
         label: describeSelection(persona),
     };
     return lastCombo;
@@ -347,6 +347,30 @@ export function comboIsVersion(persona, combo) {
     return !!version && picksEqual(version.picks, combo.picks, livingSections(persona));
 }
 
+/* In a kept combination, the pick of an item left out of the prompt then. By its id, the 미사용 choice brought back
+   whatever was written into it since. */
+export const LEFT_OUT = '-';
+
+// The same marks as choices to put on: the item's 미사용, made where it has none now.
+export function withLeftOut(persona, combo, makeIdFn, now) {
+    const picks = { ...combo?.picks };
+    for (const id of livingSections(persona)) {
+        if (picks[id] === LEFT_OUT) picks[id] = blankChoice(persona, id, STRINGS.manager.blankChoiceName, makeIdFn, now)?.id;
+    }
+    return { ...combo, picks };
+}
+
+// The combination on, as it is kept.
+export function comboToKeep(persona) {
+    const picks = { ...persona?.activePicks };
+    for (const id of livingSections(persona)) if (isUnused(liveVariant(persona, { id }))) picks[id] = LEFT_OUT;
+    return { picks, versionId: persona?.activeVersionId ?? null, saved: selectionSaved(persona) };
+}
+
+// An item's 미사용 choice. Any other without a text (기본) is only yet to be written, and keeps its id.
+const isUnused = variant => variant?.label === STRINGS.manager.blankChoiceName && !String(variant.text ?? '').trim();
+const leftOutChoice = (persona, sectionId) => (persona?.variants?.[sectionId] ?? []).find(isUnused)?.id ?? null;
+
 /* A kept combination as it stands for the persona now. A version kept as it stood (saved) is what the
    version holds now: put back by its old choices, a version changed since came back marked modified, and
    after a split by title with another version's text in it. An item added since takes the choice its
@@ -359,6 +383,8 @@ export function completeCombo(persona, combo) {
     if (!version && !living.some(id => combo?.picks?.[id])) return null;
     const picks = { ...combo.picks };
     for (const id of living) {
+        // Without a 미사용 choice to name, the mark stays (withLeftOut makes one).
+        if (picks[id] === LEFT_OUT) picks[id] = leftOutChoice(persona, id) ?? LEFT_OUT;
         if (picks[id]) continue;
         const pick = [version?.picks?.[id], persona.activePicks?.[id]].find(choice => pickApplicable(persona, id, choice));
         if (pick) picks[id] = pick;
@@ -377,19 +403,33 @@ export function comboApplicable(persona, combo) {
    accepts it, false (and the picks as they were) when it does not, 'gone' with nothing touched
    when a pick names a choice deleted since, or every item it names is gone. Picks of deleted
    items are carried as they are, as in versionApplicable. Used up either way, unless refused. */
-export function restoreCombo(persona, combo, write) {
-    const whole = comboApplicable(persona, combo) ? completeCombo(persona, combo) : null;
+export function restoreCombo(persona, combo, write, makeIdFn) {
+    const kept = withLeftOut(persona, combo, makeIdFn, Date.now());
+    const whole = comboApplicable(persona, kept) ? completeCombo(persona, kept) : null;
     const result = whole ? applyVersionPicks(persona, { id: whole.versionId, picks: whole.picks }, write) : 'gone';
     if (result && combo === lastCombo) lastCombo = null;
     return result;
 }
 
-// The name offered for a new version: the lowest '버전 N' no version of the persona carries.
+// The choices changed off the version on, by name: what a new version is mostly saved for. '' for more than three, or
+// where a name says nothing (기본, 미사용).
+function changedChoices(persona) {
+    const version = modifiedVersion(persona);
+    const changed = version ? livingSections(persona).filter(id => persona.activePicks?.[id] !== version.picks?.[id]) : [];
+    const names = changed.map(id => (persona.variants?.[id] ?? []).find(variant => variant?.id === persona.activePicks?.[id])?.label?.trim())
+        .filter(name => name && name !== STRINGS.manager.defaultChoiceLabel && name !== STRINGS.manager.blankChoiceName);
+    const name = names.join(STRINGS.common.dotSeparator);
+    return names.length === changed.length && names.length <= 3 && name.length <= 30 ? name : '';
+}
+
+// The name offered for a new version: what was changed, else the lowest '버전 N' no version of the persona carries.
 export function nextVersionName(persona) {
     const taken = new Set();
     for (const version of Array.isArray(persona?.versions) ? persona.versions : []) {
         if (typeof version?.name === 'string') taken.add(version.name.trim());
     }
+    const changed = changedChoices(persona);
+    if (changed && !taken.has(changed)) return changed;
     let n = 1;
     while (taken.has(STRINGS.quick.versionBadge(n))) n += 1;
     return STRINGS.quick.versionBadge(n);
@@ -512,6 +552,20 @@ export function chatIsOpen(ctx) {
     return isSet(ctx?.groupId) || isSet(ctx?.characterId);
 }
 
+// The open character's card, or every member's of the open group.
+function openCards(ctx) {
+    const characters = Array.isArray(ctx?.characters) ? ctx.characters : [];
+    if (!isSet(ctx?.groupId)) return [characters[Number(ctx?.characterId)]].filter(Boolean);
+    const group = (Array.isArray(ctx?.groups) ? ctx.groups : []).find(g => g?.id == ctx.groupId);
+    const members = Array.isArray(group?.members) ? group.members : [];
+    return characters.filter(card => card && members.includes(card.avatar));
+}
+
+function cardField(card, key) {
+    const value = card?.data?.[key] ?? card?.[key];
+    return typeof value === 'string' ? value : '';
+}
+
 // What search-pure.js contextLanguage votes on, read from a SillyTavern context. In a group
 // chat every member's card counts; a shallow-loaded card (no description yet) votes by name.
 // With no chat open nothing votes.
@@ -519,27 +573,14 @@ export function languageContextOf(ctx) {
     if (!chatIsOpen(ctx)) return { user: '', reply: '', greeting: '', card: '', name: '', persona: '' };
     const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
     const { user, reply, greeting } = chatSources(chat);
-    const characters = Array.isArray(ctx?.characters) ? ctx.characters : [];
-    let cards = [];
-    if (isSet(ctx?.groupId)) {
-        const group = (Array.isArray(ctx?.groups) ? ctx.groups : []).find(g => g?.id == ctx.groupId);
-        const members = Array.isArray(group?.members) ? group.members : [];
-        cards = characters.filter(c => c && members.includes(c.avatar));
-    } else {
-        const card = characters[Number(ctx.characterId)];
-        if (card) cards = [card];
-    }
-    const field = (card, key) => {
-        const value = card?.data?.[key] ?? card?.[key];
-        return typeof value === 'string' ? value : '';
-    };
-    const names = cards.map(card => field(card, 'name')).filter(Boolean);
+    const cards = openCards(ctx);
+    const names = cards.map(card => cardField(card, 'name')).filter(Boolean);
     if (!names.length && typeof ctx?.name2 === 'string') names.push(ctx.name2);
     return {
         user,
         reply,
         greeting,
-        card: cards.map(card => ['description', 'personality', 'scenario'].map(key => field(card, key)).join(' ')).join(' '),
+        card: cards.map(card => ['description', 'personality', 'scenario'].map(key => cardField(card, key)).join(' ')).join(' '),
         name: names.join(' '),
         persona: typeof ctx?.powerUserSettings?.persona_description === 'string'
             ? ctx.powerUserSettings.persona_description : '',
@@ -554,13 +595,12 @@ export function conversationLanguage(ctx) {
 // How many of the latest messages nameCollides reads.
 const COLLISION_SCAN = 40;
 
-// The chat name a rename of the active persona would collide with, or null: {{user}} would
-// match the character or a recent speaker. Reports only; chat text is never rewritten.
-export function nameCollides({ name, characterName, chat } = {}) {
+// The chat name a rename of the active persona would collide with, or null: {{user}} would match one of
+// others or a recent speaker. Reports only; chat text is never rewritten.
+export function nameCollides({ name, others = [], chat } = {}) {
     const wanted = String(name ?? '').trim();
     if (!wanted) return null;
-    const character = String(characterName ?? '').trim();
-    if (character && character === wanted) return character;
+    if (others.some(other => String(other ?? '').trim() === wanted)) return wanted;
     if (!Array.isArray(chat)) return null;
     for (let i = chat.length - 1, seen = 0; i >= 0 && seen < COLLISION_SCAN; i--, seen++) {
         const message = chat[i];
@@ -572,3 +612,6 @@ export function nameCollides({ name, characterName, chat } = {}) {
     }
     return null;
 }
+
+// The same asked of the open chat: a group's members count before they have spoken.
+export const nameClash = (ctx, name) => nameCollides({ name, others: [ctx?.name2, ...openCards(ctx).map(card => cardField(card, 'name'))], chat: ctx?.chat });

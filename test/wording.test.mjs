@@ -105,7 +105,6 @@ test('no module hard codes a Korean sentence outside strings.js', () => {
     for (const f of MODULE_FILES) {
         for (const [line, text] of codeLiterals(readFileSync(join(ROOT, f), 'utf8'))) {
             if (!/[가-힣]/.test(text) || ALLOWED.test(text)) continue;
-            if (f === 'modules/store.js' && text.includes('{{persona_assets}}')) continue;
             // A file-name prefix on the server that 0.1.12 to 0.1.14 wrote; it must
             // stay spelled exactly as it was, so it is not copy.
             if (f === 'modules/assets.js' && text === 'pm-원본-') continue;
@@ -115,7 +114,11 @@ test('no module hard codes a Korean sentence outside strings.js', () => {
     assert.deepEqual(bad, [], `strings.js 밖의 한글 문장:\n${bad.join('\n')}`);
 });
 
-// The test above passes by finding nothing, so a scan that stopped reading would
+test('the changelog has no count left to fill in', () => {
+    assert.deepEqual(readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8').match(/@[A-Z]+@/g), null);
+});
+
+// The scan of the modules passes by finding nothing, so one that stopped reading would
 // look the same as a clean codebase. Both floors sit far under today's counts.
 test('the module scan actually reads the modules', () => {
     let total = 0;

@@ -1,12 +1,13 @@
 // Pure logic behind the manager screen; the DOM half is manager.js.
 import { addLog } from './history.js';
 import {
-    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, choiceDetail, findSection, findVariant, findVersion, liveVariant, migrate, pickInEveryVersion, isPlainObject,
+    DEFAULT_SECTION_NAMES, SCHEMA_VERSION, makeId, appendSection, choiceDetail, findSection, findVariant, findVersion, linesOf, liveVariant, migrate, pickInEveryVersion, isPlainObject,
 } from './store.js';
 import { STRINGS } from './strings.js';
 import { validCrop, writtenKey } from './framing.js';
 import { findAsset, groupLabelOf, selectedNames, exactSelection } from './assets.js';
 import { normalizeTitle } from './classify.js';
+import { detectLanguage } from './search-pure.js';
 
 // What a version's slot reads when its pick names nothing that exists. Never substituted
 // with a surviving variant: that would show a combination the version does not contain.
@@ -85,6 +86,14 @@ export function snapshotAsVariant(persona, sectionId, variantId, entry, label, i
     return copy;
 }
 
+// The name offered for a choice made from another: the lowest '선택지 N' the item does not have yet.
+export function nextChoiceName(persona, sectionId) {
+    const taken = new Set((persona?.variants?.[sectionId] ?? []).map(variant => String(variant?.label ?? '').trim()));
+    let n = 2;
+    while (taken.has(STRINGS.manager.choiceNumbered(n))) n += 1;
+    return STRINGS.manager.choiceNumbered(n);
+}
+
 // Deletes a variant (never a section's last) with its unreachable history. Deleting the active
 // one moves the pick to the first remaining variant; version picks keep the dangling id.
 export function deleteVariant(persona, sectionId, variantId, now) {
@@ -151,9 +160,23 @@ export function versionChoices(persona, version) {
 
 // The combination on one line, for the collapsed version row.
 export function versionSummaryLine(persona, version) {
-    return versionChoices(persona, version)
-        .map(row => `${row.sectionName}: ${row.label}`)
+    // What few versions share stands first: the line is cut at the screen's edge, and rows beginning with what all of
+    // them have read alike.
+    const shared = ({ sectionId, dead }) => (dead ? 0
+        : (persona?.versions ?? []).filter(other => other?.picks?.[sectionId] === version?.picks?.[sectionId]).length);
+    return versionChoices(persona, version).map(row => [shared(row), row]).sort(([a], [b]) => a - b)
+        .map(([, row]) => `${row.sectionName}: ${row.label}`)
         .join(STRINGS.common.dotSeparator);
+}
+
+/* The items whose text two combinations have different: each its name with the choice on both sides, and both
+   texts. */
+export function differingItems(persona, before, after) {
+    return (persona?.sections ?? []).flatMap(section => {
+        const [a, b] = [before, after].map(picks => (persona.variants?.[section.id] ?? []).find(variant => variant?.id === picks?.[section.id]) ?? null);
+        const [from, to] = [a, b].map(variant => String(variant?.text ?? '').trim());
+        return from === to ? [] : [[STRINGS.manager.compareItem(section.name ?? '', a?.label ?? NO_PICK_LABEL, b?.label ?? NO_PICK_LABEL), from, to]];
+    });
 }
 
 // Version writes shared by the manager and the quick panel. Each takes the persona looked up after
@@ -226,6 +249,15 @@ export function setPick(persona, sectionId, variantId, write) {
     return false;
 }
 
+/* An item's choices as select options, with its live pick. A pick naming a deleted choice is an option of its own:
+   snapping to the first one would show a combination the prompt lacks. */
+export function pickOptions(persona, sectionId) {
+    const picked = persona.activePicks?.[sectionId] ?? '';
+    const options = (persona.variants?.[sectionId] ?? []).map(variant => [variant.id, variant.label ?? '']);
+    if (picked && !options.some(([id]) => id === picked)) options.unshift([picked, STRINGS.common.deletedChoiceOption]);
+    return { options, picked };
+}
+
 /* An item left out of the prompt is one whose live choice has no text: it composes to nothing, title
    included. A choice like any other, so versions, /pm-choice and the quick panel carry it. */
 export function isLeftOut(persona, sectionId) {
@@ -290,6 +322,9 @@ export function rowKey(kind, ...parts) {
 // Text from an editor taken off screen unsaved, restored when the same body reopens. Strings only,
 // so a draft never keeps a persona, context or node alive.
 const drafts = new Map();
+// Typed on the full-text screen when the page went away, until that screen takes them back (takeFullDrafts). Beside the
+// item's own, as the same body can have been typed on in both. One under the persona alone is the whole joined text.
+const fullDrafts = new Map();
 
 // JSON: an avatar id is a file name and may contain any separator.
 export function draftKey(avatarId, sectionId, variantId) {
@@ -297,35 +332,146 @@ export function draftKey(avatarId, sectionId, variantId) {
 }
 
 export function putDraft(avatarId, sectionId, variantId, text) {
-    drafts.set(draftKey(avatarId, sectionId, variantId), text);
+    const key = draftKey(avatarId, sectionId, variantId);
+    // Typed on in the item's editor, the full text's has become the item's own.
+    if (!drafts.has(key)) fullDrafts.delete(key);
+    drafts.set(key, text);
 }
 
-// Reads without consuming, for the draw path: the next redraw must still find it.
+// Reads without consuming, for the draw path: the next redraw must still find it. The item's own first.
 export function peekDraft(avatarId, sectionId, variantId) {
     const key = draftKey(avatarId, sectionId, variantId);
-    return drafts.has(key) ? drafts.get(key) : null;
+    return drafts.get(key) ?? fullDrafts.get(key) ?? null;
 }
 
-// Once the text is stored, so an already saved edit is never restored.
-export function dropDraft(avatarId, sectionId, variantId) {
-    drafts.delete(draftKey(avatarId, sectionId, variantId));
+// The one peekDraft shows, once its text is stored (saved) or given up, so an already saved edit is never restored.
+export function dropDraft(avatarId, sectionId, variantId, saved = null) {
+    const key = draftKey(avatarId, sectionId, variantId);
+    if (!drafts.delete(key)) fullDrafts.delete(key);
+    if (saved !== null) draftSaved(avatarId, sectionId, variantId, saved);
 }
 
-export function clearDrafts() { drafts.clear(); }
+export function clearDrafts() { drafts.clear(); fullDrafts.clear(); unsent.clear(); }
+
+// The ids of the choices in the record a way back (armUndo's entry) leads to.
+export const choicesBefore = entry => new Set(Object.values(JSON.parse(entry.before).variants ?? {}).flat().map(variant => variant?.id));
+
+// The choices holding text typed and not saved that a way back takes out of the record: made by
+// what is taken back, they have no editor after it.
+export function draftsLostTo(entry, avatarId, persona) {
+    const had = choicesBefore(entry);
+    return (persona?.sections ?? []).flatMap(({ id: sectionId }) => (persona.variants?.[sectionId] ?? [])
+        .filter(({ id, text }) => {
+            const draft = had.has(id) ? null : peekDraft(avatarId, sectionId, id);
+            return !!draft?.trim() && draft !== linesOf(text).join('\n');
+        })
+        .map(({ id }) => ({ sectionId, variantId: id })));
+}
+
+/* The same over a page load. A phone's browser drops the page of a tab left for another app, and what was typed
+   and not saved went with it. Each text is an entry of its own in the browser's storage, so two open pages do not
+   write over each other's. storage: localStorage, or a stand-in in tests; it can refuse (full, blocked). */
+const DRAFT_PREFIX = 'persona-manager-draft:';
+const DRAFT_KEPT_MS = 30 * 86_400_000;
+// An entry's name: the draft's key, with this after it for the full text's.
+const FULL_MARK = ':full';
+// What this page has in the storage: name -> text.
+const stored = new Map();
+// The texts that went into the record, by name, with when: kept there until that is on the server (draftsSent). With a save
+// SillyTavern could not send, the text was gone with the page.
+const unsent = new Map();
+
+// full: from the full-text screen, which gives it back there.
+export function draftSaved(avatarId, sectionId, variantId, text, full = false, now = Date.now()) {
+    unsent.set(draftKey(avatarId, sectionId, variantId) + (full ? FULL_MARK : ''), { text, at: now });
+}
+
+// SillyTavern has saved the settings. It does so a second after a change: told sooner, it was an earlier save.
+const SETTINGS_DELAY_MS = 900;
+export function draftsSent(now = Date.now()) {
+    for (const [name, { at }] of unsent) if (now - at >= SETTINGS_DELAY_MS) unsent.delete(name);
+}
+
+const heldText = (storage, name) => JSON.parse(storage?.getItem(DRAFT_PREFIX + name) ?? 'null')?.text;
+
+/* Brings the storage in step with the drafts and with live, what is typed on screen right now:
+   [{ key, text, full }], full for the full-text screen's. A blank one is no text to lose. */
+export function storeDrafts(storage, live = [], now = Date.now()) {
+    const typed = new Map(live.map(({ key, text, full }) => [full ? key + FULL_MARK : key, text]));
+    const wanted = new Map([...[...unsent].map(([name, { text }]) => [name, text]), ...drafts, ...[...fullDrafts].map(([key, text]) => [key + FULL_MARK, text]), ...typed]
+        .filter(([, text]) => String(text ?? '').trim()));
+    try {
+        for (const name of stored.keys()) {
+            if (wanted.has(name)) continue;
+            stored.delete(name);
+            storage?.removeItem(DRAFT_PREFIX + name);
+        }
+        for (const [name, text] of wanted) {
+            // What is being typed here is looked up there: a second page typing in the same choice, or saving it, put its own
+            // text in that entry or took it away.
+            if (stored.get(name) === text && (!typed.has(name) || heldText(storage, name) === text)) continue;
+            storage?.setItem(DRAFT_PREFIX + name, JSON.stringify({ at: now, text }));
+            stored.set(name, text);
+        }
+    } catch { /* kept for this page only */ }
+}
+
+/* The stored texts as drafts again, for the bodies there still are. One whose body holds that very text was saved
+   after all. A body not found stays in the storage until its time is up: another SillyTavern user of the same
+   browser may own it. Answers how many came back. */
+export function loadDrafts(storage, personas, now = Date.now()) {
+    let back = 0;
+    try {
+        const items = Array.from({ length: storage?.length ?? 0 }, (_, i) => storage.key(i)).filter(item => item?.startsWith(DRAFT_PREFIX));
+        for (const item of items) {
+            const name = item.slice(DRAFT_PREFIX.length);
+            const full = name.endsWith(FULL_MARK);
+            const key = full ? name.slice(0, -FULL_MARK.length) : name;
+            let entry = null;
+            let place = [];
+            try { entry = JSON.parse(storage.getItem(item)); place = JSON.parse(key); } catch { /* dropped below */ }
+            if (typeof entry?.text !== 'string' || !(now - entry.at < DRAFT_KEPT_MS)) { storage.removeItem(item); continue; }
+            const [avatar, sectionId, variantId] = place;
+            const persona = Object.hasOwn(personas ?? {}, avatar) ? personas[avatar] : null;
+            // A whole joined text belongs to the persona, and is compared where it is opened.
+            const variant = sectionId === null ? persona && { text: '' } : findVariant(persona, sectionId, variantId);
+            if (!variant) continue;
+            if (linesOf(variant.text).join('\n') === linesOf(entry.text).join('\n')) { storage.removeItem(item); continue; }
+            (full ? fullDrafts : drafts).set(key, entry.text);
+            stored.set(name, entry.text);
+            back += 1;
+        }
+    } catch { /* no storage: nothing to bring back */ }
+    return back;
+}
+
+// The page is done with the drafts it holds; the storage keeps them for the next one.
+export function leaveDrafts() { clearDrafts(); stored.clear(); }
+
+// The full-text screen's own drafts for its blocks, taken out: one per block, null where there is none. An empty block
+// stands for the joined text.
+export function takeFullDrafts(avatarId, blocks) {
+    return (blocks ?? []).map(({ sectionId, variantId }) => {
+        const key = draftKey(avatarId, sectionId, variantId);
+        const text = fullDrafts.get(key) ?? null;
+        fullDrafts.delete(key);
+        return text;
+    });
+}
 
 /* Delete undo: one slot in memory */
 
 /* The last delete of an item, a choice or a version, for one persona: the record as JSON before
    the delete, and its shape right after the save. Strings only, never stored. kind is 'item',
-   'choice' or 'version', or 'replace' where a copy, a file or a split took the place of the whole record. */
+   'choice' or 'version', 'overwrite' for a version written over, or 'replace' where a copy, a file or a split
+   took the place of the whole record. */
 let undoSlot = null;
 
-// Written behind every save's back (the shuffle deck per sent message, log lines, the server's
-// picture folder and backup, the picture last written to the avatar, set when an upload
-// finishes): left out of the comparison and kept as they are on a restore.
-const UNDO_LIVE_KEYS = Object.freeze(['log', 'avatarCycle', 'avatarBackup', 'assetFolderKey', 'avatarWritten']);
+// Written behind every save's back (log lines, the server's picture folder and backup, the picture last
+// written to the avatar, set when an upload finishes): left out of the comparison and kept as they are on a restore.
+const UNDO_LIVE_KEYS = Object.freeze(['log', 'avatarBackup', 'assetFolderKey', 'avatarWritten']);
 // What SillyTavern was last given: kept on a restore, or the undo would read as an outside edit.
-const UNDO_BASELINE_KEYS = Object.freeze(['composedSig', 'composedAs', 'absorbHoldSig']);
+export const BASELINE_KEYS = Object.freeze(['composedSig', 'composedAs', 'absorbHoldSig']);
 
 // The record as compared: anything else changed since the delete makes the undo stale.
 export function undoShape(persona) {
@@ -374,6 +520,16 @@ export function keepingUndo(avatar, persona, change) {
     return result;
 }
 
+// A character renamed or deleted in SillyTavern changes every record's links; the record the way back holds
+// follows, or a version taken back would be linked to nobody. change(root) works on a root of that record alone.
+export function changeInUndo(change) {
+    for (const key of undoSlot ? ['before', 'after'] : []) {
+        const record = JSON.parse(undoSlot[key]);
+        change({ personas: { [undoSlot.avatar]: record } });
+        undoSlot[key] = JSON.stringify(record);
+    }
+}
+
 // No argument empties the slot whoever it belongs to.
 export function clearUndo(avatar) {
     if (avatar === undefined || undoSlot?.avatar === avatar) undoSlot = null;
@@ -389,7 +545,7 @@ export function applyUndo(entry, persona) {
     try { before = JSON.parse(entry.before); } catch { return false; }
     if (!before || typeof before !== 'object') return false;
     const kept = {};
-    for (const key of [...UNDO_LIVE_KEYS, ...UNDO_BASELINE_KEYS]) {
+    for (const key of [...UNDO_LIVE_KEYS, ...BASELINE_KEYS]) {
         if (Object.hasOwn(persona, key)) kept[key] = persona[key];
         delete before[key];
     }
@@ -425,22 +581,37 @@ export function previewText(text, max = PREVIEW_CHARS) {
     return chars.slice(0, max).join('') + '...';
 }
 
-// Every choice, item by item, snapshots newest first, each keeping its storage index (what
-// history.js restore() takes). previewFor names the choice whose snapshots are listed, as their
-// previews are costly; null for counts alone.
-export function historyView(persona, previewFor) {
-    const history = persona?.history ?? {};
-    return (persona?.sections ?? []).flatMap(section => (persona?.variants?.[section.id] ?? []).map(variant => {
-        const list = history[variant.id] ?? [];
-        const snapshots = previewFor === variant.id ? list.map((entry, index) => ({
-            index,
-            at: entry?.at ?? 0,
-            preview: previewText(entry?.text),
-        })) : [];
-        snapshots.reverse();
-        // The count from the stored list, so it is right even when previews were skipped.
-        return { sectionName: section.name ?? '', variantId: variant.id, count: list.length, label: variant.label ?? '', snapshots };
-    }));
+// Every choice, item by item, with how many texts are kept of it.
+export function historyView(persona) {
+    return (persona?.sections ?? []).flatMap(section => (persona?.variants?.[section.id] ?? []).map(variant => (
+        { sectionName: section.name ?? '', variantId: variant.id, count: persona.history?.[variant.id]?.length ?? 0, label: variant.label ?? '' })));
+}
+
+/* The texts kept of one choice, or of them all (variantId null), newest first, each with the one that took its
+   place. entry is the stored object itself: its place in the list moves as texts are added and dropped. */
+export function keptTexts(persona, variantId = null) {
+    const rows = (persona?.sections ?? []).flatMap(section => (persona?.variants?.[section.id] ?? [])
+        .filter(variant => variantId === null || variant.id === variantId)
+        .flatMap(variant => (persona.history?.[variant.id] ?? []).map((entry, index, list) => ({
+            entry, variantId: variant.id, at: Number(entry?.at) || 0, next: list[index + 1]?.text ?? variant.text ?? '',
+            sectionName: section.name ?? '', label: variant.label ?? '',
+        })).reverse()));
+    return rows.sort((a, b) => b.at - a.at);
+}
+
+// How far before the first letter that differs a preview begins.
+const CHANGE_LEAD = 10;
+
+/* A kept text from the place where the next one differs: the texts kept of one choice begin alike, and rows showing
+   their beginning all read the same. */
+export function changedPart(text, next, max = PREVIEW_CHARS) {
+    const [a, b] = [String(text ?? ''), String(next ?? '')];
+    let at = 0;
+    while (at < a.length && at < b.length && a[at] === b[at]) at += 1;
+    // From a word's beginning. Its end cut off since, the last of it shows that.
+    const lead = a.slice(0, Math.max(0, Math.min(at, a.length - 1) - CHANGE_LEAD));
+    const from = Math.max(lead.lastIndexOf(' '), lead.lastIndexOf('\n')) + 1;
+    return `${from ? '…' : ''}${previewText(a.slice(from), max)}`;
 }
 
 // Whether the history screen should explain why history got shorter (eviction or expiry).
@@ -522,7 +693,7 @@ const PERSONA_FILE = 'persona-manager-persona';
 const EVERYONES_AVATAR = 'user-default.png';
 // Left out of the file: old texts and the change log, which are the owner's alone, and what
 // describes this server's picture folder and SillyTavern's last write.
-const PERSONA_FILE_SKIPS = new Set(['history', 'log', 'assetFolderKey', 'avatarBackup', 'avatarWritten', 'avatarCycle', 'composedSig', 'composedAs', 'absorbHoldSig']);
+const PERSONA_FILE_SKIPS = new Set(['history', 'log', 'assetFolderKey', 'avatarBackup', 'avatarWritten', 'avatarCycle', ...BASELINE_KEYS]);
 
 export function serializePersona(persona, avatar, name) {
     const record = Object.fromEntries(Object.entries(persona ?? {}).filter(([key]) => !PERSONA_FILE_SKIPS.has(key)));
@@ -580,8 +751,8 @@ export function planFullTextSave(persona, blocks, texts) {
         if (typeof next !== 'string') return;
         // Compared with the trimmed text displayed; untouched blocks are never written.
         if (next === (block?.text ?? '')) return;
-        const section = (persona?.sections ?? []).find(entry => entry.id === block?.sectionId);
-        const variant = (persona?.variants?.[block?.sectionId] ?? []).find(entry => entry.id === block?.variantId);
+        const section = findSection(persona, block?.sectionId);
+        const variant = findVariant(persona, block?.sectionId, block?.variantId);
         const picked = persona?.activePicks?.[block?.sectionId];
         if (!section || !variant || picked !== block?.variantId) {
             skipped.push(block?.sectionName ?? '');
@@ -860,6 +1031,13 @@ export function localName(persona, lang) {
     return (typeof stored === 'string' && stored.trim()) ? stored : '';
 }
 
+/* The name a persona goes by, registered as its own language's where that has none: in no list, it was lost with the first
+   rename to another language's. Answers that language, or null. */
+export function keepOwnName(persona, name) {
+    const lang = detectLanguage(name);
+    return lang && !localName(persona, lang) && setLocalName(persona, lang, name) ? lang : null;
+}
+
 // Size of a text in characters (code points: .length would count an emoji as two) and bytes. Its
 // tokens are SillyTavern's to count (tokens.js): a guessed tokenizer would be confidently wrong.
 export function countSize(text) {
@@ -986,41 +1164,25 @@ export function shownAssets(version, filenames) {
     return Array.isArray(selection) ? selectedNames(selection, filenames, version.assetSelectionExact === true) : new Set(filenames);
 }
 
-export function toggleAssetSelection(version, filename, allFilenames = []) {
+// The files a version uses, set to the chosen ones of the folder's (allFilenames). Answers what is stored.
+export function chooseAssets(version, chosen, allFilenames) {
     if (!version) return null;
-    const all = [];
-    for (const name of allFilenames ?? []) {
-        if (typeof name === 'string' && !all.includes(name)) all.push(name);
-    }
-    // Normalise stored names to the folder's spelling (an old group label becomes its files);
-    // names matching no file are kept so a re-upload is selected again.
-    const raw = Array.isArray(version.assetSelection) ? version.assetSelection : null;
-    const current = raw === null ? null : exactSelection(raw, all, version.assetSelectionExact === true);
-
-    let next;
-    if (current === null) {
-        // Was every asset, so a tap means all but this one.
-        next = all.filter(name => name !== filename);
-    } else if (current.includes(filename)) {
-        next = current.filter(name => name !== filename);
-    } else {
-        // In folder order, however the boxes were ticked; names whose file is gone stay last.
-        next = all.filter(name => current.includes(name) || name === filename);
-        if (!all.includes(filename)) next.push(filename);
-        for (const name of current) if (!all.includes(name) && !next.includes(name)) next.push(name);
-    }
-
-    // Every file picked: back to null (all, future uploads included) rather than freezing today's
-    // folder contents; null covers a kept name's re-upload too.
-    if (all.length && all.every(name => next.includes(name))) {
+    const all = [...new Set(allFilenames)];
+    const wanted = new Set(chosen);
+    // Every file chosen: null (all, later uploads included) rather than freezing today's folder contents;
+    // null covers a kept name's re-upload too.
+    if (all.length && all.every(name => wanted.has(name))) {
         version.assetSelection = null;
         delete version.assetSelectionExact;
         return null;
     }
-    version.assetSelection = next;
+    // Stored names of no file in the folder are kept, last, so a re-upload is selected again.
+    const kept = Array.isArray(version.assetSelection)
+        ? exactSelection(version.assetSelection, all, version.assetSelectionExact === true).filter(name => !all.includes(name)) : [];
+    version.assetSelection = [...all.filter(name => wanted.has(name)), ...kept];
     // Every name written here is a file's, so no group fallback applies to it any more.
     version.assetSelectionExact = true;
-    return next;
+    return version.assetSelection;
 }
 
 /* Asset tags */
@@ -1147,26 +1309,12 @@ export function isSaveShortcut(e) {
 // The living choice whose newest snapshot is the most recent, or null with no history: what the
 // history tab opens on. A deleted choice's history is not counted.
 export function latestHistoryVariant(persona) {
-    const history = persona?.history ?? {};
-    let best = null;
-    let bestAt = -Infinity;
-    for (const section of persona?.sections ?? []) {
-        for (const variant of persona?.variants?.[section.id] ?? []) {
-            const list = history[variant.id];
-            if (!Array.isArray(list) || !list.length) continue;
-            let at = 0;
-            for (const entry of list) at = Math.max(at, Number(entry?.at) || 0);
-            if (at > bestAt) { bestAt = at; best = variant.id; }
-        }
-    }
-    return best;
+    return keptTexts(persona)[0]?.variantId ?? null;
 }
 
-// The storage index of the snapshot the history tab lists first for a choice (the newest), or
-// null without one.
-export function firstSnapshotIndex(persona, variantId) {
-    const entry = historyView(persona, variantId).find(item => item.variantId === variantId);
-    return entry?.snapshots?.[0]?.index ?? null;
+// The text kept last of a choice, which the history tab opens on; null without one.
+export function newestKept(persona, variantId) {
+    return keptTexts(persona, variantId)[0]?.entry ?? null;
 }
 
 // A snapshot's time on one short line: '12-07 01:36', with the year in front when it is not

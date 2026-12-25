@@ -1,7 +1,7 @@
 // Composes items into one description and writes it into SillyTavern. The prompt reads only the
 // singular persona_description, so for the active persona both it and the persona_descriptions map
 // are written.
-import { textSignature, liveVariant, linesOf, lineKey, oneLine } from './store.js';
+import { textSignature, liveVariant, findSection, findVariant, linesOf, lineKey, oneLine } from './store.js';
 import { sameText } from './classify.js';
 
 // The fingerprint compared against. A pre-schema-2 lastComposed copy is gone by here (store.js migrate).
@@ -303,12 +303,20 @@ function divide(items, text) {
 
 /* An item's body among the lines from one index to another, without its closing line: the last one
    reading so that is not the body's own. Text typed after the closing line belongs to the item as
-   well. A body that came back unchanged keeps its stored text, outer blanks included. */
+   well, and so does text typed on it: a tap below the last line puts the cursor right behind the tag, which
+   went into the body and was printed twice from then on.
+   A body that came back unchanged keeps its stored text, outer blanks included. */
 function bodyOf(item, lines, from, to, isOwn) {
     const close = item.close.trim();
-    let end = -1;
-    if (close) for (let at = from; at < to; at++) if (lines[at].trim() === close && !isOwn(at)) end = at;
-    const body = lines.filter((_, at) => at >= from && at < to && at !== end).join('\n').trim();
+    const kept = lines.slice(from, to);
+    const last = test => (close ? kept.findLastIndex((line, at) => !isOwn(from + at) && test(line)) : -1);
+    const whole = last(line => line.trim() === close);
+    const on = whole === -1 ? last(line => line.includes(close)) : whole;
+    if (on !== -1) {
+        const at = kept[on].lastIndexOf(close);
+        kept.splice(on, 1, ...[kept[on].slice(0, at), kept[on].slice(at + close.length)].map(part => part.trim()).filter(Boolean));
+    }
+    const body = kept.join('\n').trim();
     return linesOf(item.text).join('\n').trim() === body ? item.text : body;
 }
 
@@ -411,8 +419,7 @@ export function saysTheSame(persona, text) {
     if (sameText(compose(persona).text, text)) return true;
     const plan = planAbsorb(persona, text);
     return plan.ok && plan.writes.every(write => {
-        const section = (persona.sections ?? []).find(entry => entry.id === write.sectionId);
-        return (liveVariant(persona, section)?.text ?? '') === write.text;
+        return (liveVariant(persona, findSection(persona, write.sectionId))?.text ?? '') === write.text;
     });
 }
 
@@ -461,8 +468,7 @@ export function composePicked(persona, picks) {
     const parts = [];
     const missing = [];
     for (const section of persona?.sections ?? []) {
-        const pick = picks?.[section.id];
-        const variant = (persona.variants?.[section.id] ?? []).find(v => v.id === pick);
+        const variant = findVariant(persona, section.id, picks?.[section.id]);
         if (!variant) { missing.push(section.name); continue; }
         parts.push({ name: section.name, text: variant.text ?? '', untitled: section.untitled === true });
     }

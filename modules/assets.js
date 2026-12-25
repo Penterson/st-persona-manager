@@ -137,7 +137,8 @@ export function exactSelection(selection, allNames, exactOnly = false) {
     const all = (Array.isArray(allNames) ? allNames : []).filter(name => typeof name === 'string');
     const raw = Array.isArray(selection) ? selection : [];
     const covered = selectedNames(raw, all, exactOnly);
-    const orphans = raw.filter(entry => typeof entry === 'string' && !selectedNames([entry], all, exactOnly).size);
+    const known = new Set([...all.map(name => name.toLowerCase()), ...(exactOnly ? [] : all.map(groupLabelOf))]);
+    const orphans = raw.filter(entry => typeof entry === 'string' && !known.has(entry.toLowerCase()));
     return [...all.filter(name => covered.has(name)), ...orphans];
 }
 
@@ -194,6 +195,8 @@ export function lookupLabel(map, filename) {
 /* Avatar backups share the sprite folder with the user's pictures, so everything that shows
    the folder or sends it to the model filters this prefix (ASCII, so sanitizing keeps it). */
 const BACKUP_PREFIX = 'pm-backup-';
+// The change log's lines a record begins with (applyBoundImage).
+const RECORD_STARTS = new Set(['import', 'persona-import', 'persona-copy', 'persona-create']);
 // Written by 0.1.12 to 0.1.14.
 const LEGACY_BACKUP_PREFIX = 'pm-원본-';
 
@@ -270,13 +273,17 @@ export function normalizeListing(data, folderKey) {
 /* Every request has a time limit: fetch has none, and picture writes go one at a time, so one
    stalled request (Termux paused by Android, say) held every later write and kept the framing
    editor's buttons locked for good. An upload gets longer, for big files on a slow link. */
-const UPLOAD_TIMEOUT_MS = 60000;
+export const UPLOAD_TIMEOUT_MS = 60000;
 const REQUEST_TIMEOUT_MS = 20000;
 
 function timeLimit(ms) {
     const timeout = globalThis.AbortSignal?.timeout;
     return typeof timeout === 'function' ? timeout.call(globalThis.AbortSignal, ms) : undefined;
 }
+
+// SillyTavern answers a picture it took with JSON, before 1.13.2 with the word OK. A page in its place (a login, a proxy)
+// took nothing.
+const tookIt = async res => !/^\s*</.test(await res.text().catch(() => '<'));
 
 export async function listAssets(ctx, folderKey) {
     const res = await fetch(`/api/sprites/get?name=${encodeURIComponent(folderKey)}`, {
@@ -317,7 +324,7 @@ export async function uploadAsset(ctx, folderKey, file, batch = {}) {
             body: spriteBody(field, folderKey, file),
             signal: timeLimit(UPLOAD_TIMEOUT_MS),
         });
-        if (res.ok) {
+        if (res.ok && await tookIt(res)) {
             spriteFileField = field;
             batch.exhausted = false;
             markFolderChanged(folderKey);
@@ -325,7 +332,7 @@ export async function uploadAsset(ctx, folderKey, file, batch = {}) {
         }
         lastStatus = res.status;
         // Only 400, 422 and 5xx may be about the field name.
-        if (res.status !== 400 && res.status !== 422 && res.status < 500) { ranOut = false; break; }
+        if (res.ok || (res.status !== 400 && res.status !== 422 && res.status < 500)) { ranOut = false; break; }
     }
     // Forgotten, so the next call probes again.
     spriteFileField = null;
@@ -483,12 +490,14 @@ async function captureAvatarFile(ctx, avatarId, stamp) {
     if (thumb) urls.push({ url: thumb, source: 'thumbnail' });
     const label = `${BACKUP_PREFIX}${stamp}`;
     for (const { url, source } of urls) {
-        try {
-            const blob = await fetchBlob(url);
-            // A server that answers a missing file with a page is not a picture.
-            if (!blob || !blob.size || (blob.type && !blob.type.startsWith('image/'))) continue;
-            return { file: new File([blob], `${label}.png`, { type: blob.type || 'image/png' }), label, source };
-        } catch { /* the next address */ }
+        const res = await fetch(url, { cache: 'no-store', signal: timeLimit(UPLOAD_TIMEOUT_MS) }).catch(() => null);
+        // The thumbnail stands in for a file the server does not have. One it could not give just now is not written
+        // over: the thumbnail would be all that is left of it.
+        if (res?.status === 404) continue;
+        const blob = res?.ok ? await res.blob().catch(() => null) : null;
+        // A page in its place is not a picture.
+        if (!blob?.size || (blob.type && !blob.type.startsWith('image/'))) return null;
+        return { file: new File([blob], `${label}.png`, { type: blob.type || 'image/png' }), label, source };
     }
     return null;
 }
@@ -669,17 +678,18 @@ export async function applyBoundImage({ ctx, root, persona, avatarId, label, exa
                 backedUpThisSession.add(avatarId);
                 /* A backup in the folder that is on no record: its save never landed, or another device made it. The
                    first of them holds the original, and the picture shown now is one put on since. The screen's
-                   listing can be older than such a file. One from before 관리 시작 belongs to a record deleted since:
-                   the picture shown now may be the user's own. */
+                   listing can be older than such a file. One from before this record began belongs to a record deleted
+                   since: the picture shown now may be the user's own, which is written over with no copy left. So
+                   too where the change log no longer tells when it began. */
                 const fresh = known ? await listAssets(ctx, key).catch(() => list) : list;
-                const begun = persona?.log?.find(line => line?.kind === 'import')?.at ?? 0;
+                const begun = persona?.log?.find(line => RECORD_STARTS.has(line?.kind))?.at ?? Infinity;
                 const left = fresh.map(item => item.label).filter(label => isBackupLabel(label) && backupTime(label) >= begun)
                     .sort((a, b) => backupTime(a) - backupTime(b))[0];
                 if (left) {
                     backup = { label: left, source: 'original' };
                 } else {
                     const captured = await captureAvatarFile(ctx, avatarId, now);
-                    if (!captured) { backedUpThisSession.delete(avatarId); return { error: 'backup', detail: 'capture' }; }
+                    if (!captured) { backedUpThisSession.delete(avatarId); return { error: 'backup', detail: STRINGS.manager.framingLoadFailed }; }
                     try {
                         // Saved at once, so the claimed key survives a later failure on this path.
                         const folder = claimFolderKey(root, avatarId, ctx?.saveSettingsDebounced);
@@ -809,7 +819,7 @@ async function uploadPersonaAvatar(ctx, avatarId, file, crop) {
     } catch (e) {
         return { ok: false, detail: String(e?.message ?? e) };
     }
-    if (!res.ok) return { ok: false, status: res.status, detail: `HTTP ${res.status}` };
+    if (!res.ok || !await tookIt(res)) return { ok: false, status: res.status, detail: `HTTP ${res.status}` };
     await bustPersonaImage(ctx, avatarId);
     return { ok: true };
 }

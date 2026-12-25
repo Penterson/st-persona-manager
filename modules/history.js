@@ -163,7 +163,7 @@ export function restore(persona, variantId, index, now, settings) {
     const section = (persona.sections ?? []).find(s => (persona.variants[s.id] ?? []).some(v => v.id === variantId));
     const variant = section ? persona.variants[section.id].find(v => v.id === variantId) : null;
     if (variant) {
-        snapshot(persona, variantId, variant.text ?? '', now, { ...settings, historyCoalesceMinutes: 0 });
+        snapshot(persona, variantId, variant.text ?? '', now, settings, { force: true });
         // At the cap that push drops the oldest entry, which can be the very one brought back.
         keepNextSave(persona, variantId);
         variant.text = wanted;
@@ -251,7 +251,10 @@ function withLevel(parts, truncated) {
 export function diffWords(before, after) {
     const a = tokenize(before);
     const b = tokenize(after);
-    if (fitsTable(a, b)) return withLevel(lcsParts(a, b), false);
+    if (fitsTable(a, b)) {
+        const parts = joinRuns(lcsParts(a, b));
+        return withLevel(readsAsOne(parts) ? parts : wholeParts(a, b), false);
+    }
 
     // Too many words: lines are far fewer and still show which paragraphs changed.
     const la = tokenizeLines(before);
@@ -263,9 +266,40 @@ export function diffWords(before, after) {
         return withLevel(parts, parts.some(part => part.type === 'same') ? 'line' : 'whole');
     }
 
-    // Even the lines do not fit; the joined tokens still reproduce both sides.
-    const parts = [];
-    if (a.length) parts.push({ type: 'del', text: a.join('') });
-    if (b.length) parts.push({ type: 'add', text: b.join('') });
-    return withLevel(parts, 'whole');
+    // Even the lines do not fit.
+    return withLevel(wholeParts(a, b), 'whole');
+}
+
+// One text out, the other in; the joined tokens still reproduce both sides.
+function wholeParts(a, b) {
+    return [['del', a], ['add', b]].filter(([, tokens]) => tokens.length).map(([type, tokens]) => ({ type, text: tokens.join('') }));
+}
+
+/* The space between two words is the same as any other, so a sentence put in another's place came out woven word by word
+   with the old one. With changes on both sides it goes to both of them; a line break keeps two paragraphs apart. */
+function joinRuns(parts) {
+    const out = [];
+    const run = { del: '', add: '' };
+    const flush = () => {
+        for (const type of ['del', 'add']) if (run[type]) out.push({ type, text: run[type] });
+        run.del = run.add = '';
+    };
+    parts.forEach((part, index) => {
+        if (part.type !== 'same') { run[part.type] += part.text; return; }
+        const next = parts[index + 1];
+        if ((run.del || run.add) && next && next.type !== 'same' && /^[^\S\n]+$/.test(part.text)) { run.del += part.text; run.add += part.text; return; }
+        flush();
+        out.push(part);
+    });
+    flush();
+    return out;
+}
+
+/* Whether word by word is a help: two texts written apart share a word here and there, and struck and new words by turns
+   could be read as neither. */
+const SHARED_ENOUGH = 0.25;
+function readsAsOne(parts) {
+    const letters = { same: 0, del: 0, add: 0 };
+    for (const { type, text } of parts) letters[type] += text.replace(/\s+/g, '').length;
+    return !letters.del || !letters.add || letters.same >= SHARED_ENOUGH * (letters.same + Math.min(letters.del, letters.add));
 }

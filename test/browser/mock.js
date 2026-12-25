@@ -12,7 +12,7 @@
         PERSONA_DELETED: 'persona_deleted', CHAT_CHANGED: 'chat_changed', USER_MESSAGE_RENDERED: 'user_message_rendered',
         CHARACTER_MESSAGE_RENDERED: 'character_message_rendered', MESSAGE_UPDATED: 'message_updated',
         MESSAGE_SWIPED: 'message_swiped', MESSAGE_SENT: 'message_sent', CHARACTER_RENAMED: 'character_renamed', CHARACTER_DELETED: 'characterDeleted',
-        PERSONA_LOCK_CHANGED: 'persona_lock_changed', CHAT_RENAMED: 'chat_renamed',
+        PERSONA_LOCK_CHANGED: 'persona_lock_changed', CHAT_RENAMED: 'chat_renamed', GENERATION_STARTED: 'generation_started',
     };
     const characters = [{
         name: 'Char', avatar: 'char.png', description: 'A friendly guide who lives by the park.',
@@ -106,8 +106,9 @@
             delete powerUserSettings.persona_descriptions[key];
             if (name1 === name) window.__selectAvatar(Object.keys(powerUserSettings.personas)[0]);
             await eventSource.emit(event_types.PERSONA_DELETED, { avatarId: key, name });
-            // On request: deletePersona ends on loadPersonaForCurrentChat, which puts the locked or default persona
-            // on whoever was deleted.
+            // On request: deletePersona ends on loadPersonaForCurrentChat, which reads the list of pictures and puts the
+            // locked or default persona on whoever was deleted.
+            if (window.__listDelay) await new Promise(resolve => setTimeout(resolve, window.__listDelay));
             if (window.__deleteReselects) {
                 window.__selectAvatar(window.__deleteReselects);
                 await eventSource.emit(event_types.PERSONA_CHANGED, window.__deleteReselects);
@@ -136,6 +137,8 @@
             const avatar = activeAvatar();
             const type = args.type ?? 'chat';
             const on = value === 'on';
+            // On request: a slow device, where a second tap comes before the first is done.
+            if (window.__lockDelay) await new Promise(resolve => setTimeout(resolve, window.__lockDelay));
             if (window.__lockFail || !avatar) return;
             if (type === 'chat') { if (on) chatMetadata.persona = avatar; else delete chatMetadata.persona; }
             if (type === 'default') { if (on) powerUserSettings.default_persona = avatar; else delete powerUserSettings.default_persona; }
@@ -234,9 +237,36 @@
             if (window.__popupFail) { window.__popupFail = false; throw new Error('popup broken'); }
             window.__lastPopup = { message, type, initial };
             const next = popupAnswers.length ? popupAnswers.shift() : (type === 1 ? true : (initial ?? ''));
-            await new Promise(r => setTimeout(r, 5));
+            // A list to choose from is drawn, as SillyTavern does: a dialog over the page while it waits.
+            const drawn = message instanceof Element && message.matches('.pm-choices') ? document.createElement('dialog') : null;
+            if (drawn) { drawn.append(message); document.body.append(drawn); drawn.showModal(); }
+            await new Promise(r => setTimeout(r, drawn ? 60 : 5));
+            if (drawn) {
+                const list = drawn.querySelector('.pm-choices-list');
+                const box = list.getBoundingClientRect();
+                const marked = drawn.querySelector('.pm-choices-row:has(:checked)')?.getBoundingClientRect();
+                window.__lastPopup.drawn = {
+                    height: box.height, scrolls: list.scrollHeight > list.clientHeight,
+                    markInView: !marked || (marked.top >= box.top - 1 && marked.bottom <= box.bottom + 1),
+                    focus: drawn.contains(document.activeElement) && document.activeElement.classList.contains('pm-choices-mark'),
+                };
+                drawn.remove();
+            }
             // An answer given as a function: something else happens while the question is up.
-            return typeof next === 'function' ? next() : next;
+            const answer = typeof next === 'function' ? next() : next;
+            // A list to choose from: a name marks its row, a list of names exactly those, then OK. Answered
+            // true, it is agreed to as it stands.
+            const rows = message instanceof Element ? [...message.querySelectorAll('.pm-choices-row')] : [];
+            if (!rows.length || typeof answer === 'boolean' || answer == null) return answer;
+            const wanted = [answer].flat();
+            const nameOf = row => row.querySelector('.pm-choices-name').firstChild.textContent;
+            for (const row of rows) {
+                const input = row.querySelector('input');
+                if (input.checked !== wanted.includes(nameOf(row))) input.click();
+            }
+            const missing = wanted.filter(name => !rows.some(row => nameOf(row) === name));
+            if (missing.length) throw new Error(`no such choice: ${missing.join(', ')}`);
+            return true;
         },
         SlashCommandParser: { commands: slashCommands, addCommandObject(command) { slashCommands[command.name] = command; } },
         SlashCommand: { fromProps: props => ({ ...props }) },
@@ -261,6 +291,12 @@
                 const value = window.__stCommand.deliverUnnamed(command.unnamed, { engine });
                 window.__received.push({ command: command.name, args, value });
                 await runCommand(command.name, args, value);
+                // On request, the whole of a switch: the tile is marked, and SillyTavern says who is on.
+                if (window.__switchTells && command.name === 'persona-set' && args.mode !== 'temp') {
+                    const chosen = findPersona(value);
+                    if (chosen) window.__selectAvatar(chosen.avatar);
+                    await eventSource.emit(event_types.PERSONA_CHANGED, activeAvatar());
+                }
             }
         },
         // SillyTavern's synchronous counter blocks on a server request; counted so a test can
@@ -285,7 +321,7 @@
     };
     window.toastr = (() => {
         const log = window.__toasts = [];
-        const show = kind => msg => { log.push([kind, msg]); const t = document.createElement('div'); t.className = 'toast'; t.textContent = `${kind}: ${msg}`; document.getElementById('toast-container')?.append(t); setTimeout(() => t.remove(), 3000); };
+        const show = kind => msg => { log.push([kind, msg]); const t = document.createElement('div'); t.className = `toast toast-${kind}`; t.textContent = `${kind}: ${msg}`; document.getElementById('toast-container')?.append(t); setTimeout(() => t.remove(), 3000); };
         return { info: show('info'), success: show('success'), warning: show('warning'), error: show('error') };
     })();
     // The async clipboard, stubbed: the last text written is kept. __clipboardOff() takes it away,
@@ -332,6 +368,8 @@
             return new Response(JSON.stringify(listing), { status: 200 });
         }
         if (u.startsWith('/api/sprites/upload')) {
+            // On request: a server gone to sleep, which answers nothing until the request's own limit.
+            if (window.__uploadHang) return new Promise((_, reject) => { opts.signal.addEventListener('abort', () => reject(opts.signal.reason)); });
             // What went up, for the smoke test: the file's name, format and pixel size.
             const file = opts?.body instanceof FormData ? [...opts.body.values()].find(value => value instanceof File) : null;
             if (file) {

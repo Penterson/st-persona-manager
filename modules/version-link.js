@@ -2,7 +2,7 @@
    chat opens, and /pm-version puts one on by name. SillyTavern locks a persona to a chat or a
    character, not what the persona says there. The stored shape is version.characters: the characters'
    avatar files, a group as group:<id>. Pure but for the commands' registration. */
-import { isPlainObject } from './store.js';
+import { isPlainObject, findVersion } from './store.js';
 import { CHAT_METADATA_KEY } from './avatar-cycle.js';
 
 const GROUP = 'group:';
@@ -49,6 +49,30 @@ export function linkCharacter(persona, version, key) {
     const from = unlinkCharacter(persona, key);
     setLinks(version, [...linkedCharacters(version), key]);
     return from;
+}
+
+// Links these characters to the version and no others; one held by another version moves. Answers whether
+// anything changed.
+export function linkOnly(persona, version, keys) {
+    const links = () => JSON.stringify(persona.versions.map(entry => linkedCharacters(entry).sort()));
+    const before = links();
+    for (const key of keys) unlinkCharacter(persona, key);
+    setLinks(version, [...new Set(keys)]);
+    return links() !== before;
+}
+
+/* Everyone a version can be linked to: { key, name, image, group }, the open chat's first, then the rest by
+   name. image is the character's thumbnail, null for a group. */
+export function linkTargets(ctx) {
+    const here = characterKey(ctx);
+    const picture = file => { try { return ctx.getThumbnailUrl?.('avatar', file) ?? null; } catch { return null; } };
+    const targets = [
+        ...(ctx?.characters ?? []).filter(character => character?.avatar)
+            .map(character => ({ key: character.avatar, name: String(character.name ?? ''), image: picture(character.avatar), group: false })),
+        ...(ctx?.groups ?? []).filter(group => isSet(group?.id))
+            .map(group => ({ key: GROUP + group.id, name: String(group.name ?? ''), image: null, group: true })),
+    ];
+    return targets.sort((a, b) => (b.key === here) - (a.key === here) || a.name.localeCompare(b.name));
 }
 
 // SillyTavern renames a character's file with the character. Answers how many links followed.
@@ -114,8 +138,7 @@ export function keepChatCombo(chatMetadata, avatar, combo) {
 // The persona's default version: put on when a chat opens whose character has no version linked.
 export function defaultVersion(persona) {
     const id = persona?.defaultVersionId;
-    if (typeof id !== 'string' || !id) return null;
-    return (Array.isArray(persona.versions) ? persona.versions : []).find(version => version?.id === id) ?? null;
+    return typeof id === 'string' && id ? findVersion(persona, id) : null;
 }
 
 const COMMAND = 'pm-version';

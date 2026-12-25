@@ -9,7 +9,7 @@ import { freshContext, saveSettings, getPrecisePath, avatarBlockReport } from '.
 import { addLog, expireOldHistory, enforceGlobalBudget, trimPerVariant } from './history.js';
 import { resolveFolderKey, buildImgHtml, withoutBackups, listAssets, resetBackupSession } from './assets.js';
 import {
-    notify, askConfirm, scheduleAutoName, cancelAutoName, requestManager, downloadFile, fileStamp, readPickedFile, forgetSession,
+    notify, askConfirm, setAutoName, requestManager, downloadFile, fileStamp, readPickedFile, forgetSession,
 } from './quickbar.js';
 import { el, track, runCleanups, blockDrawerClose, isComposingKey, selectOf, bandRow, button, applyGround } from './dom.js';
 import { invalidateManagerCaches } from './manager.js';
@@ -68,12 +68,9 @@ function toggleField(key, labelText, hint) {
     input.type = 'checkbox';
     input.dataset.pmKey = key;
     input.addEventListener('change', () => {
+        // Automatic naming acts on the chat on screen as well.
+        if (key === 'autoLocalName') { setAutoName(input.checked); syncFields(); return; }
         if (!writeSetting(key, input.checked)) { syncFields(); return; }
-        // Auto naming acts on the chat already on screen instead of waiting for a message.
-        if (key === 'autoLocalName') {
-            if (input.checked) scheduleAutoName();
-            else cancelAutoName();
-        }
         // A pending outside edit is taken in as soon as the switch goes on.
         if (key === 'autoAbsorbOutside' && input.checked && autoAbsorbAnnounced()) {
             document.dispatchEvent(new CustomEvent('pm:changed'));

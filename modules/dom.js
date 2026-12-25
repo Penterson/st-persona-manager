@@ -369,13 +369,19 @@ export function frameTask(fn) {
 export function debounced(fn, ms) {
     let timer = 0;
     return {
-        schedule() {
+        schedule(wait = ms) {
             if (timer) clearTimeout(timer);
-            timer = setTimeout(() => { timer = 0; fn(); }, ms);
+            timer = setTimeout(() => { timer = 0; fn(); }, wait);
         },
         cancel() {
             if (timer) clearTimeout(timer);
             timer = 0;
+        },
+        // Now, where a run is waited for. Answers what it answers.
+        flush() {
+            if (!timer) return undefined;
+            this.cancel();
+            return fn();
         },
     };
 }
@@ -506,6 +512,15 @@ function leftByPress(panel, field) {
     return !!control && panel.contains(control) && !isTextEntry(control) && control.tagName !== 'LABEL';
 }
 
+/* The same as a question comes up: its popup gives the focus back to the field as it closes, and the draw showing what
+   the answer did waited for the keyboard to be put away, over a text no longer the one in use. Asked by a key
+   (Escape on a PC), the field keeps the caret. */
+export function leaveFieldByPress() {
+    const field = globalThis.document?.activeElement;
+    const panel = field?.closest?.('.pm-panel');
+    if (panel && isTextEntry(field) && leftByPress(panel, field)) field.blur();
+}
+
 // A field's text and selection, carried across a rebuild.
 export function fieldSnapshot(input) {
     return input ? { value: input.value, start: input.selectionStart, end: input.selectionEnd } : null;
@@ -553,9 +568,12 @@ const LINE_PX = 40;
 
 function scrollByKeys(host) {
     host.addEventListener('keydown', e => {
-        if (e.target !== host || e.ctrlKey || e.altKey || e.metaKey) return;
+        // With Shift the keys draw out a selection made by dragging; only the space bar turns round.
+        if (e.ctrlKey || e.altKey || e.metaKey || (e.shiftKey && e.key !== ' ')) return;
         const scroll = host.querySelector('.pm-scroll');
-        if (!scroll) return;
+        // A control outside the box that scrolls (a tab, a header button) has no use for these keys but Space.
+        const idle = e.target === host || (!scroll?.contains(e.target) && !isTextEntry(e.target) && e.target.tagName !== 'SELECT' && e.key !== ' ');
+        if (!scroll || !idle) return;
         const page = scroll.clientHeight * 0.9;
         const by = { Home: -Infinity, End: Infinity, PageUp: -page, PageDown: page, ' ': e.shiftKey ? -page : page, ArrowUp: -LINE_PX, ArrowDown: LINE_PX }[e.key];
         if (by === undefined) return;
@@ -741,12 +759,14 @@ function isStrayTap(e, type) {
     // Rows of one kind read alike (버전 1, 버전 2): whose row it is tells them apart.
     const owned = control?.closest('[data-pm-version], [data-pm-avatar]')?.dataset;
     const owner = owned?.pmVersion ?? owned?.pmAvatar ?? '';
-    const tap = { at: e.timeStamp, x: e.clientX, y: e.clientY, control, name: control ? `${controlName(control)} ${owner}` : '', handled: performance.now() };
+    const tap = { at: e.timeStamp, x: e.clientX, y: e.clientY, control, name: control ? `${controlName(control)} ${owner}` : '', handled: performance.now(), ours: !!control?.closest('.pm-panel') };
     const doubled = !!before && (type === 'mouse' ? e.detail > 1
         : tap.at - before.at < DOUBLE_TAP_MS && Math.hypot(tap.x - before.x, tap.y - before.y) < DOUBLE_TAP_PX);
     // The tap before closed one of our screens: this one is its double tap, wherever it lands
-    // (a swipe arrow, a Quick Reply, the send button).
-    const stray = doubled && (!!before.closed || (!!before.name && !!control?.closest('.pm-panel') && before.name !== tap.name));
+    // (a swipe arrow, a Quick Reply, the send button). Or it asked a question: whatever of the popup has come up under the
+    // finger, its OK too.
+    const stray = doubled && (!!before.closed || (!!before.name && before.name !== tap.name
+        && (tap.ours || (before.ours && !!e.target?.closest?.('.popup')))));
     // A third tap is compared with the one that counted: with the dropped one, it passed.
     if (stray) Object.assign(before, { at: tap.at, x: tap.x, y: tap.y });
     else lastTap = tap;
@@ -810,6 +830,21 @@ export function pressedInside(node) {
     if (!target || !node?.contains?.(target)) return false;
     const control = target.closest?.(PRESSABLE);
     return !!control && node.contains(control);
+}
+
+/* A draw replaces every control on its screen, so one asked for while a control there is pressed waits for the
+   release and its click. One such draw is queued, however many are asked for. */
+export function pressHold(scheduleDraw) {
+    let queued = false;
+    return {
+        wait(panel) {
+            if (!pressedInside(panel)) return false;
+            if (!queued) { queued = true; afterGesture(() => { queued = false; scheduleDraw(); }); }
+            return true;
+        },
+        // On open: a draw queued behind a press that teardown dropped would otherwise block the next one.
+        reset() { queued = false; },
+    };
 }
 
 // Where and when the last press began; kept after the press ends (pressedWithin).

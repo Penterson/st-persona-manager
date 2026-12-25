@@ -8,9 +8,9 @@ import { validCrop, coverSize, clampView, cropFromView, viewFromCrop, cropPixels
 import { resolveAvatar, findDuplicateNames } from '../modules/ctx.js';
 import {
     canDeleteSection, removeSection, moveSection, deleteVariant, versionSummary, rowKey, draftKey,
-    putDraft, peekDraft, dropDraft, clearDrafts, previewText, historyView, parseImportedRoot,
+    putDraft, peekDraft, dropDraft, clearDrafts, previewText, historyView, keptTexts, changedPart, parseImportedRoot,
     buildReplaceBlocks, planFullTextSave, applyReplacement, makeReplaceVersion, replaceVersionUndo, undoReplaceVersion,
-    duplicatePersona, copyPersonaOnto, bindAsset, boundAsset, versionImageState, toggleAssetSelection,
+    duplicatePersona, copyPersonaOnto, bindAsset, boundAsset, versionImageState, chooseAssets,
     insertAtCursor, insertTagText, readSelectOptions, parseDepth, missingDefaultSections, fillDefaultSections,
     setLocalName, localName, countSize, duplicateVersionIn, reorderSection, addTag, removeTag,
 } from '../modules/manager-pure.js';
@@ -136,6 +136,16 @@ test('addLog collapses repeated system lines and caps at 200', () => {
     assert.equal(p.log.length, 200);
 });
 
+test('diffWords: two texts with little in common are shown one after the other', () => {
+    const [before, after] = ['말수가 적고 관찰이 빠르다. 화가 나면 더 조용해진다.', '평소보다 말이 많아지고 자주 웃는다. 비밀을 더 흘린다.'];
+    const parts = diffWords(before, after);
+    assert.deepEqual(parts.map(part => [part.type, part.text]), [['del', before], ['add', after]]);
+    assert.equal(parts.truncated, false);
+    // A text with a sentence changed, or only added to, is still read word by word.
+    assert.ok(diffWords(`${before} 우유를 좋아한다.`, `${before} 커피를 좋아한다.`).some(part => part.type === 'same'));
+    assert.deepEqual(diffWords('짧은 글', `짧은 글 ${after}`).map(part => part.type), ['same', 'add']);
+});
+
 test('diffWords round-trips a one-word change', () => {
     const parts = diffWords('a b c', 'a x c');
     assert.equal(parts.map(p => p.type !== 'add' ? p.text : '').join(''), 'a b c');
@@ -246,10 +256,30 @@ test('previewText and historyView', () => {
     const p = makeDefaultPersona(ids);
     const v = p.variants[p.sections[0].id][0];
     p.history = { [v.id]: [{ at: 1, text: 'old' }, { at: 2, text: 'newer' }] };
-    const view = historyView(p, v.id);
-    assert.equal(view[0].count, 2);
-    assert.deepEqual(view[0].snapshots.map(s => s.index), [1, 0]);
-    assert.deepEqual(historyView(p, null)[0].snapshots, []);
+    assert.equal(historyView(p)[0].count, 2);
+    assert.deepEqual(keptTexts(p, v.id).map(row => row.entry.text), ['newer', 'old']);
+});
+
+test('keptTexts: every choice\'s texts by time, each with the one that took its place', () => {
+    const p = {
+        sections: [{ id: 's', name: '외모' }, { id: 't', name: '성격' }],
+        variants: { s: [{ id: 'a', label: '낮', text: '셋' }], t: [{ id: 'b', label: '기본', text: '나' }, { id: 'c', label: '밤', text: '' }] },
+        history: { a: [{ at: 10, text: '하나' }, { at: 30, text: '둘' }], b: [{ at: 20, text: '가' }], gone: [{ at: 99, text: '없음' }] },
+    };
+    assert.deepEqual(keptTexts(p).map(row => [row.sectionName, row.label, row.entry.text, row.next]),
+        [['외모', '낮', '둘', '셋'], ['성격', '기본', '가', '나'], ['외모', '낮', '하나', '둘']]);
+    assert.deepEqual(keptTexts(p, 'c'), []);
+    assert.deepEqual(keptTexts(null), []);
+});
+
+test('changedPart: from the word the next text differs in, whatever the start says', () => {
+    const base = '검은 머리에 큰 키, 늘 단정한 교복을 입고 다닌다. 말수가 적고';
+    assert.equal(changedPart(`${base} 조용하다`, `${base} 시끄럽다`), '…다닌다. 말수가 적고 조용하다');
+    assert.equal(changedPart('처음부터 다른 글', '다른 글'), '처음부터 다른 글');
+    // Its end was cut off, or nothing differs: its last words.
+    assert.equal(changedPart(base, base.slice(0, 20)), '…키, 늘 단정한 교복을 입고 다닌다. 말수가 적고');
+    assert.equal(changedPart(base, `${base} 덧붙임`), '…다닌다. 말수가 적고');
+    assert.equal(changedPart('', '글'), STRINGS.manager.previewEmpty);
 });
 
 test('clampSetting and parseImportedRoot', () => {
@@ -331,8 +361,8 @@ test('asset bindings and selections', () => {
     assert.deepEqual(versionImageState({ avatarAsset: 'x' }, ['x'], true), { label: 'x', state: 'ok' });
     assert.equal(versionImageState({ avatarAsset: 'x' }, [], false).state, 'unknown');
     assert.equal(versionImageState({ avatarAsset: 'x' }, [], true).state, 'missing');
-    assert.deepEqual(toggleAssetSelection(v, 'a', ['a', 'b']), ['b']);
-    assert.equal(toggleAssetSelection(v, 'a', ['a', 'b']), null);
+    assert.deepEqual(chooseAssets(v, ['b'], ['a', 'b']), ['b']);
+    assert.equal(chooseAssets(v, ['b', 'a'], ['a', 'b']), null);
     assert.equal(v.assetSelection, null);
 });
 
@@ -401,7 +431,7 @@ test('roster view, version line, auto name and collisions', () => {
     assert.equal(pickAutoName({ persona: { names: { en: 'Mira' } }, lang: 'en', avatar: 'a', personas }), null);
     assert.equal(pickAutoName({ persona: { names: { en: 'Other' } }, lang: 'en', avatar: 'a', personas }), null);
     assert.equal(pickAutoName({ persona: { names: { en: 'New' } }, lang: 'en', avatar: 'a', personas }), 'New');
-    assert.equal(nameCollides({ name: 'Char', characterName: 'Char' }), 'Char');
+    assert.equal(nameCollides({ name: 'Char', others: ['Char'] }), 'Char');
     assert.equal(nameCollides({ name: 'Me', chat: [{ name: 'Me', is_user: true }] }), null);
     assert.equal(nameCollides({ name: 'Bob', chat: [{ name: 'Bob', is_user: false }] }), 'Bob');
 });

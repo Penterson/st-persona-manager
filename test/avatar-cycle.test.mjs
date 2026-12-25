@@ -16,9 +16,10 @@ const PATHS = new Map([['walk', '/characters/p/walk.png'], ['sit', '/characters/
 const OWN = '/thumbnail?type=persona&file=a.png';
 
 test('a stored cycle reads back in a known shape', () => {
-    assert.deepEqual(normalizeCycle(null), { mode: 'off', files: [], withAvatar: false, deck: [], deckAt: 0 });
+    assert.deepEqual(normalizeCycle(null), { mode: 'off', files: [], withAvatar: false });
+    // deck, deckAt: where a shuffle stood, as builds before 0.6.2 stored it.
     assert.deepEqual(normalizeCycle({ mode: 'spin', files: ['a', 'a', 3, ''], withAvatar: 'yes', deck: ['a', 1], deckAt: 9 }),
-        { mode: 'off', files: ['a'], withAvatar: false, deck: ['a'], deckAt: 1 });
+        { mode: 'off', files: ['a'], withAvatar: false });
     assert.deepEqual([...CYCLE_MODES], ['off', 'random', 'shuffle', 'chat']);
     assert.equal(cycleIsSet(undefined), false);
     assert.equal(cycleIsSet({ mode: 'off', files: ['walk'] }), true);
@@ -45,28 +46,27 @@ test('a random pick stays inside the candidates', () => {
 
 test('a shuffle shows every candidate once per round and never repeats across a round\'s edge', () => {
     const random = seeded(42);
-    let cycle = normalizeCycle({ mode: 'shuffle', files: ['walk', 'sit', 'run'] });
-    const candidates = cycleCandidates(cycle, PATHS, OWN);
+    const candidates = cycleCandidates(normalizeCycle({ mode: 'shuffle', files: ['walk', 'sit', 'run'] }), PATHS, OWN);
     const shown = [];
+    let round;
     for (let i = 0; i < 30; i++) {
-        const next = nextShuffled(cycle, candidates, random);
+        const next = nextShuffled(round, candidates, random);
         shown.push(next.pick.key);
-        cycle = { ...cycle, deck: next.deck, deckAt: next.deckAt };
+        round = next.round;
     }
-    for (let round = 0; round < 10; round++) {
-        assert.deepEqual(shown.slice(round * 3, round * 3 + 3).sort(), ['run', 'sit', 'walk'], `round ${round}`);
+    for (let nth = 0; nth < 10; nth++) {
+        assert.deepEqual(shown.slice(nth * 3, nth * 3 + 3).sort(), ['run', 'sit', 'walk'], `round ${nth}`);
     }
     for (let i = 1; i < shown.length; i++) assert.notEqual(shown[i], shown[i - 1], `message ${i}`);
 });
 
 test('a shuffle deals anew when the candidates change', () => {
-    const cycle = normalizeCycle({ mode: 'shuffle', files: ['walk', 'sit'], deck: ['walk', 'sit'], deckAt: 1 });
     const more = cycleCandidates(normalizeCycle({ files: ['walk', 'sit', 'run'] }), PATHS, OWN);
-    const next = nextShuffled(cycle, more, seeded(3));
-    assert.deepEqual([...next.deck].sort(), ['run', 'sit', 'walk']);
-    assert.equal(next.deckAt, 1);
-    // The last picture shown (walk) does not open the new deck.
-    assert.notEqual(next.deck[0], 'walk');
+    const { round } = nextShuffled({ order: ['walk', 'sit'], at: 1 }, more, seeded(3));
+    assert.deepEqual([...round.order].sort(), ['run', 'sit', 'walk']);
+    assert.equal(round.at, 1);
+    // The last picture shown (walk) does not open the new round.
+    assert.notEqual(round.order[0], 'walk');
 });
 
 test('a chat keeps its picture until asked for another', () => {
@@ -93,8 +93,9 @@ test('the picture for a message follows the way chosen', () => {
     assert.equal(pictureForMessage({ mode: 'random', files: ['gone'] }, base), null);
     assert.deepEqual(pictureForMessage({ mode: 'random', files: ['sit'] }, { ...base, random: () => 0 }), { url: '/characters/p/sit.png' });
     const dealt = pictureForMessage({ mode: 'shuffle', files: ['sit', 'walk'] }, { ...base, random: () => 0 });
-    assert.equal(dealt.deck.deckAt, 1);
-    assert.ok(['/characters/p/sit.png', '/characters/p/walk.png'].includes(dealt.url));
+    assert.equal(dealt.round.at, 1);
+    const [first, second] = [dealt.url, pictureForMessage({ mode: 'shuffle', files: ['sit', 'walk'] }, { ...base, round: dealt.round }).url];
+    assert.deepEqual([first, second].sort(), ['/characters/p/sit.png', '/characters/p/walk.png']);
     const meta = {};
     const fresh = pictureForMessage({ mode: 'chat', files: ['walk'], withAvatar: true }, { ...base, chatMetadata: meta, random: () => 0.99 });
     assert.deepEqual(fresh, { url: OWN, chatKey: OWN_PICTURE });

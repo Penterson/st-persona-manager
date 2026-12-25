@@ -6,7 +6,7 @@ import { clampView, cropFromView, validCrop } from '../modules/framing.js';
 import { chatSources, contextLanguage, stripMarkup } from '../modules/search-pure.js';
 import { migrate, SCHEMA_VERSION } from '../modules/store.js';
 import { selectedNames, groupLabelOf } from '../modules/assets.js';
-import { shownAssets, toggleAssetSelection, versionsBindingAsset } from '../modules/manager-pure.js';
+import { shownAssets, chooseAssets, versionsBindingAsset } from '../modules/manager-pure.js';
 import { describeSelection } from '../modules/quickbar-pure.js';
 import { compose, planAbsorb } from '../modules/compose.js';
 import { cardGreetings, syncGreetingUser } from '../modules/greeting.js';
@@ -85,7 +85,8 @@ test('a 0.2.0 group label in a selection covers every file of the group, a file 
     assert.equal(shownAssets({ assetSelection: ['pose'] }, ['pose', 'pose-1']).has('pose'), true);
     // Unticking one file of a legacy group keeps the rest of it.
     const version = { assetSelection: ['pose', 'smile'] };
-    assert.deepEqual(toggleAssetSelection(version, 'pose-1', all), ['pose-2', 'Smile']);
+    const shown = [...shownAssets(version, all)];
+    assert.deepEqual(chooseAssets(version, shown.filter(name => name !== 'pose-1'), all), ['pose-2', 'Smile']);
 });
 
 test('the delete warning counts versions bound under the old lowercased label', () => {

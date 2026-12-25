@@ -14,7 +14,7 @@ import { clearSearchCaches } from './search-pure.js';
 import { resolveFolderKey, listAssets, pinAssetSelections } from './assets.js';
 import { recordUse } from './roster.js';
 import { keepingUndo } from './manager-pure.js';
-import { versionApplicable } from './quickbar-pure.js';
+import { versionApplicable, selectionSaved, rememberCombo } from './quickbar-pure.js';
 
 let preciseApi = null;
 let cache = null;
@@ -198,12 +198,16 @@ function createRecord(ctx, root, avatarId, mode) {
     return persona;
 }
 
+// The avatar's record for a write, or null. A newer build's root is a copy (store.js futureView): what is written
+// there is never stored.
+export function writableRecord(avatarId) {
+    const root = getRoot();
+    return root && !root.readOnly ? getPersona(root, avatarId) : null;
+}
+
 // A log line on the avatar's record, if it still has one, saved.
 export function logFor(avatarId, kind, detail) {
-    const root = getRoot();
-    // A newer build's root is a copy (store.js futureView): a line added there is never stored.
-    if (!root || root.readOnly) return;
-    const persona = getPersona(root, avatarId);
+    const persona = writableRecord(avatarId);
     if (!persona) return;
     addLog(persona, kind, detail, Date.now());
     provider()?.saveSettingsDebounced?.();
@@ -297,8 +301,8 @@ function keepOutsideText(ctx, avatarId, persona) {
 }
 
 /* Told of every save of a record, kept text or written (quickbar.js rememberChatCombo): each comes through
-   writeOrKeep, but for a new record's first one (createRecord, which tells of itself) and an edit taken in
-   from SillyTavern's box, which changes no pick. One listener, set at boot. */
+   writeOrKeep, but for a new record's first one (createRecord) and an edit taken in from SillyTavern's box
+   (autoAbsorbOutside), which tell of themselves. One listener, set at boot. */
 let written = null;
 export function onWritten(fn) { written = typeof fn === 'function' ? fn : null; }
 
@@ -445,11 +449,15 @@ export function putOnMatchingVersion() {
     if (!persona || !hasDiverged(ctx, active.avatar, persona)) return;
     const text = ctx.powerUserSettings?.persona_descriptions?.[active.avatar]?.description ?? '';
     if (!text.trim() || sameText(compose(persona).text, text)) return;
+    // Left for the user to settle since a settings import (compose.js holdImportedAbsorb), another version's text too.
+    if (persona.absorbHoldSig === textSignature(text)) return;
     // Of two that read the same, the one whose combination was changed.
     const on = findVersion(persona, persona.activeVersionId);
     const version = [on, ...(persona.versions ?? [])].find(entry => entry && versionApplicable(persona, entry.id)
         && sameText(composePicked(persona, entry.picks).text, text));
     if (!version) return;
+    // As with a version put on by hand, a combination no version holds has a way back.
+    if (!selectionSaved(persona)) rememberCombo(active.avatar, persona);
     persona.activeVersionId = version.id;
     persona.activePicks = { ...version.picks };
     markComposed(persona, text, compose(persona).text);
@@ -529,6 +537,8 @@ export function autoAbsorbOutside() {
     markComposed(persona, text);
     ctx.saveSettingsDebounced?.();
     refreshWith(ctx);
+    // An item left out is in again once its text is typed.
+    tellWritten(active.avatar, persona);
     return { ok: true, changed };
 }
 

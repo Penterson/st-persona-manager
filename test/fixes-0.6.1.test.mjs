@@ -396,7 +396,7 @@ test('a backup in the folder that is on no record is taken over, the first one o
         return new Response(new Blob(['png'], { type: 'image/png' }), { status: 200 });
     };
     try {
-        const persona = { avatarBackup: null, avatarWritten: null, versions: [] };
+        const persona = { avatarBackup: null, avatarWritten: null, versions: [], log: [{ at: 1699999999999, kind: 'import', detail: '' }] };
         const ctx = { getRequestHeaders: () => ({}), getThumbnailUrl: () => null, powerUserSettings: {} };
         const result = await applyBoundImage({ ctx, root: { personas: { 'z.png': persona }, settings: {} }, persona, avatarId: 'z.png', label: 'a', crop: null, force: false, known: [{ label: 'a', path: '/characters/f/a.png' }], now: 9 });
         assert.equal(result.ok, true);
@@ -409,6 +409,16 @@ test('a backup in the folder that is on no record is taken over, the first one o
         const again = await applyBoundImage({ ctx, root: { personas: { 'z.png': anew }, settings: {} }, persona: anew, avatarId: 'z.png', label: 'a', crop: null, force: false, known: null, now: 1700000000030 });
         assert.equal(again.backup.label, 'pm-backup-1700000000030');
         assert.deepEqual(sent, ['pm-backup-1700000000030', 'avatar']);
+        // Taken in from a file or copied from another persona, a record began just as well; with the change log
+        // cleared nobody can tell. The picture shown now is kept first in each.
+        for (const log of [[{ at: 1700000000020, kind: 'persona-import', detail: '' }], [{ at: 1700000000020, kind: 'persona-copy', detail: '' }], []]) {
+            resetBackupSession('z.png');
+            sent.length = 0;
+            const other = { avatarBackup: null, avatarWritten: null, versions: [], log };
+            const taken = await applyBoundImage({ ctx, root: { personas: { 'z.png': other }, settings: {} }, persona: other, avatarId: 'z.png', label: 'a', crop: null, force: false, known: null, now: 1700000000040 });
+            assert.equal(taken.backup.label, 'pm-backup-1700000000040', JSON.stringify(log));
+            assert.deepEqual(sent, ['pm-backup-1700000000040', 'avatar'], JSON.stringify(log));
+        }
     } finally { globalThis.fetch = real; }
 });
 

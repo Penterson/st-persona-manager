@@ -61,12 +61,6 @@ test('strings: the full-text entry and its view toggle no longer share a label',
     assert.equal(STRINGS.manager.itemSelect, '여러 항목 삭제');
 });
 
-test('strings: the close question for an editor alone is gone, with every use of it', () => {
-    assert.equal('confirmCloseDirty' in STRINGS.manager, false);
-    const source = readFileSync(new URL('../modules/manager.js', import.meta.url), 'utf8');
-    assert.equal(source.includes('confirmCloseDirty'), false);
-});
-
 test('manager.js: no drawer is closed without the item menu (closeRows)', () => {
     const source = readFileSync(new URL('../modules/manager.js', import.meta.url), 'utf8');
     // The only plain resets left are closeRows itself and the per-list "row is gone" checks.

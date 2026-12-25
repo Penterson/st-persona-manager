@@ -33,7 +33,7 @@ function movingEnd(host, boxes, before) {
     if (field?.tagName === 'TEXTAREA' && host.contains(field)) {
         const { selectionStart: from, selectionEnd: to } = field;
         // A field does not say which end moves: the one that is not where it was.
-        return from === to ? null : { box: field, from, to, offset: before?.box === field && before.to === to ? from : to };
+        return from === to ? null : { box: field, to, offset: before?.box === field && before.to === to ? from : to };
     }
     const selection = document.getSelection();
     if (!selection || selection.isCollapsed) return null;

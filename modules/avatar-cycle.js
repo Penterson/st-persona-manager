@@ -8,15 +8,15 @@
                 round, in a shuffled order), 'chat' (one candidate per chat, kept in its metadata)
      files      asset labels chosen as candidates
      withAvatar whether the persona's own picture is a candidate too
-     deck       the shuffle's current order, as candidate keys
-     deckAt     how many of the deck have been shown */
+   Where a shuffle stands is not in it (nextShuffled): stored there, each message sent saved every setting. */
 
 export const CYCLE_MODES = Object.freeze(['off', 'random', 'shuffle', 'chat']);
 
 // The candidate key of the persona's own picture: no asset label is empty.
 export const OWN_PICTURE = '';
 
-// The key under the chat's metadata holding each persona's picture for that chat.
+// The key under the chat's metadata holding, per persona, its picture (avatarCycle) and its combination (combo,
+// version-link.js) in that chat.
 export const CHAT_METADATA_KEY = 'persona-manager';
 
 // A stored cycle read back in a known shape, whatever an import or an older build left.
@@ -25,9 +25,7 @@ export function normalizeCycle(raw) {
     const files = Array.isArray(raw?.files)
         ? [...new Set(raw.files.filter(file => typeof file === 'string' && file))]
         : [];
-    const deck = Array.isArray(raw?.deck) ? raw.deck.filter(key => typeof key === 'string') : [];
-    const deckAt = Number.isInteger(raw?.deckAt) && raw.deckAt >= 0 ? Math.min(raw.deckAt, deck.length) : 0;
-    return { mode, files, withAvatar: raw?.withAvatar === true, deck, deckAt };
+    return { mode, files, withAvatar: raw?.withAvatar === true };
 }
 
 // Whether a cycle holds anything the user set.
@@ -64,26 +62,23 @@ export function shuffled(keys, random = Math.random) {
     return out;
 }
 
-/* The next picture of a shuffle. The deck is dealt in order; a new one is shuffled when it has run
-   out or no longer holds exactly the candidates, and it never starts with the picture shown last.
-   Answers the pick and the deck state to store. */
-export function nextShuffled(cycle, candidates, random = Math.random) {
-    if (!candidates?.length) return { pick: null, deck: [], deckAt: 0 };
+/* The next picture of a shuffle, and the round to go on with: { order, at }, the candidates' keys as shuffled and how
+   many of them have been shown. A new round begins when the last one has run out or no longer holds exactly the
+   candidates, and never with the picture shown last. */
+export function nextShuffled(round, candidates, random = Math.random) {
     const keys = candidates.map(candidate => candidate.key);
-    const sameSet = cycle.deck.length === keys.length && keys.every(key => cycle.deck.includes(key));
-    let deck = cycle.deck;
-    let at = cycle.deckAt;
-    if (!sameSet || at >= deck.length) {
-        const last = at > 0 ? cycle.deck[at - 1] : null;
-        deck = shuffled(keys, random);
-        if (deck.length > 1 && deck[0] === last) {
-            const swap = 1 + Math.floor(random() * (deck.length - 1));
-            [deck[0], deck[swap]] = [deck[swap], deck[0]];
+    let { order, at } = round ?? { order: [], at: 0 };
+    const sameSet = order.length === keys.length && keys.every(key => order.includes(key));
+    if (!sameSet || at >= order.length) {
+        const last = at > 0 ? order[at - 1] : null;
+        order = shuffled(keys, random);
+        if (order.length > 1 && order[0] === last) {
+            const swap = 1 + Math.floor(random() * (order.length - 1));
+            [order[0], order[swap]] = [order[swap], order[0]];
         }
         at = 0;
     }
-    const key = deck[at];
-    return { pick: candidates.find(candidate => candidate.key === key) ?? null, deck, deckAt: at + 1 };
+    return { pick: candidates.find(candidate => candidate.key === order[at]), round: { order, at: at + 1 } };
 }
 
 /* The chat's picture: the one kept for the chat while it is still a candidate, else one picked at
@@ -119,23 +114,23 @@ export function keepChatKey(chatMetadata, avatar, key) {
 
 /* Whether a pick has to wait for the folder's listing: with files chosen and none listed (the
    listing is in flight or failed) every file drops out of the candidates, and a pick would
-   overwrite the chat's kept picture and the shuffle deck. */
+   overwrite the chat's kept picture and the shuffle's round. */
 export function cycleAwaitsListing(rawCycle, listed) {
     return !listed && normalizeCycle(rawCycle).files.length > 0;
 }
 
 /* The picture a message sent as the persona should show, or null to leave SillyTavern's stamp.
-   Answers { url, deck } with deck set when the shuffle's state moved, and chatKey set when the
-   chat's picture was picked anew. */
-export function pictureForMessage(rawCycle, { paths, ownUrl, chatMetadata, avatar, random = Math.random } = {}) {
+   Answers { url }, with the shuffle's round to go on with, or with chatKey when the chat's picture was
+   picked anew. round: the persona's own from the message before. */
+export function pictureForMessage(rawCycle, { paths, ownUrl, chatMetadata, avatar, round, random = Math.random } = {}) {
     const cycle = normalizeCycle(rawCycle);
     if (cycle.mode === 'off') return null;
     const candidates = cycleCandidates(cycle, paths, ownUrl);
     if (!candidates.length) return null;
     if (cycle.mode === 'random') return { url: pickRandom(candidates, random).url };
     if (cycle.mode === 'shuffle') {
-        const next = nextShuffled(cycle, candidates, random);
-        return next.pick ? { url: next.pick.url, deck: { deck: next.deck, deckAt: next.deckAt } } : null;
+        const next = nextShuffled(round, candidates, random);
+        return { url: next.pick.url, round: next.round };
     }
     const { pick, fresh } = chatPick(keptChatKey(chatMetadata, avatar), candidates, random);
     if (!pick) return null;

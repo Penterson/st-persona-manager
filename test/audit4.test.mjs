@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { syncGreetingUser, syncGreetingInContext } from '../modules/greeting.js';
 import { compose, planAbsorb } from '../modules/compose.js';
 import { selectedNames, pinAssetSelections, registerAssetMacros, applyBoundImage, pendingImageKey, restoreAvatarBackup, OTHER_PICTURE } from '../modules/assets.js';
-import { shownAssets, toggleAssetSelection, pictureSettled, parseImportedRoot, duplicateVersionIn } from '../modules/manager-pure.js';
+import { shownAssets, chooseAssets, pictureSettled, parseImportedRoot, duplicateVersionIn } from '../modules/manager-pure.js';
 import { writtenKey } from '../modules/framing.js';
 
 /* greeting: only the {{user}} slots change */
@@ -122,16 +122,16 @@ test('a selection marked exact keeps a deleted file\'s name from covering its gr
     assert.deepEqual([...selectedNames(['pose'], ['pose-1', 'pose-2'])], ['pose-1', 'pose-2']);
 });
 
-test('a toggle marks the selection exact, so deleting a file does not select a sibling', () => {
+test('choosing marks the selection exact, so deleting a file does not select a sibling', () => {
     const version = { assetSelection: null };
-    toggleAssetSelection(version, 'pose-blush', ['pose', 'pose-blush', 'smile']);
+    chooseAssets(version, ['smile', 'pose'], ['pose', 'pose-blush', 'smile']);
     assert.deepEqual(version.assetSelection, ['pose', 'smile']);
     assert.equal(version.assetSelectionExact, true);
     // pose.png deleted
     assert.equal(shownAssets(version, ['pose-blush', 'smile']).has('pose-blush'), false);
     assert.equal(shownAssets(version, ['pose-blush', 'smile']).has('smile'), true);
     // Ticking everything again goes back to "all", unmarked.
-    toggleAssetSelection(version, 'pose-blush', ['pose', 'pose-blush', 'smile']);
+    chooseAssets(version, ['pose', 'pose-blush', 'smile'], ['pose', 'pose-blush', 'smile']);
     assert.equal(version.assetSelection, null);
     assert.equal(Object.hasOwn(version, 'assetSelectionExact'), false);
 });
@@ -331,11 +331,11 @@ test('a duplicated version keeps the exactness marks of its selection and pictur
     assert.equal(shownAssets(copy, ['pose-blush', 'smile']).has('pose-blush'), false);
 });
 
-test('ticking a file keeps the names whose files are gone', () => {
+test('choosing files keeps the names whose files are gone', () => {
     const version = { assetSelection: ['pose', 'gone'], assetSelectionExact: true };
-    assert.deepEqual(toggleAssetSelection(version, 'smile', ['pose', 'smile', 'extra']), ['pose', 'smile', 'gone']);
-    // Every listed file ticked: back to all.
-    assert.equal(toggleAssetSelection(version, 'extra', ['pose', 'smile', 'extra']), null);
+    assert.deepEqual(chooseAssets(version, ['pose', 'smile'], ['pose', 'smile', 'extra']), ['pose', 'smile', 'gone']);
+    // Every listed file chosen: back to all.
+    assert.equal(chooseAssets(version, ['pose', 'smile', 'extra'], ['pose', 'smile', 'extra']), null);
 });
 
 test('a version tapped while a restore waits is written after it, and a restore never skips a version write', async () => {

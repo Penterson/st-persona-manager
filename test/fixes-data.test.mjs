@@ -235,7 +235,7 @@ test('an upload goes out once, under the field SillyTavern reads', async () => {
     const sent = [];
     globalThis.fetch = async (url, options) => {
         sent.push([...options.body.keys()]);
-        return { ok: options.body.has('avatar'), status: options.body.has('avatar') ? 200 : 500 };
+        return { ok: options.body.has('avatar'), status: options.body.has('avatar') ? 200 : 500, text: async () => '{"ok":true}' };
     };
     try {
         const ctx = { getRequestHeaders: () => ({ 'Content-Type': 'application/json' }) };

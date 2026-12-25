@@ -33,7 +33,7 @@
     --pm-mass: var(--SmartThemeBodyColor);
     --pm-on-mass: var(--SmartThemeBlurTintColor);
     /* From the mass tokens, so it resolves against the opaque --pm-on-mass set below. */
-    --pm-mass-muted: color-mix(in srgb, var(--pm-on-mass) 68%, var(--pm-mass));
+    --pm-mass-muted: color-mix(in srgb, var(--pm-on-mass) 78%, var(--pm-mass));
     /* Secondary text is a fraction of the body colour, not --SmartThemeEmColor, which can fall
        under 4.5:1. --pm-muted-2 is for the smallest labels. */
     --pm-muted: color-mix(in srgb, currentColor 74%, transparent);
@@ -166,15 +166,27 @@
     background: var(--pm-on-mass);
 }
 
-/* The one scrolling box in each panel. The both-edges gutter keeps content still when a
-   scrollbar appears and ink blocks symmetric; contain keeps the chat behind still. */
+/* The one scrolling box in each panel. contain keeps the chat behind still. The system's own thin bar, over the content on
+   a phone and beside it with a mouse, where the gutter keeps the content still when it comes: a set width turns off
+   SillyTavern's ::-webkit-scrollbar, which took 11px at each edge of a phone's 411. */
 .pm-scroll {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    scrollbar-gutter: stable both-edges;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, currentColor 55%, transparent) transparent;
+    scrollbar-gutter: stable;
     overscroll-behavior: contain;
+}
+
+/* SillyTavern puts a shadow in the theme's colour under every text, for text on a blurred picture. The ground here is
+   opaque, and on a filled block the shadow smudged the letters. */
+.pm-panel,
+.pm-panel *,
+.pm-settings,
+.pm-settings * {
+    text-shadow: none;
 }
 
 .pm-quickbar-group {
@@ -198,13 +210,11 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 12px 8px;
 }
 
 .pm-quickbar-currentrow > .pm-quickbar-current {
     flex: 1 1 auto;
     min-width: 0;
-    padding: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -249,14 +259,10 @@
     border: 0 !important;
     background: transparent !important;
     box-shadow: none !important;
-    color: inherit;
     opacity: 0.7;
 }
 
-.pm-iconbtn:active {
-    opacity: 1;
-}
-
+.pm-iconbtn:active,
 .pm-iconbtn:hover,
 .pm-iconbtn:focus-visible {
     opacity: 1;
@@ -390,23 +396,27 @@
     .pm-manager-btn:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 }
 
-.pm-quickbar-rosterhead {
+/* A heading with buttons at its right end (quickbar.js headWithTools). As tall without them, so nothing under it
+   moves as they come and go. */
+.pm-quickbar-toolhead {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    padding-top: 6px;
+    box-sizing: border-box;
+    min-height: 46px;
 }
 
-/* Search and [⋯] at the right end of the heading line. */
-.pm-quickbar-rosterhead-tools {
+.pm-quickbar-headtools {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 4px;
-    flex: none;
+    min-width: 0;
 }
 
-.pm-quickbar-rosterhead-tools > .pm-quickbar-btn {
+.pm-quickbar-headtools > .pm-quickbar-btn {
     font-size: var(--mainFontSize, 15px);
     letter-spacing: 0;
     text-transform: none;
@@ -455,6 +465,7 @@
 }
 
 .pm-quickbar-sort {
+    text-overflow: ellipsis;
     box-sizing: border-box;
     min-height: 44px;
     max-width: 40vw;
@@ -463,21 +474,21 @@
     font-size: 0.78em;
 }
 
+/* A line that scrolls sideways, without a bar under it on a touch screen. */
+/* No scrolling up and down: the chips reach past their line for the finger, and with a pixel to go the first swipe that
+   began here moved the line and not the panel. */
 .pm-quickbar-chips {
     display: flex;
     gap: 6px;
-    overflow-x: auto;
+    overflow: auto hidden;
     padding: 4px 12px 8px;
-}
-
-/* The folded version group's line: it scrolls sideways without a bar, like the group chips. */
-.pm-quickbar-vchips {
     scrollbar-width: none;
     overscroll-behavior-x: contain;
 }
 
-.pm-quickbar-vchips::-webkit-scrollbar {
-    display: none;
+/* A mouse neither drags the line nor scrolls it sideways, so there it has one. */
+@media (hover: hover) and (pointer: fine) {
+    .pm-quickbar-chips { scrollbar-width: thin; }
 }
 
 /* SillyTavern's persona locks: one line of switches, wrapping where a long name needs it. */
@@ -794,22 +805,27 @@
 
 .pm-manager-tab:first-child { border-left: none; }
 
-/* Where a second tap on the active tab goes (manager.js paintTabEnd). Drawn here, so the tab's text stays its
-   name; read out by the tab's title instead. */
+/* Where a second tap on the active tab goes (manager.js paintTabEnd): an arrow to a bar, unlike the ▼ of the persona list
+   above it on a phone, which opens something. Drawn here, so the tab's text stays its name and no font has to have the
+   arrow; read out by the tab's title instead. */
 .pm-manager-tab[data-pm-end]::after {
-    margin-left: 4px;
-    font-weight: 400;
-    content: '↓';
-    content: '↓' / '';
+    content: '';
+    display: inline-block;
+    width: 11px;
+    height: 12px;
+    margin-left: 5px;
+    vertical-align: -1px;
+    background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 12' fill='none' stroke='%23000' stroke-width='1.6'%3E%3Cpath d='M1 11.2h9M5.5 0v8M2 4.9l3.5 3.5L9 4.9'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 12' fill='none' stroke='%23000' stroke-width='1.6'%3E%3Cpath d='M1 11.2h9M5.5 0v8M2 4.9l3.5 3.5L9 4.9'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .pm-manager-tab[data-pm-end="up"]::after {
-    content: '↑';
-    content: '↑' / '';
+    transform: rotate(180deg);
 }
 
 /* Vertical reaches only: these controls butt against their neighbours sideways, and a 2px
-   reach meets the next one without overlapping (a fold head's 40px box plus 2 + 2 is 44). */
+   reach meets the next one without overlapping. */
 .pm-manager-tab::before,
 .pm-manager-rowname::before,
 .pm-manager-target::before,
@@ -906,6 +922,11 @@
     background: color-mix(in srgb, currentColor 8%, transparent);
 }
 
+/* Opaque, as the text goes by under it, in the open row's own shade. */
+.pm-manager-rowopen .pm-manager-editorfoot {
+    background-color: color-mix(in srgb, currentColor 8%, var(--pm-on-mass));
+}
+
 /* The drawer under an open row, inset so the nesting reads without a second background. */
 .pm-manager-expand {
     padding: 4px 0 8px 14px;
@@ -938,6 +959,17 @@
     font-size: 0.8em;
     font-weight: 400;
     color: var(--pm-muted);
+}
+
+/* The mark of unsaved text goes under an item's or a choice's name where both do not fit: it is all that tells which one
+   holds the text. */
+.pm-manager-section .pm-manager-rowtop {
+    flex-wrap: wrap;
+}
+
+/* A choice's check mark stays on its name's line, however long the name. */
+.pm-manager-section .pm-check + .pm-manager-name {
+    max-width: calc(100% - 1.5em - 6px);
 }
 
 /* A version's marks give way before its name does. */
@@ -1047,6 +1079,16 @@
 
 .pm-manager-pick:last-child { border-bottom: none; }
 
+.pm-manager-pick > .pm-manager-pickname {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.pm-manager-pick > .pm-manager-select {
+    flex: 0 1 55%;
+    min-width: 0;
+}
+
 .pm-manager-pickname {
     color: var(--pm-muted);
     overflow: hidden;
@@ -1059,11 +1101,12 @@
     text-decoration: line-through;
 }
 
-/* A disabled button's reason, as text: a phone cannot hover for a tooltip. */
+/* A disabled button's reason, as text: a phone cannot hover for a tooltip. Under its row, which stays where it is without
+   one; at the right only beside a row's name. */
 .pm-manager-actionswrap {
     display: flex;
     flex-direction: column;
-    align-items: flex-end;
+    align-items: flex-start;
     gap: 2px;
     flex: 0 1 auto;
 }
@@ -1071,6 +1114,10 @@
 .pm-manager-hint {
     font-size: 0.75em;
     color: var(--pm-muted);
+}
+
+.pm-manager-rowhead > .pm-manager-actionswrap {
+    align-items: flex-end;
     text-align: right;
 }
 
@@ -1092,8 +1139,6 @@
     min-height: 40px;
     padding: 4px 8px;
     border: var(--pm-rule);
-    background: color-mix(in srgb, currentColor 8%, transparent);
-    color: var(--pm-ink);
     font: inherit;
     font-weight: 600;
     cursor: pointer;
@@ -1112,7 +1157,6 @@
 .pm-manager-caret {
     flex: none;
     font-size: 0.8em;
-    color: var(--pm-muted);
 }
 
 .pm-manager-picker {
@@ -1158,12 +1202,14 @@
 .pm-manager-compare .pm-manager-note,
 .pm-manager-historydetail .pm-manager-note,
 .pm-manager-logbox .pm-manager-loghead,
+.pm-revise .pm-manager-note,
 .pm-full .pm-manager-note {
     padding-inline: 0;
 }
 
 /* As tall as its text: a box that scrolled inside let one drag select the lines it showed and no more. */
-.pm-manager-text {
+.pm-manager-text,
+.pm-revise-text {
     margin: 6px 0;
     padding: 8px;
     border: var(--pm-rule);
@@ -1472,18 +1518,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     color: var(--pm-muted);
 }
 
-.pm-revise-text {
-    margin: 6px 0;
-    padding: 8px;
-    border: var(--pm-rule);
-    background: color-mix(in srgb, currentColor 6%, transparent);
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-size: 0.9em;
-    user-select: text;
-    -webkit-user-select: text;
-}
-
 .pm-revise-box {
     margin: 6px 0;
 }
@@ -1591,7 +1625,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     top: 10px;
     font-size: 1.3em;
     line-height: 1;
-    color: var(--pm-muted);
 }
 
 /* A closed fold says what is inside, in plain type beside the tracked capitals of the title. */
@@ -1600,7 +1633,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     font-weight: 600;
     letter-spacing: 0;
     text-transform: none;
-    color: var(--pm-muted);
 }
 
 .pm-quickbar-panel .pm-quickbar-rowimg {
@@ -1630,7 +1662,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     outline-color: var(--pm-on-mass);
 }
 
-.pm-row.pm-switching :is(.pm-quickbar-versionline, .pm-quickbar-versionbadge, .pm-quickbar-rowtitle, .pm-quickbar-lockmark) {
+.pm-row:is(.pm-switching, .pm-picked) :is(.pm-quickbar-versionline, .pm-quickbar-versionbadge, .pm-quickbar-rowtitle, .pm-quickbar-lockmark) {
     color: var(--pm-mass-muted);
 }
 
@@ -1640,7 +1672,10 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     white-space: nowrap;
 }
 
-.pm-quickbar-tile.pm-switching .pm-quickbar-tileimgbox::after {
+/* A switching or picked tile marks its picture with an inset ring that follows border-radius. The ring is a
+   layer over the picture: drawn on the box itself, it would sit under the positioned picture.
+   Ink inside a ground-coloured line, so it shows on a dark picture and a light one. */
+.pm-quickbar-tile:is(.pm-switching, .pm-picked) .pm-quickbar-tileimgbox::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -1649,18 +1684,10 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     pointer-events: none;
 }
 
-.pm-quickbar-tile.pm-switching .pm-quickbar-tilelabel {
+.pm-quickbar-tile:is(.pm-switching, .pm-picked) .pm-quickbar-tilelabel {
     background: var(--pm-mass);
     color: var(--pm-on-mass);
     font-weight: 800;
-}
-
-/* The row that brings back the combination the last version apply replaced: an ink bar at its left
-   edge. */
-.pm-row.pm-quickbar-undo,
-.pm-row.pm-quickbar-linkrow {
-    border-left: 4px solid currentColor;
-    padding-left: 8px;
 }
 
 /* Group edit's hint and its way out, under the roster controls. */
@@ -1715,27 +1742,20 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     color: var(--pm-muted);
 }
 
-.pm-quickbar-namerow > .pm-quickbar-name {
-    flex: 1 1 auto;
-    min-width: 0;
-}
-
-/* A version row and its ⋯ are separate full-height compartments; the wrapper carries the rule. The line
-   that saves a changed combination is built the same: over the version on, or as 새 버전. */
-.pm-quickbar-vrow,
-.pm-quickbar-saverow {
+/* A version row and its ⋯ are separate full-height compartments; the wrapper carries the rule. */
+.pm-quickbar-vrow {
     display: flex;
     align-items: stretch;
     border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
 }
 
-:is(.pm-quickbar-vrow, .pm-quickbar-saverow) > .pm-row {
+.pm-quickbar-vrow > .pm-row {
     flex: 1 1 auto;
     min-width: 0;
     border-bottom: none;
 }
 
-:is(.pm-quickbar-vrow, .pm-quickbar-saverow) > .pm-quickbar-btn {
+.pm-quickbar-vrow > .pm-quickbar-btn {
     flex: 0 0 auto;
     min-width: 44px;
     min-height: 44px;
@@ -1796,6 +1816,121 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     text-underline-offset: 3px;
 }
 
+/* ── One of a list, in a SillyTavern popup ─────────────────────────────────── */
+
+/* Outside the token roots, on SillyTavern's own popup ground (quickbar.js choiceBox). */
+.pm-choices {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    text-align: start;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+}
+
+.pm-choices-head {
+    font-weight: 700;
+    white-space: pre-line;
+}
+
+.pm-choices-search {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    margin: 0;
+}
+
+/* The popup itself does not scroll. The rest of the height is the head, the field and the two buttons. */
+.pm-choices-list {
+    /* What a row's offsetTop is measured from (quickbar.js choiceBox). */
+    position: relative;
+    max-height: min(56vh, 100dvh - 260px);
+    min-height: max(44px, min(var(--pm-choices-height, 44px), 56vh, 100dvh - 260px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+}
+
+.pm-choices-search::placeholder { opacity: 1; }
+
+.pm-choices-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    box-sizing: border-box;
+    min-height: 44px;
+    margin: 0;
+    padding: 4px 12px;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.pm-choices-row[hidden] { display: none; }
+
+.pm-choices-row + .pm-choices-row {
+    border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.pm-choices-row:active,
+.pm-choices-row:has(:checked) {
+    background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.pm-choices-mark {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+}
+
+/* Drawn here: the browser's own is a white disc on a dark theme, which reads as marked. */
+.pm-choices-mark[type="radio"] {
+    appearance: none;
+    box-sizing: border-box;
+    border: 2px solid color-mix(in srgb, currentColor 60%, transparent);
+    border-radius: 50%;
+    background: none;
+}
+
+.pm-choices-mark[type="radio"]:checked {
+    border-color: var(--SmartThemeQuoteColor);
+    background: radial-gradient(circle, var(--SmartThemeQuoteColor) 0 5px, transparent 6px);
+}
+
+.pm-choices-img {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    object-fit: cover;
+}
+
+.pm-choices-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.pm-choices-note {
+    display: block;
+    font-size: 0.82em;
+    opacity: 0.8;
+}
+
+.pm-choices-tools {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.pm-choices-all.menu_button {
+    box-sizing: border-box;
+    width: auto;
+    min-height: 40px;
+    margin: 0;
+    padding: 4px 12px;
+    font: inherit;
+}
+
 /* ── Search, filters and paging ────────────────────────────────────────────── */
 
 .pm-search-row {
@@ -1836,6 +1971,11 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     margin-bottom: -88px;
 }
 
+/* The buttons of a compared version, and of a kept text, are pinned there while it is read. */
+.pm-scroll:has(:is(.pm-manager-compare, .pm-manager-historydetail) .pm-manager-editorfoot) .pm-pager {
+    position: static;
+}
+
 /* Above the pinned row of ways into the manager. */
 .pm-quickbar-panel .pm-pager {
     bottom: 45px;
@@ -1854,15 +1994,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 
 /* Tag rows wrap, growing down rather than sideways. */
 .pm-tag-chips {
-    display: flex;
     flex-wrap: wrap;
-    gap: 6px;
     align-items: center;
-    padding: 4px 12px 6px;
-}
-
-.pm-filter-chips {
-    flex-wrap: wrap;
 }
 
 .pm-manager-tabbody > .pm-quickbar-newlabel {
@@ -1901,7 +2034,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     white-space: normal;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-height: 2.4em;
+    max-height: calc(2.4em + 6px);
     padding: 6px 2px 0;
     font-size: 0.78em;
     line-height: 1.2;
@@ -1976,9 +2109,15 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
         flex-wrap: wrap;
     }
 
-    /* The four page buttons on one line, also in larger type. */
+    /* The four page buttons on one line, also in larger type. So the select bar's actions, and the pinned buttons of the
+       full text, whose second line covered the one being typed. */
     .pm-panel .pm-pager > .pm-quickbar-btn {
         padding-inline: 6px;
+    }
+
+    .pm-quickbar-bulkrow + .pm-quickbar-bulkrow > .pm-quickbar-btn,
+    .pm-full .pm-manager-editorfoot .pm-manager-btn {
+        padding-inline: 5px;
     }
 }
 
@@ -2014,14 +2153,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     letter-spacing: 0.01em;
     /* Labels never break over two lines; the rows wrap instead. */
     white-space: nowrap;
-}
-
-/* A label carrying a name the user typed is as long as that name, so this one may break. */
-.pm-manager-btn.pm-manager-named {
-    max-width: 100%;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: left;
 }
 
 .pm-quickbar-chip-active,
@@ -2127,13 +2258,13 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     background: none;
 }
 
-.pm-manager-logbox,
-.pm-manager-historydetail {
+.pm-manager-logbox {
     border-top: var(--pm-rule);
 }
 
 /* List rows are cells of the grid, ruled underneath. */
 .pm-manager-historyrow,
+.pm-manager-historydetail,
 .pm-manager-logrow,
 .pm-manager-assetrow,
 .pm-manager-grouprow,
@@ -2243,10 +2374,7 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 /* A field or button brought into view (focus, scrollIntoView) stops clear of the pinned row. */
 .pm-quickbar-panel .pm-scroll {
     scroll-padding-bottom: 52px;
-}
-
-/* And clear of what stays at the top: the persona list's heading, or the select mode's bar. */
-.pm-quickbar-panel .pm-scroll {
+    /* And clear of what stays at the top: the persona list's heading, or the select mode's bar. */
     scroll-padding-top: 50px;
 }
 
@@ -2282,8 +2410,8 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     }
 }
 
-/* The word 페르소나 folds the group. It keeps its width: it wrapped mid-word on phones. */
-.pm-quickbar-rosterfold {
+/* The heading's word folds the group. It keeps its width: it wrapped mid-word on phones. */
+.pm-quickbar-toolfold {
     flex: none;
     white-space: nowrap;
     display: inline-flex;
@@ -2295,21 +2423,15 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     -webkit-tap-highlight-color: transparent;
 }
 
-.pm-quickbar-rosterfoldmark {
+.pm-quickbar-toolfoldmark {
     margin-left: 8px;
     font-size: 1.3em;
     line-height: 1;
-    color: var(--pm-muted);
 }
 
-/* The folded list: the personas used last on one line, picture and name. */
+/* The personas used last, picture and name, right under the one in use. */
 .pm-quickbar-recent {
-    scrollbar-width: none;
-    overscroll-behavior-x: contain;
-}
-
-.pm-quickbar-recent::-webkit-scrollbar {
-    display: none;
+    padding: 8px 12px 4px;
 }
 
 .pm-quickbar-personachip {
@@ -2431,11 +2553,15 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     letter-spacing: -0.01em;
 }
 
-/* Tighter padding keeps four actions on one line down to 360px. No clipping on the buttons: it
-   would cut their reach. */
-.pm-quickbar-bulkrow > .pm-quickbar-btn {
-    flex: 0 1 auto;
-    min-width: 0;
+/* Tighter padding keeps four actions on one line down to 360px; in large type they wrap, as their words ran over each
+   other. No clipping on the buttons: it would cut their reach. */
+.pm-quickbar-bulkrow + .pm-quickbar-bulkrow,
+.pm-manager-selectbar > .pm-quickbar-bulkrow {
+    flex-wrap: wrap;
+}
+
+.pm-quickbar-bulkrow > :is(.pm-quickbar-btn, .pm-manager-btn) {
+    flex: 0 0 auto;
     padding-left: 10px;
     padding-right: 10px;
 }
@@ -2448,28 +2574,6 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
 .pm-row.pm-picked {
     background: var(--pm-mass);
     color: var(--pm-on-mass);
-}
-
-.pm-row.pm-picked :is(.pm-quickbar-versionline, .pm-quickbar-versionbadge, .pm-quickbar-rowtitle, .pm-quickbar-lockmark) {
-    color: var(--pm-mass-muted);
-}
-
-/* A picked tile marks its picture with an inset ring that follows border-radius. The ring is a
-   layer over the picture: drawn on the box itself, it would sit under the positioned picture.
-   Ink inside a ground-coloured line, so it shows on a dark picture and a light one. */
-.pm-quickbar-tile.pm-picked .pm-quickbar-tileimgbox::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    box-shadow: inset 0 0 0 3px var(--pm-mass), inset 0 0 0 4px var(--pm-on-mass);
-    pointer-events: none;
-}
-
-.pm-quickbar-tile.pm-picked .pm-quickbar-tilelabel {
-    background: var(--pm-mass);
-    color: var(--pm-on-mass);
-    font-weight: 800;
 }
 
 /* ── Edit tab folds ────────────────────────────────────────────────────────── */
@@ -2734,6 +2838,20 @@ input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):checked::after {
     min-width: 9em;
 }
 
+.pm-manager-nameedit .pm-manager-value {
+    box-sizing: border-box;
+    min-height: 32px;
+    padding: 5px 8px;
+    border: var(--pm-rule);
+    line-height: 20px;
+}
+
+.pm-manager-nameedit .pm-manager-namenone {
+    border-style: dashed;
+    font-weight: 400;
+    color: var(--pm-muted);
+}
+
 /* Here the label sits inside the name button, which the direct-child rule above misses. */
 .pm-manager-tightrow .pm-manager-picklabel {
     min-width: 4.5em;
@@ -2861,7 +2979,6 @@ input[type="range"].pm-framing-zoom {
    (SillyTavern greys a disabled checkbox). */
 :is(.pm-panel, .pm-settings) input[type="checkbox"]:is(.pm-settings-check, .pm-checkbox):disabled {
     opacity: 0.7;
-    position: relative;
     color: inherit;
 }
 
@@ -2903,7 +3020,7 @@ input[type="range"].pm-framing-zoom {
 }
 
 /* No reach: no gap separates ⋯ from the next version row, and the box is already 44px. */
-:is(.pm-quickbar-vrow, .pm-quickbar-saverow) > .pm-quickbar-btn::before {
+.pm-quickbar-vrow > .pm-quickbar-btn::before {
     content: none;
 }
 
@@ -2913,22 +3030,11 @@ input[type="range"].pm-framing-zoom {
     max-width: none;
 }
 
-/* Item select mode: the checkbox sits at the start of the item's row, centred in a 44px label
-   that takes the tap. */
-.pm-manager-itemchecktarget {
+/* Item select mode: the whole row is the switch. */
+.pm-manager-selectrow {
     display: flex;
     align-items: center;
-    justify-content: center;
-    flex: none;
-    box-sizing: border-box;
-    width: 44px;
-    min-height: 44px;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-}
-
-.pm-manager-itemchecktarget:active {
-    background: color-mix(in srgb, currentColor 10%, transparent);
+    gap: 8px;
 }
 
 /* A full-text box's caption, as long as the item's name. */
@@ -3001,7 +3107,15 @@ input[type="range"].pm-framing-zoom {
 }
 
 /* The select-mode bar stays in reach while the list scrolls under it. */
-.pm-manager-tabbody > [data-pm-item-select] {
+.pm-manager-selectbar {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px var(--pm-gutter);
+}
+
+.pm-manager-tabbody > [data-pm-item-select],
+.pm-manager-picker > [data-pm-picker-select]:has(.pm-manager-selectbar) {
     position: sticky;
     top: 0;
     z-index: 1;
@@ -3037,15 +3151,58 @@ input[type="range"].pm-framing-zoom {
     padding: 6px 0 2px;
 }
 
-/* Full text: the view switch reads as caption plus buttons; clears sit under their boxes. */
-.pm-full-views {
+/* The versions tab: the version on, and what can be done with the combination at the line's end. */
+.pm-manager-appliedline {
+    display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 44px;
+    padding-right: var(--pm-gutter);
 }
 
-.pm-full-itemclear {
+.pm-manager-appliedline > .pm-manager-note {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+/* The view switch and the way to an item stay while the boxes scroll under them. */
+.pm-full-views {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    align-items: center;
+    background-color: var(--pm-on-mass);
+}
+
+.pm-full-views > .pm-full-goto {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+/* Over the keyboard the text needs the height. */
+.pm-manager-panel.pm-typing .pm-full-views {
+    position: static;
+}
+
+.pm-full-itemline {
     display: flex;
-    justify-content: flex-end;
-    margin: 0 0 10px;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.pm-full-itemline > .pm-full-itemhead {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+}
+
+/* A tool of its line, without a frame, like [⋯]. */
+.pm-manager-btn.pm-full-clear {
+    border-color: transparent;
+    padding-right: 0;
+    font-size: 0.85em;
 }
 
 .pm-full-clearall {
@@ -3288,6 +3445,11 @@ input[type="range"].pm-framing-zoom {
     gap: 8px;
 }
 
+/* The summary gives way, not the title. */
+.pm-manager-fold > .pm-manager-rowhead > .pm-manager-rowname > .pm-manager-rowtop {
+    flex: none;
+}
+
 .pm-manager-foldmark {
     flex: none;
     width: var(--pm-ctl);
@@ -3318,9 +3480,6 @@ input[type="range"].pm-framing-zoom {
 .pm-manager-fold > .pm-manager-rowhead > .pm-manager-rowname > .pm-manager-rowsummary {
     flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 /* The full description, one body per box in prompt order. */
@@ -3381,10 +3540,23 @@ input[type="range"].pm-framing-zoom {
     padding: 2px var(--pm-gutter);
 }
 
-/* The snapshot's own text takes the line, so the check marks stand in one column. */
+/* The snapshot's own text takes the line, so the check marks stand in one column. In the list of all choices its item
+   and choice are named over it, whole: cut off, the choice told nobody which it was. */
 .pm-manager-historyrow > .pm-manager-name {
     flex: 1 1 auto;
     min-width: 0;
+}
+
+.pm-manager-historyrow .pm-manager-count {
+    display: block;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* The choice of the version being read stands last there. */
+.pm-manager-compare .pm-manager-editorhead {
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 /* What a version row opens stays on the row's own edge, and its tools share lines. */

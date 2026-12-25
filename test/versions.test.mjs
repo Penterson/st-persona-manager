@@ -4,6 +4,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { versionActions } from '../modules/quickbar.js';
 import { peekUndo, clearUndo, applyUndo } from '../modules/manager-pure.js';
+import { takeBackDelete } from '../modules/quickbar.js';
 import { peekCombo, clearCombo } from '../modules/quickbar-pure.js';
 import { compose, markComposed } from '../modules/compose.js';
 import { STRINGS } from '../modules/strings.js';
@@ -111,24 +112,48 @@ test('apply: a version naming a deleted choice is refused, and a refused save ch
     assert.equal(persona.activeVersionId, 'v1');
 });
 
-test('add, rename and overwrite ask first and save what was answered', async () => {
-    answers = ['겨울', '한겨울', true];
+test('add and rename ask for the name and save what was answered', async () => {
+    answers = ['겨울', '한겨울'];
     await versions.add();
     assert.deepEqual(names(), ['평소', '여름', '겨울']);
     const added = persona.versions[2];
     assert.equal(persona.activeVersionId, added.id);
     await versions.rename(added.id);
     assert.equal(added.name, '한겨울');
-    persona.activePicks = { s1: 'a2', s2: 'b1' };
-    await versions.overwrite(added.id);
-    assert.deepEqual(added.picks, { s1: 'a2', s2: 'b1' });
-    assert.deepEqual(saves, [['version-create', '겨울'], ['version-rename', '한겨울'], ['version-overwrite', '한겨울']]);
-    assert.ok(asked[2].includes('한겨울'));
-    // Answered with no, or with nothing: nothing is saved.
-    answers = [null, false];
+    assert.deepEqual(saves, [['version-create', '겨울'], ['version-rename', '한겨울']]);
+    // Answered with nothing: nothing is saved.
+    answers = [null];
     await versions.rename(added.id);
-    await versions.overwrite(added.id);
-    assert.equal(saves.length, 3);
+    assert.equal(saves.length, 2);
+});
+
+test('overwrite: done without a question, and taken back whole until the next save', () => {
+    persona.activePicks = { s1: 'a2', s2: 'b1' };
+    const before = JSON.stringify(persona);
+    versions.overwrite('v1');
+    assert.deepEqual(asked, []);
+    assert.deepEqual(persona.versions[0].picks, { s1: 'a2', s2: 'b1' });
+    assert.deepEqual(saves, [['version-overwrite', '평소']]);
+    assert.deepEqual([peekUndo(AVATAR, persona).kind, peekUndo(AVATAR, persona).label], ['overwrite', STRINGS.manager.undoLabels.version('평소')]);
+    // Taken back: the version as it was, the combination in use untouched, the description not written.
+    const written = [];
+    takeBackDelete(AVATAR, persona, (kind, detail, options) => { written.push([kind, detail, options]); return true; });
+    assert.equal(JSON.stringify(persona), before);
+    assert.deepEqual(written, [['undo-overwrite', STRINGS.manager.undoLabels.version('평소'), { write: false }]]);
+    assert.equal(toasts.at(-1), STRINGS.manager.overwriteBackDone);
+    // Anything else saved since: refused, and nothing changes.
+    versions.overwrite('v1');
+    persona.sections[0].name = '머리';
+    takeBackDelete(AVATAR, persona, () => assert.fail('nothing to write'));
+    assert.deepEqual(persona.versions[0].picks, { s1: 'a2', s2: 'b1' });
+    assert.equal(toasts.at(-1), STRINGS.manager.overwriteBackStale);
+    // A refused save leaves no way back, and a version gone meanwhile is said.
+    clearUndo();
+    accepts = false;
+    versions.overwrite('v1');
+    assert.equal(peekUndo(AVATAR), null);
+    versions.overwrite('gone');
+    assert.equal(toasts.at(-1), STRINGS.manager.versionGone);
 });
 
 test('duplicate and move: the copy follows its original, and a step past the end saves nothing', () => {

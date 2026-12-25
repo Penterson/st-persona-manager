@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { migrate, makeDefaultPersona, isEmptyPersona, DEFAULT_SECTION_NAMES, DEFAULT_SETTINGS } from '../modules/store.js';
-import { parseImportedRoot, copyPersonaOnto, fillDefaultSections, shownAssets, toggleAssetSelection } from '../modules/manager-pure.js';
+import { parseImportedRoot, copyPersonaOnto, fillDefaultSections, shownAssets, chooseAssets } from '../modules/manager-pure.js';
 import { splitDescription, applyResplit, planResplit, stripSelfTitle } from '../modules/classify.js';
 import { versionAlreadyApplied, describeSelection } from '../modules/quickbar-pure.js';
 import { missingDefaultSections } from '../modules/manager-pure.js';
@@ -81,10 +81,10 @@ test('resplit keeps moved text for versions picking another choice, and drops du
     assert.equal(stripSelfTitle('외모: 키 큼', '외모'), '외모: 키 큼', 'an inline fact is not a title line');
 });
 
-test('asset selections match without case, in the box and in the toggle', () => {
+test('asset selections match without case, in the list and once chosen anew', () => {
     const version = { assetSelection: ['smile'] };
     assert.equal(shownAssets(version, ['Smile']).has('Smile'), true);
-    toggleAssetSelection(version, 'Smile', ['Smile', 'Walk']);
+    chooseAssets(version, [], ['Smile', 'Walk']);
     assert.deepEqual(version.assetSelection, []);
 });
 

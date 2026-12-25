@@ -297,6 +297,9 @@ export function applyResplit(persona, plan, makeIdFn, now, defaultFormat, snapsh
         touch(home);
         home.text = keep.filter(Boolean).join('\n\n');
     }
+    // The choice of an item left out (미사용) is that no longer once it has a text (store.js keepLeftOut).
+    const labelWith = (label, text) => (label === STRINGS.manager.blankChoiceName && String(text ?? '').trim() ? STRINGS.manager.writtenChoiceLabel : label);
+    const write = (variant, text) => { variant.label = labelWith(variant.label, text); variant.text = text; };
     const versions = Array.isArray(persona.versions) ? persona.versions : [];
     // Which bodies a version picked, before any of its picks move below.
     const pickedBefore = new Map(versions.map(version => [version, { ...version?.picks }]));
@@ -318,7 +321,7 @@ export function applyResplit(persona, plan, makeIdFn, now, defaultFormat, snapsh
         const textBefore = new Map(choices.map(variant => [variant?.id, String(variant?.text ?? '')]));
         const withMoved = (text, bodies) => (bodies.length ? [text.trim(), ...bodies].filter(Boolean).join('\n\n') : text);
         touch(target);
-        target.text = withMoved(textBefore.get(target.id), moved.map(part => part.body));
+        write(target, withMoved(textBefore.get(target.id), moved.map(part => part.body)));
         /* Each saved version keeps the text it had: the moved parts follow only a version that picks
            the body they came from. Versions picking one choice but owed different parts cannot share
            it any longer, so the odd one out gets a choice of its own. */
@@ -334,7 +337,7 @@ export function applyResplit(persona, plan, makeIdFn, now, defaultFormat, snapsh
             const wanted = withMoved(picked ? textBefore.get(pickId) : '', bodies);
             if (picked && !given.has(pickId)) {
                 given.add(pickId);
-                if (picked.text !== wanted) { touch(picked); picked.text = wanted; }
+                if (picked.text !== wanted) { touch(picked); write(picked, wanted); }
                 continue;
             }
             if (picked?.text === wanted) continue;
@@ -342,7 +345,7 @@ export function applyResplit(persona, plan, makeIdFn, now, defaultFormat, snapsh
             if (!own) {
                 own = {
                     id: makeId(makeIdFn),
-                    label: wanted.trim() ? STRINGS.common.copySuffix((picked ?? target).label ?? '') : STRINGS.manager.emptyChoiceLabel,
+                    label: wanted.trim() ? STRINGS.common.copySuffix(labelWith((picked ?? target).label ?? '', wanted)) : STRINGS.manager.emptyChoiceLabel,
                     text: wanted,
                     updatedAt: now,
                 };

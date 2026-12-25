@@ -103,19 +103,16 @@ test('applyUndo: refused, changing nothing, once anything else changed the recor
     assert.equal(applyUndo(entry, null), false);
 });
 
-test('applyUndo: the log, the shuffle deck and the server facts neither block the undo nor go back', () => {
+test('applyUndo: the log and the server facts neither block the undo nor go back', () => {
     const record = persona();
     const before = deleted(record, p => removeSection(p, 's1', 10));
     const entry = armUndo('a.png', '항목 "외모"', before, undoShape(record), 'item');
-    // What happens behind every save's back: a sent message in shuffle mode, a log line, the
-    // picture folder being claimed.
-    record.avatarCycle = { mode: 'shuffle', deck: ['a', 'b'] };
+    // What happens behind every save's back: a log line, the picture folder being claimed.
     record.log.push({ at: 20, kind: 'asset-upload', detail: 'x.png' });
     record.assetFolderKey = 'alice';
     record.avatarBackup = { at: 5 };
     assert.equal(applyUndo(entry, record), true);
     assert.equal(record.sections.length, 2);
-    assert.deepEqual(record.avatarCycle, { mode: 'shuffle', deck: ['a', 'b'] });
     assert.equal(record.assetFolderKey, 'alice');
     assert.deepEqual(record.avatarBackup, { at: 5 });
     // The delete's own line and the later one stay: the log says what happened.
@@ -173,12 +170,13 @@ test('manager.js: every save empties the slot and each delete arms it only after
     assert.ok(invalidate.includes('clearUndo()'));
 });
 
-test('quickbar.js: a save empties the slot and the undo row sits above the restore row', () => {
+test('quickbar.js: a save empties the slot, and the way back that goes soonest is offered first', () => {
     const text = source('modules/quickbar.js');
     const commit = text.slice(text.indexOf('function commit('), text.indexOf('export function reportCommit('));
     assert.ok(commit.includes('clearUndo(avatar)'));
-    const group = text.slice(text.indexOf('function versionGroup('), text.indexOf('let versionToolsAt'));
-    assert.ok(group.indexOf('peekUndo(s.avatar, s.persona)') !== -1 && group.indexOf('peekUndo(s.avatar, s.persona)') < group.indexOf('peekCombo(s.avatar)'));
+    const acts = text.slice(text.indexOf('function versionActs('), text.indexOf('function versionGroup('));
+    const order = ['peekUndo(s.avatar, s.persona)', 'modifiedVersion(s.persona)', 'peekCombo(s.avatar)', 'linkedVersion(s.persona, character)'].map(part => acts.indexOf(part));
+    assert.ok(order[0] !== -1 && order.every((at, i) => i === 0 || at > order[i - 1]), order.join());
 });
 
 test('settings drawer: three captioned rows, the deletes apart, [관리자 열기] first', () => {
